@@ -1,0 +1,1289 @@
+<template>
+  <div class="portal-page" :class="{ 'has-result': hasResult }">
+    <!-- Centered Hero Heading (collapses cleanly once search starts) -->
+    <div v-if="!hasResult" class="hero-head">
+      <div class="hero-eyebrow">
+        <span class="eyebrow-star">✦</span>
+        <span>企业内部合规智能检索 · 严格依据法规原文溯源</span>
+      </div>
+      <h1 class="hero-title">
+        企业法规<span class="hero-title-accent">智能搜索</span>
+      </h1>
+      <p class="hero-sub">
+        <span>查法规</span>
+        <span class="sub-dot">·</span>
+        <span>问条款</span>
+        <span class="sub-dot">·</span>
+        <span>溯原文</span>
+      </p>
+    </div>
+
+    <!-- Single Persistent Search Bar (Never jumps away from current page) -->
+    <div class="search-shell">
+      <div class="search-bar" :class="{ focused: inputFocused }">
+        <el-icon class="search-icon"><Search /></el-icon>
+        <input
+          ref="inputRef"
+          v-model="question"
+          class="search-input"
+          placeholder="输入业务问题、法规简称或条款号，例如：PPWR 第12条对应哪些合规义务？"
+          @focus="inputFocused = true"
+          @blur="inputFocused = false"
+          @keydown.enter="handleSearch()"
+        />
+        <button
+          v-if="question.trim()"
+          class="clear-btn"
+          title="清空"
+          @click="clearInput"
+        >×</button>
+        <button
+          v-if="loading || streaming"
+          class="search-btn stop-btn"
+          @click="stopStreaming"
+        >
+          停止
+        </button>
+        <button
+          v-else
+          class="search-btn"
+          @click="handleSearch()"
+        >
+          智能搜索
+        </button>
+      </div>
+
+      <!-- Compact Example Chips shown ONLY in result mode so reading stays uncluttered -->
+      <div v-if="hasResult" class="chips-row">
+        <button
+          v-for="chip in quickChips"
+          :key="chip"
+          class="chip"
+          :class="{ active: activeQuery === chip }"
+          @click="runChip(chip)"
+        >
+          {{ chip }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Landing Scenario Cards + Trust Strip (Visible on initial homepage, collapses cleanly once search starts) -->
+    <section v-if="!hasResult" class="landing-scenarios">
+      <div class="scenarios-label">常见合规检索场景 · 点击直接体验</div>
+      <div class="scenario-grid">
+        <button
+          v-for="card in scenarioCards"
+          :key="card.query"
+          class="scenario-card"
+          :class="`tone-${card.tone}`"
+          @click="runChip(card.query)"
+        >
+          <div class="scenario-top">
+            <span class="scenario-icon">{{ card.icon }}</span>
+            <span class="scenario-tag">{{ card.tag }}</span>
+            <span class="scenario-arrow">→</span>
+          </div>
+          <div class="scenario-q">{{ card.query }}</div>
+        </button>
+      </div>
+
+      <div class="trust-strip">
+        <span class="trust-item"><span class="trust-dot dot-blue" />仅依据企业内部法规库作答，杜绝外部臆测</span>
+        <span class="trust-item"><span class="trust-dot dot-green" />每条结论绑定可点击来源，一键穿透原文</span>
+        <span class="trust-item"><span class="trust-dot dot-indigo" />支持合规台账与官方法条精准定位</span>
+      </div>
+    </section>
+
+    <!-- Loading Skeleton (In-place, shown only before retrieval meta arrives) -->
+    <section v-if="loading && !result" class="result-area">
+      <div class="meta-line">
+        <span class="status-dot loading-dot" />
+        <span>{{ statusText }}</span>
+      </div>
+      <el-skeleton :rows="5" animated />
+    </section>
+
+    <!-- Error Notice (In-place) -->
+    <section v-else-if="errorMsg && !result" class="result-area">
+      <el-alert
+        type="error"
+        :closable="true"
+        :title="errorMsg"
+        show-icon
+        @close="errorMsg = ''"
+      />
+    </section>
+
+    <!-- In-Place Single-Column Answer Area (Supports Immediate Evidence + Real-Time Streaming) -->
+    <section v-else-if="result" class="result-area">
+      <div class="meta-line">
+        <span
+          class="status-dot"
+          :class="{ 'loading-dot': streaming }"
+          :style="streaming ? undefined : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
+        />
+        <span>{{ metaSummaryText }}</span>
+      </div>
+
+      <el-alert
+        v-if="errorMsg"
+        type="error"
+        :closable="true"
+        :title="errorMsg"
+        show-icon
+        style="margin-bottom: 12px;"
+        @close="errorMsg = ''"
+      />
+
+      <!-- Clean Markdown Prose (clickable [[Page Title]] inline citations + streaming typewriter) -->
+      <div
+        v-if="result.answer"
+        class="prose markdown-body"
+        :class="{ 'is-streaming': streaming }"
+        v-html="renderWikiMarkdown(result.answer)"
+        @click="handleProseClick"
+      />
+      <el-skeleton v-else-if="streaming" :rows="4" animated style="margin: 12px 0;" />
+
+      <!-- Compact Sources Pill Row (Appears immediately once retrieval finishes!) -->
+      <div v-if="sourcePills.length" class="sources-row">
+        <span class="sources-label">引用来源：</span>
+        <button
+          v-for="(pill, idx) in sourcePills"
+          :key="pill.key"
+          class="source-pill"
+          @click="openSourceSheet(pill)"
+        >
+          <span class="source-idx">{{ idx + 1 }}</span>
+          <span>{{ pill.label }}</span>
+        </button>
+      </div>
+
+      <!-- Quiet Footer Actions -->
+      <div v-if="!streaming" class="quiet-actions">
+        <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
+        <div style="display: flex; gap: 4px;">
+          <button class="quiet-btn" @click="copyAnswer">复制结论</button>
+          <button class="quiet-btn" @click="resetToHome">清空结果</button>
+        </div>
+      </div>
+
+      <!-- Subtle Related Follow-up Links -->
+      <div v-if="!streaming && followups.length" class="followups">
+        <div class="followups-label">相关搜索</div>
+        <button
+          v-for="fq in followups"
+          :key="fq"
+          class="followup-link"
+          @click="runChip(fq)"
+        >
+          <span>{{ fq }}</span>
+          <span style="color: #9ca3af;">→</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- On-Demand Slide-Over Provenance Drawer (Hidden until user clicks a citation!) -->
+    <el-drawer
+      v-model="drawerVisible"
+      size="min(720px, 92vw)"
+      append-to-body
+      @closed="onDrawerClosed"
+    >
+      <template #header>
+        <div class="drawer-head-wrap">
+          <div class="drawer-head-title">{{ drawerTitle }}</div>
+          <!-- Fixed Header Back & Breadcrumb Bar (Pinned at top, visible when depth >= 2) -->
+          <div v-if="drawerStack.length > 1" class="drawer-nav-bar">
+            <button class="drawer-back-btn" @click="goBackInDrawer">
+              ← 返回
+            </button>
+            <span class="drawer-nav-sep">|</span>
+            <div class="drawer-breadcrumbs">
+              <template v-for="(item, idx) in drawerStack" :key="`${item.key}-${idx}`">
+                <span v-if="idx > 0" class="crumb-arrow">/</span>
+                <button
+                  v-if="idx < drawerStack.length - 1"
+                  class="crumb-btn"
+                  :title="item.label"
+                  @click="jumpDrawerTo(idx)"
+                >{{ item.label }}</button>
+                <span v-else class="crumb-current" :title="item.label">{{ item.label }}</span>
+              </template>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="activePill" ref="drawerInnerRef" class="drawer-inner">
+        <div class="drawer-sub">{{ activePill.sub }}</div>
+
+        <!-- Type A: Layer 1 Raw Structured Table Hit -->
+        <template v-if="activePill.kind === 'raw'">
+          <div
+            class="markdown-body drawer-table-wrap"
+            v-html="renderWikiMarkdown(activePill.tableMarkdown || '')"
+          />
+          <div v-if="activePill.externalPath" class="drawer-actions">
+            <a
+              :href="api.rawDownloadUrl(activePill.externalPath)"
+              target="_blank"
+              style="text-decoration: none;"
+            >
+              <el-button type="primary" size="small">下载原始文件 ↗</el-button>
+            </a>
+          </div>
+        </template>
+
+        <!-- Type B: Layer 2 Compiled Wiki Page -->
+        <template v-else>
+          <div v-if="activePill.resolvedSources?.length" class="drawer-source-box">
+            <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px;">关联原始文件：</div>
+            <div
+              v-for="s in activePill.resolvedSources"
+              :key="s.raw_path"
+              class="drawer-src-row"
+            >
+              <span>📄 {{ s.original_filename }}</span>
+              <a
+                v-if="s.external_path"
+                :href="api.rawDownloadUrl(s.external_path)"
+                target="_blank"
+                style="color: #2563eb; text-decoration: none; font-size: 12px;"
+              >下载原件 ↗</a>
+            </div>
+          </div>
+
+          <div
+            v-loading="drawerLoading"
+            class="markdown-body"
+            style="margin-top: 12px;"
+            v-html="renderWikiMarkdown(drawerWikiBody)"
+            @click="handleDrawerProseClick"
+          />
+        </template>
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api } from '../api'
+import { formatCategory, formatStatus } from '../utils/labels'
+import { renderWikiMarkdown } from '../utils/markdown'
+
+interface SourcePill {
+  key: string
+  kind: 'raw' | 'wiki'
+  label: string
+  sub: string
+  rawPath?: string
+  externalPath?: string
+  tableMarkdown?: string
+  wikiPath?: string
+  wikiTitle?: string
+  resolvedSources?: Array<{ raw_path: string; original_filename: string; external_path: string }>
+  scrollTop?: number
+}
+
+const inputRef = ref<HTMLInputElement | null>(null)
+const drawerInnerRef = ref<HTMLElement | null>(null)
+const question = ref('')
+const activeQuery = ref('')
+const inputFocused = ref(false)
+const loading = ref(false)
+const streaming = ref(false)
+const statusText = ref('正在检索企业内部法规库并核对原件条款...')
+const errorMsg = ref('')
+const result = ref<any>(null)
+let activeAbortController: AbortController | null = null
+
+const drawerVisible = ref(false)
+const drawerLoading = ref(false)
+const drawerStack = ref<SourcePill[]>([])
+const activePill = computed<SourcePill | null>(() =>
+  drawerStack.value.length > 0 ? drawerStack.value[drawerStack.value.length - 1] : null
+)
+const drawerWikiBody = ref('')
+const wikiBodyCache = new Map<string, string>()
+
+const scenarioCards = [
+  {
+    tone: 'blue',
+    icon: '§',
+    tag: '条款明细精查',
+    query: 'PPWR 第12条对应哪些合规义务？',
+  },
+  {
+    tone: 'emerald',
+    icon: '✓',
+    tag: '红线与限值核查',
+    query: '包装中 PFAS 的限值与生效要求是什么？',
+  },
+  {
+    tone: 'violet',
+    icon: '◷',
+    tag: '时间节点与里程碑',
+    query: '欧盟 PPWR 法规对包装有哪些核心合规要求和里程碑？',
+  },
+  {
+    tone: 'amber',
+    icon: '✎',
+    tag: '包装标签与自查',
+    query: '欧盟包装标签和分类回收有哪些具体要求？',
+  },
+]
+
+const quickChips = scenarioCards.map((c) => c.query)
+
+const hasResult = computed(() => Boolean(loading.value || result.value || errorMsg.value))
+
+const sourcePills = computed<SourcePill[]>(() => {
+  if (!result.value) return []
+  const pills: SourcePill[] = []
+
+  const rawHits = result.value.raw_drilldown?.hits || []
+  for (let i = 0; i < rawHits.length; i++) {
+    const h = rawHits[i]
+    const secName = h.section.replace(/^Sheet:\s*/, '')
+    if (h.kind === 'passage' || (!h.header && h.content)) {
+      const truncNote = h.truncated ? '（原文较长，已展示核心前段）' : ''
+      pills.push({
+        key: `raw-psg-${i}-${h.section}`,
+        kind: 'raw',
+        label: `原文 · ${secName}`,
+        sub: `官方法规原文段落 · ${h.original_filename} · ${secName}${truncNote}`,
+        rawPath: h.raw_path,
+        externalPath: h.external_path,
+        tableMarkdown: h.content || '',
+      })
+    } else {
+      const sep = (h.header || '').replace(/[^|]+/g, ' :--- ')
+      const rowLabel = h.truncated
+        ? `前 ${h.row_count}/${h.total_matched} 行`
+        : `${h.row_count} 行`
+      const truncNote = h.truncated
+        ? `（共命中 ${h.total_matched} 行，当前展示最相关的前 ${h.row_count} 行）`
+        : ''
+      pills.push({
+        key: `raw-${i}-${h.section}`,
+        kind: 'raw',
+        label: `${secName} · ${rowLabel}`,
+        sub: `原始台账精准定位 · ${h.original_filename} · ${secName}${truncNote}`,
+        rawPath: h.raw_path,
+        externalPath: h.external_path,
+        tableMarkdown: `${h.header}\n${sep}\n${(h.rows || []).join('\n')}`,
+      })
+    }
+  }
+
+  const wikiPages =
+    result.value.cited_pages?.length > 0
+      ? result.value.cited_pages
+      : (result.value.retrieved_pages || []).slice(0, 4)
+
+  for (const p of wikiPages) {
+    pills.push({
+      key: `wiki-${p.path}`,
+      kind: 'wiki',
+      label: p.title,
+      sub: `法规百科 · ${formatCategory(p.category)} · ${formatStatus(p.status)}`,
+      wikiPath: p.path,
+      wikiTitle: p.title,
+      resolvedSources: p.resolved_sources || [],
+    })
+  }
+  return pills
+})
+
+const totalEvidenceCount = computed(() => sourcePills.value.length)
+
+const metaSummaryText = computed(() => {
+  if (!result.value) return ''
+  const rawRows = (result.value.raw_drilldown?.hits || []).reduce(
+    (sum: number, h: any) => sum + (h.row_count || 0),
+    0
+  )
+  const wikiCount = result.value.retrieved_pages?.length || 0
+  if (rawRows === 0 && wikiCount === 0) {
+    return '内部法规库暂未收录相关依据'
+  }
+  const parts: string[] = ['基于企业内部法规库']
+  const clauses = result.value.raw_drilldown?.anchors?.clauses || []
+  if (clauses.length) {
+    parts.push(`已定位 ${clauses.map((c: string) => `第${c}条 / Art.${c}`).join('、')}`)
+  }
+  if (rawRows > 0) parts.push(`核对原始资料 ${rawRows} 处`)
+  if (wikiCount > 0) parts.push(`参考 ${wikiCount} 篇法规百科`)
+  if (streaming.value) {
+    parts.push('正在实时生成解答...')
+  } else if (result.value.cached) {
+    parts.push('极速缓存命中')
+  } else if (result.value.timings?.total_ms) {
+    parts.push(`耗时 ${(result.value.timings.total_ms / 1000).toFixed(1)}s`)
+  }
+  return parts.join(' · ')
+})
+
+const followups = computed(() => {
+  if (!result.value) return []
+  return quickChips.filter((c) => c !== activeQuery.value).slice(0, 2)
+})
+
+const drawerTitle = computed(() => {
+  if (!activePill.value) return '引用来源'
+  return activePill.value.label
+})
+
+function clearInput() {
+  question.value = ''
+  inputRef.value?.focus()
+}
+
+function stopStreaming() {
+  if (activeAbortController) {
+    activeAbortController.abort()
+    activeAbortController = null
+  }
+  loading.value = false
+  streaming.value = false
+}
+
+function resetToHome() {
+  stopStreaming()
+  question.value = ''
+  activeQuery.value = ''
+  result.value = null
+  errorMsg.value = ''
+  drawerVisible.value = false
+}
+
+function runChip(text: string) {
+  question.value = text
+  handleSearch(text)
+}
+
+async function handleSearch(overrideQuery?: string) {
+  const q = (overrideQuery ?? question.value).trim()
+  if (!q) {
+    ElMessage.warning('请输入要查询的法规问题或条款号')
+    return
+  }
+  // 取消前一次尚未结束的流式请求
+  stopStreaming()
+  const controller = new AbortController()
+  activeAbortController = controller
+
+  activeQuery.value = q
+  loading.value = true
+  streaming.value = true
+  statusText.value = '正在检索企业内部法规库并核对原件条款...'
+  errorMsg.value = ''
+  result.value = null
+  drawerVisible.value = false
+
+  try {
+    await api.queryWikiStream(
+      q,
+      false,
+      {
+        onStatus: (s) => {
+          if (s.message) statusText.value = s.message
+        },
+        onMeta: (meta) => {
+          loading.value = false
+          result.value = {
+            ...meta,
+            answer: '',
+            cited_pages: [],
+          }
+        },
+        onDelta: (chunk) => {
+          if (!result.value) {
+            result.value = { answer: '', retrieved_pages: [], cited_pages: [], raw_drilldown: { hits: [] } }
+          }
+          result.value.answer += chunk
+        },
+        onDone: (finalData) => {
+          result.value = finalData
+          streaming.value = false
+          loading.value = false
+        },
+        onError: (msg) => {
+          errorMsg.value = msg || '检索服务调用失败，请检查后端运行状态与模型额度'
+          streaming.value = false
+          loading.value = false
+        },
+      },
+      controller.signal
+    )
+  } catch (err: any) {
+    if (err?.name !== 'AbortError') {
+      errorMsg.value = err?.message || '检索服务调用失败，请检查后端运行状态与模型额度'
+    }
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null
+    }
+    loading.value = false
+    streaming.value = false
+  }
+}
+
+async function loadPillContent(pill: SourcePill) {
+  if (pill.kind === 'wiki' && pill.wikiPath) {
+    const cached = wikiBodyCache.get(pill.wikiPath)
+    if (cached !== undefined) {
+      drawerWikiBody.value = cached
+      drawerLoading.value = false
+      return
+    }
+    drawerLoading.value = true
+    drawerWikiBody.value = ''
+    try {
+      const data = await api.readFile(pill.wikiPath)
+      const body = data.body || data.content
+      wikiBodyCache.set(pill.wikiPath, body)
+      if (activePill.value?.wikiPath === pill.wikiPath) {
+        drawerWikiBody.value = body
+      }
+    } catch {
+      drawerWikiBody.value = '_读取百科正文失败_'
+    } finally {
+      drawerLoading.value = false
+    }
+  }
+}
+
+function getDrawerScrollEl(): HTMLElement | null {
+  return (drawerInnerRef.value?.closest('.el-drawer__body') as HTMLElement | null) || null
+}
+
+function saveCurrentDrawerScroll() {
+  if (drawerStack.value.length === 0) return
+  const scrollEl = getDrawerScrollEl()
+  if (scrollEl) {
+    drawerStack.value[drawerStack.value.length - 1].scrollTop = scrollEl.scrollTop
+  }
+}
+
+async function setDrawerScroll(top: number) {
+  await nextTick()
+  const scrollEl = getDrawerScrollEl()
+  if (scrollEl) {
+    scrollEl.scrollTop = Math.max(0, top)
+  }
+}
+
+function onDrawerClosed() {
+  drawerStack.value = []
+}
+
+async function openSourceSheet(pill: SourcePill, push = false) {
+  let targetScrollTop = 0
+  if (push && drawerStack.value.length > 0) {
+    const current = drawerStack.value[drawerStack.value.length - 1]
+    if (current.key === pill.key) return
+    // 先记录当前页阅读滚动位置，方便返回时精准还原
+    saveCurrentDrawerScroll()
+    const existingIdx = drawerStack.value.findIndex((x) => x.key === pill.key)
+    if (existingIdx >= 0) {
+      drawerStack.value = drawerStack.value.slice(0, existingIdx + 1)
+      targetScrollTop = drawerStack.value[existingIdx].scrollTop ?? 0
+    } else {
+      drawerStack.value = [...drawerStack.value, { ...pill, scrollTop: 0 }]
+      targetScrollTop = 0
+    }
+  } else {
+    drawerStack.value = [{ ...pill, scrollTop: 0 }]
+    targetScrollTop = 0
+  }
+  drawerVisible.value = true
+  await loadPillContent(activePill.value || pill)
+  await setDrawerScroll(targetScrollTop)
+}
+
+async function goBackInDrawer() {
+  if (drawerStack.value.length <= 1) return
+  drawerStack.value = drawerStack.value.slice(0, -1)
+  const prev = activePill.value
+  if (prev) {
+    await loadPillContent(prev)
+    await setDrawerScroll(prev.scrollTop ?? 0)
+  }
+}
+
+async function jumpDrawerTo(idx: number) {
+  if (idx < 0 || idx >= drawerStack.value.length - 1) return
+  drawerStack.value = drawerStack.value.slice(0, idx + 1)
+  const target = activePill.value
+  if (target) {
+    await loadPillContent(target)
+    await setDrawerScroll(target.scrollTop ?? 0)
+  }
+}
+
+function normalizeTitleKey(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/\s+/g, '')
+}
+
+async function resolveAndOpenWikilink(e: MouseEvent, pushToStack: boolean) {
+  const target = e.target as HTMLElement | null
+  const linkEl = target?.closest('[data-wikilink]') as HTMLElement | null
+  if (!linkEl) return
+  const title = (linkEl.getAttribute('data-wikilink') || '').trim()
+  if (!title) return
+
+  const tNorm = normalizeTitleKey(title)
+  const tStem = tNorm.replace(/\([^)]*\)/g, '')
+
+  // 1) 优先匹配当前依据胶囊（精确或归一化匹配）
+  const matched = sourcePills.value.find(
+    (p) =>
+      p.kind === 'wiki' &&
+      (p.wikiTitle === title || normalizeTitleKey(p.wikiTitle || '') === tNorm)
+  )
+  if (matched) {
+    openSourceSheet(matched, pushToStack)
+    return
+  }
+
+  // 2) 匹配本次召回页面（精确 / 归一化 / 别名 / 主干前缀）
+  const retrieved: any[] = [
+    ...(result.value?.cited_pages || []),
+    ...(result.value?.retrieved_pages || []),
+  ]
+  const fallback = retrieved.find((p) => {
+    const pNorm = normalizeTitleKey(p.title || '')
+    if (pNorm === tNorm) return true
+    if ((p.aliases || []).some((a: string) => normalizeTitleKey(a) === tNorm)) return true
+    const pStem = pNorm.replace(/\([^)]*\)/g, '')
+    return tStem.length >= 4 && pStem === tStem
+  })
+  if (fallback) {
+    openSourceSheet(
+      {
+        key: `wiki-${fallback.path}`,
+        kind: 'wiki',
+        label: fallback.title,
+        sub: `法规百科 · ${formatCategory(fallback.category)} · ${formatStatus(fallback.status)}`,
+        wikiPath: fallback.path,
+        wikiTitle: fallback.title,
+        resolvedSources: fallback.resolved_sources || [],
+      },
+      pushToStack
+    )
+    return
+  }
+
+  // 3) 兜底全库查找（例如抽屉内跨页跳转）
+  try {
+    const allPages = await api.listWikiPages()
+    const found = allPages.find((p) => {
+      const pNorm = normalizeTitleKey(p.title || '')
+      if (pNorm === tNorm) return true
+      if ((p.aliases || []).some((a) => normalizeTitleKey(a) === tNorm)) return true
+      const pStem = pNorm.replace(/\([^)]*\)/g, '')
+      return tStem.length >= 4 && pStem === tStem
+    })
+    if (found) {
+      openSourceSheet(
+        {
+          key: `wiki-${found.path}`,
+          kind: 'wiki',
+          label: found.title,
+          sub: `法规百科 · ${formatCategory(found.category)} · ${formatStatus(found.status)}`,
+          wikiPath: found.path,
+          wikiTitle: found.title,
+          resolvedSources: [],
+        },
+        pushToStack
+      )
+      return
+    }
+  } catch {
+    // ignore network error
+  }
+
+  ElMessage.info(`暂未在知识库中找到「${title}」对应的详情页`)
+}
+
+function handleProseClick(e: MouseEvent) {
+  resolveAndOpenWikilink(e, false)
+}
+
+function handleDrawerProseClick(e: MouseEvent) {
+  resolveAndOpenWikilink(e, true)
+}
+
+async function copyAnswer() {
+  if (!result.value?.answer) return
+  try {
+    await navigator.clipboard.writeText(result.value.answer)
+    ElMessage.success('已复制回答内容')
+  } catch {
+    ElMessage.info('请手动选中正文复制')
+  }
+}
+
+defineExpose({ resetToHome })
+</script>
+
+<style scoped>
+.portal-page {
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 9vh 24px 72px;
+  transition: padding-top 0.25s ease;
+}
+.portal-page.has-result {
+  padding-top: 20px;
+}
+
+.hero-head {
+  text-align: center;
+  margin-bottom: 28px;
+}
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(239, 246, 255, 0.92);
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 12.5px;
+  font-weight: 500;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+}
+.eyebrow-star {
+  font-size: 12px;
+  color: #2563eb;
+}
+.hero-title {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #0f172a;
+  margin: 0 0 10px;
+  line-height: 1.25;
+}
+.hero-title-accent {
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero-sub {
+  font-size: 14.5px;
+  color: #64748b;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.sub-dot {
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.search-shell {
+  position: sticky;
+  top: 56px;
+  z-index: 10;
+  background: transparent;
+  padding: 6px 0 10px;
+}
+.portal-page.has-result .search-shell {
+  background: rgba(248, 250, 252, 0.9);
+  backdrop-filter: blur(10px);
+}
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 20px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  box-shadow: 0 10px 30px -8px rgba(37, 99, 235, 0.14), 0 2px 6px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.18s, box-shadow 0.18s, transform 0.18s;
+}
+.search-bar.focused {
+  background: #ffffff;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12), 0 12px 32px -8px rgba(37, 99, 235, 0.22);
+}
+.search-icon {
+  color: #64748b;
+  font-size: 17px;
+  flex-shrink: 0;
+  transition: color 0.16s;
+}
+.search-bar.focused .search-icon {
+  color: #2563eb;
+}
+.search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 15px;
+  color: #0f172a;
+  min-width: 0;
+}
+.search-input::placeholder {
+  color: #94a3b8;
+}
+.clear-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 16px;
+  cursor: pointer;
+}
+.clear-btn:hover {
+  background: #eff6ff;
+  color: #2563eb;
+}
+.search-btn {
+  padding: 9px 22px;
+  border-radius: 999px;
+  border: none;
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+  transition: transform 0.14s, box-shadow 0.14s, opacity 0.14s;
+}
+.search-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.36);
+}
+.search-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.search-btn.stop-btn {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.25);
+}
+.search-btn.stop-btn:hover {
+  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.35);
+}
+
+/* Landing 4-Color Scenario Cards */
+.landing-scenarios {
+  margin-top: 30px;
+}
+.scenarios-label {
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #64748b;
+  margin-bottom: 14px;
+}
+.scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.scenario-card {
+  text-align: left;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+}
+.scenario-card:hover {
+  transform: translateY(-2px);
+  border-color: #93c5fd;
+  background: #ffffff;
+  box-shadow: 0 10px 24px -8px rgba(37, 99, 235, 0.16);
+}
+.scenario-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.scenario-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.scenario-tag {
+  font-size: 12px;
+  font-weight: 600;
+}
+.scenario-arrow {
+  margin-left: auto;
+  font-size: 13px;
+  color: #94a3b8;
+  transition: transform 0.16s, color 0.16s;
+}
+.scenario-card:hover .scenario-arrow {
+  transform: translateX(3px);
+  color: #2563eb;
+}
+.scenario-q {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #334155;
+  font-weight: 500;
+}
+
+.scenario-card.tone-blue .scenario-icon { background: #eff6ff; color: #2563eb; }
+.scenario-card.tone-blue .scenario-tag { color: #1d4ed8; }
+.scenario-card.tone-emerald .scenario-icon { background: #ecfdf5; color: #059669; }
+.scenario-card.tone-emerald .scenario-tag { color: #047857; }
+.scenario-card.tone-violet .scenario-icon { background: #f5f3ff; color: #7c3aed; }
+.scenario-card.tone-violet .scenario-tag { color: #6d28d9; }
+.scenario-card.tone-amber .scenario-icon { background: #fffbeb; color: #d97706; }
+.scenario-card.tone-amber .scenario-tag { color: #b45309; }
+
+.trust-strip {
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(226, 232, 240, 0.8);
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  font-size: 12px;
+  color: #64748b;
+}
+.trust-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.trust-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.dot-blue { background: #2563eb; }
+.dot-green { background: #10b981; }
+.dot-indigo { background: #6366f1; }
+
+@media (max-width: 640px) {
+  .hero-title { font-size: 26px; }
+  .scenario-grid { grid-template-columns: 1fr; }
+}
+.prose.is-streaming::after {
+  content: '▍';
+  display: inline-block;
+  margin-left: 2px;
+  color: #2563eb;
+  animation: regwiki-blink 0.9s infinite;
+}
+@keyframes regwiki-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.portal-page.has-result .chips-row {
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+.chip {
+  padding: 5px 12px;
+  border-radius: 99px;
+  border: 1px solid #eaecf0;
+  background: #ffffff;
+  font-size: 12px;
+  color: #4b5563;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.chip:hover,
+.chip.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.result-area {
+  margin-top: 14px;
+  padding: 22px 26px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+}
+.meta-line {
+  font-size: 12.5px;
+  color: #475569;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  display: inline-block;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+}
+.loading-dot {
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.prose {
+  font-size: 15px;
+  line-height: 1.82;
+  color: #1e293b;
+}
+
+.sources-row {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sources-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+}
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 6px;
+  border-radius: 999px;
+  border: 1px solid #dbeafe;
+  background: #f8fbff;
+  font-size: 12px;
+  color: #1e3a8a;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.source-pill:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
+  transform: translateY(-1px);
+}
+.source-idx {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #dbeafe;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1d4ed8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quiet-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+.quiet-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-size: 12px;
+  cursor: pointer;
+}
+.quiet-btn:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.followups {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px dashed #eaecf0;
+}
+.followups-label {
+  font-size: 12px;
+  color: #9ca3af;
+  margin-bottom: 6px;
+}
+.followup-link {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  margin: 0 -10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 14px;
+  color: #4b5563;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.followup-link:hover {
+  background: #f6f7f9;
+  color: #111827;
+}
+
+.drawer-head-wrap {
+  flex: 1;
+  min-width: 0;
+  padding-right: 12px;
+}
+.drawer-head-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #111827;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drawer-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  margin-top: 8px;
+  border-radius: 8px;
+  background: #f6f8fa;
+  border: 1px solid #eaecf0;
+  font-size: 12.5px;
+}
+.drawer-back-btn {
+  flex-shrink: 0;
+  border: none;
+  background: #ffffff;
+  border: 1px solid #d8dde6;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #374151;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.drawer-back-btn:hover {
+  border-color: #2563eb;
+  color: #2563eb;
+  background: #eff6ff;
+}
+.drawer-nav-sep {
+  color: #d1d5db;
+  flex-shrink: 0;
+}
+.drawer-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  white-space: nowrap;
+  min-width: 0;
+}
+.crumb-arrow {
+  color: #9ca3af;
+  font-size: 11px;
+}
+.crumb-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: #2563eb;
+  cursor: pointer;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crumb-btn:hover {
+  text-decoration: underline;
+}
+.crumb-current {
+  font-size: 12px;
+  font-weight: 600;
+  color: #111827;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawer-sub {
+  font-size: 12px;
+  color: #6b7280;
+  margin-bottom: 12px;
+}
+.drawer-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #eaecf0;
+  border-radius: 8px;
+  padding: 10px;
+  background: #fafbfc;
+}
+.drawer-source-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+.drawer-src-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.drawer-actions {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #eaecf0;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+</style>

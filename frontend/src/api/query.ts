@@ -1,0 +1,98 @@
+import { http } from './http'
+
+export interface StreamQueryCallbacks {
+  onStatus?: (data: { stage: string; message: string }) => void
+  onMeta?: (data: any) => void
+  onDelta?: (text: string) => void
+  onDone?: (data: any) => void
+  onError?: (message: string) => void
+}
+
+export const queryApi = {
+  queryWiki: (question: string, include_repealed = false) =>
+    http.post('/query', { question, include_repealed }).then((r) => r.data),
+
+  /**
+   * Native SSE streaming query (POST /api/query/stream) with AbortController support.
+   */
+  queryWikiStream: async (
+    question: string,
+    include_repealed = false,
+    callbacks: StreamQueryCallbacks = {},
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const resp = await fetch('/api/query/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({ question, include_repealed }),
+      signal,
+    })
+
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`
+      try {
+        const errJson = await resp.json()
+        detail = errJson?.detail || detail
+      } catch {
+        // ignore parse error
+      }
+      throw new Error(detail)
+    }
+
+    const reader = resp.body?.getReader()
+    if (!reader) {
+      throw new Error('浏览器不支持流式读取响应')
+    }
+
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+
+    const dispatchBlock = (block: string) => {
+      const lines = block.split(/\r?\n/)
+      let eventName = 'message'
+      const dataLines: string[] = []
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim()
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+      if (!dataLines.length) return
+      let payload: any
+      try {
+        payload = JSON.parse(dataLines.join('\n'))
+      } catch {
+        return
+      }
+      if (eventName === 'status') {
+        callbacks.onStatus?.(payload)
+      } else if (eventName === 'meta') {
+        callbacks.onMeta?.(payload)
+      } else if (eventName === 'delta') {
+        callbacks.onDelta?.(String(payload?.text || ''))
+      } else if (eventName === 'done') {
+        callbacks.onDone?.(payload)
+      } else if (eventName === 'error') {
+        callbacks.onError?.(String(payload?.detail || '检索服务异常'))
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const blocks = buffer.split(/\r?\n\r?\n/)
+      buffer = blocks.pop() || ''
+      for (const block of blocks) {
+        if (block.trim()) dispatchBlock(block)
+      }
+    }
+    if (buffer.trim()) {
+      dispatchBlock(buffer)
+    }
+  },
+}

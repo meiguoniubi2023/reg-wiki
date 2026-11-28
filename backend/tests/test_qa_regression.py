@@ -1,0 +1,1180 @@
+"""
+Permanent QA Regression Suite (v0.3.0):
+Covers path-normalization security, multi-regulation ingest & Excel banner headers,
+slug collision protection, atomic corrupt-file rollback, BM25Plus cold-start,
+auto-index freshness, Art.12a/PFAS bilingual drilldown, truncation transparency,
+shared-source confidence downgrade, and dangling raw-source linting.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+from pathlib import Path
+from unittest.mock import patch
+
+import openpyxl
+import pymupdf
+from docx import Document as DocxDocument
+from fastapi.testclient import TestClient
+from pptx import Presentation
+from pptx.util import Inches
+
+from app.core.config import settings
+from app.main import app
+from app.repositories.vault_repo import dump_frontmatter, list_wiki_pages, rebuild_index_md
+from app.services.compiler_service import _build_smart_compile_excerpt
+from app.services.drilldown_service import drilldown_raw_sources, extract_clause_numbers
+from app.services.indexer_service import build_index, hybrid_search
+from app.services.linter_service import run_structural_lint
+from app.services.query_service import _normalize_answer_wikilinks, clear_query_cache
+
+
+def _make_banner_xlsx(extra_val: str = "包装") -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "受限物质清单"
+    ws.append(["2026年企业内部 REACH Annex XVII 受限物质核查台账", None, None, None])
+    ws.merge_cells("A1:D1")
+    ws.append(["物质编号", "物质名称", "限值要求", "适用产品"])
+    ws.append(["REACH-001", "PFAS全氟化合物", "<= 50 ppm", extra_val])
+    ws.append(["REACH-002", "DEHP", "< 0.1% wt", "塑胶部件"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _make_clause_xlsx() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "章节解读"
+    ws.append(["编号", "章节号", "领域", "内容"])
+    ws.append(["BAT-012", "Art.12", "储能安全", "固定式储能系统须通过热失控测试"])
+    ws.append(["BAT-012A", "Art.12a", "便携电池", "Art.12a 补充要求"])
+    ws.append(["BAT-120", "Art.120", "过渡期", "Art.120 过渡条款"])
+    for i in range(1, 36):
+        ws.append([f"PERF-{i:03d}", "Art.99", "批量测试", f"第{i}条批量要求"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _make_docx(text: str) -> bytes:
+    doc = DocxDocument()
+    doc.add_heading("内部评估", level=1)
+    doc.add_paragraph(text)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _make_pptx() -> bytes:
+    prs = Presentation()
+    s1 = prs.slides.add_slide(prs.slide_layouts[5])
+    tbl = s1.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    tbl.cell(0, 0).text = "物质"
+    tbl.cell(0, 1).text = "限值"
+    tbl.cell(1, 0).text = "PFAS"
+    tbl.cell(1, 1).text = "50 ppm"
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def test_security_path_normalization_allowlists(tmp_path: Path):
+    """BUG-01 / 02 / 03: Block internal '..' path normalization bypasses across all endpoints."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+        res = client.post(
+            "/api/ingest",
+            files=[("files", ("sec_test.md", b"# Test\noriginal content", "text/markdown"))],
+        ).json()["results"][0]
+        raw_path = res["raw_path"]
+
+        # 1) PUT /api/file cannot bypass raw/ read-only via wiki/../raw/
+        r_put_raw = client.put("/api/file", json={"path": f"wiki/../{raw_path}", "content": "HACKED"})
+        assert r_put_raw.status_code == 403
+        assert "HACKED" not in (tmp_path / raw_path).read_text(encoding="utf-8")
+
+        # 2) PUT /api/file cannot write to .index/ or wiki/index.md or wiki/log/
+        assert client.put("/api/file", json={"path": ".index/evil.json", "content": "{}"}).status_code == 403
+        assert client.put("/api/file", json={"path": "wiki/index.md", "content": "x"}).status_code == 403
+        assert client.put("/api/file", json={"path": "wiki/log/20261128.md", "content": "x"}).status_code == 403
+        # Allowed: SCHEMA.md and standard wiki page
+        assert client.put("/api/file", json={"path": "wiki/concepts/允许编辑页.md", "content": "---\ntitle: 允许编辑页\n---\n正文"}).status_code == 200
+
+        # 3) DELETE /api/wiki/page cannot bypass via wiki/entities/../../SCHEMA.md
+        r_del_schema = client.delete("/api/wiki/page", params={"path": "wiki/entities/../../SCHEMA.md"})
+        assert r_del_schema.status_code == 403
+        assert (tmp_path / "SCHEMA.md").exists()
+
+        # 4) GET /api/raw-download cannot bypass via raw/files/../../SCHEMA.md
+        r_dl = client.get("/api/raw-download", params={"path": "raw/files/../../SCHEMA.md"})
+        assert r_dl.status_code == 403
+
+        # 5) GET /api/raw/detail cannot bypass via raw/../SCHEMA.md
+        r_det = client.get("/api/raw/detail", params={"path": "raw/../SCHEMA.md"})
+        assert r_det.status_code == 400
+    finally:
+        settings.vault_dir = orig
+
+
+def test_ingest_banner_header_slug_collision_and_corrupt_rollback(tmp_path: Path):
+    """BUG-05 / 06 / 11: Banner Excel headers, same-day slug collision, and corrupt binary cleanup."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+
+        # 1) Banner Excel skips merged title Row 1 and detects Row 2 columns
+        r1 = client.post(
+            "/api/ingest",
+            files=[("files", ("SameReport.xlsx", _make_banner_xlsx("包装1"), "application/octet-stream"))],
+        ).json()["results"][0]
+        assert r1["ok"] is True
+        cols = r1["extra_meta"]["excel_sheets"][0]["columns"]
+        assert cols == ["物质编号", "物质名称", "限值要求", "适用产品"]
+
+        # 2) Same-day same-stem .docx does NOT overwrite .xlsx raw markdown
+        r2 = client.post(
+            "/api/ingest",
+            files=[("files", ("SameReport.docx", _make_docx("同名Word内容"), "application/octet-stream"))],
+        ).json()["results"][0]
+        assert r2["ok"] is True
+        assert r2["raw_path"] != r1["raw_path"]
+        assert (tmp_path / r1["raw_path"]).exists()
+        assert (tmp_path / r2["raw_path"]).exists()
+
+        # 3) Corrupted .xlsx fails gracefully and leaves ZERO orphan binary in raw/files/
+        before = set(p.name for p in (tmp_path / "raw" / "files").glob("*"))
+        r_bad = client.post(
+            "/api/ingest",
+            files=[("files", ("Corrupt.xlsx", b"NOT_A_ZIP", "application/octet-stream"))],
+        ).json()["results"][0]
+        after = set(p.name for p in (tmp_path / "raw" / "files").glob("*"))
+        assert r_bad["ok"] is False
+        assert before == after
+    finally:
+        settings.vault_dir = orig
+
+
+def test_bm25_cold_start_auto_index_freshness_confidence_and_lint(tmp_path: Path):
+    """BUG-07 / 08 / 12 / 13: 1-doc BM25Plus positive score, auto-index sync, confidence downgrade & missing source lint."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+        r_a = client.post("/api/ingest", files=[("files", ("src_a.md", b"# A\nPPWR", "text/markdown"))]).json()["results"][0]
+        r_b = client.post("/api/ingest", files=[("files", ("src_b.md", b"# B\nPPWR", "text/markdown"))]).json()["results"][0]
+
+        # Single wiki page cold-start BM25 test
+        p1 = tmp_path / "wiki" / "entities" / "PPWR法规.md"
+        p1.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR法规",
+                    "type": "entity",
+                    "aliases": ["PPWR"],
+                    "status": "active",
+                    "sources": [r_a["raw_path"], r_b["raw_path"]],
+                    "confidence": "high",
+                    "contested": False,
+                    "updated": "2026-11-28",
+                },
+                "PPWR 欧盟包装与包装废弃物法规。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        # BM25Plus must return positive rank even when N=1 and all docs contain "PPWR"
+        hits_cold = asyncio.run(hybrid_search(tmp_path, queries=["PPWR"], top_k=5))
+        assert len(hits_cold) == 1
+        assert hits_cold[0]["diagnostics"]["bm25_rank"] == 1
+
+        # Add a second page via PUT /api/file -> auto-refreshes lightweight index without manual build_index!
+        client.put(
+            "/api/file",
+            json={
+                "path": "wiki/concepts/PFAS概念.md",
+                "content": dump_frontmatter(
+                    {
+                        "title": "PFAS概念",
+                        "type": "concept",
+                        "aliases": ["PFAS"],
+                        "status": "active",
+                        "sources": [r_a["raw_path"]],
+                        "confidence": "medium",
+                        "contested": False,
+                        "updated": "2026-11-28",
+                    },
+                    "全氟化合物 PFAS 限值要求。",
+                ),
+            },
+        )
+        hits_new = asyncio.run(hybrid_search(tmp_path, queries=["PFAS"], top_k=5))
+        assert any(h["title"] == "PFAS概念" for h in hits_new)
+
+        # Delete PFAS page -> auto-prunes index, NO ghost hit!
+        assert client.delete("/api/wiki/page", params={"path": "wiki/concepts/PFAS概念.md"}).status_code == 200
+        hits_after_del = asyncio.run(hybrid_search(tmp_path, queries=["PFAS"], top_k=5))
+        assert not any(h["title"] == "PFAS概念" for h in hits_after_del)
+
+        # Delete 1 of 2 shared raw sources with cleanup_exclusive_wiki=True -> confidence downgrades high -> medium
+        del_shared = client.delete("/api/raw", params={"path": r_a["raw_path"], "cleanup_exclusive_wiki": True}).json()
+        assert del_shared["deleted"] is True
+        ppwr_page = next(p for p in list_wiki_pages(tmp_path) if p["title"] == "PPWR法规")
+        assert len(ppwr_page["sources"]) == 1
+        assert ppwr_page["confidence"] == "medium"
+
+        # Delete remaining raw source with cleanup_exclusive_wiki=False -> lint flags missing_raw_source
+        client.delete("/api/raw", params={"path": r_b["raw_path"], "cleanup_exclusive_wiki": False})
+        lint = run_structural_lint(tmp_path)
+        assert any(i["kind"] == "missing_raw_source" for i in lint["issues"])
+    finally:
+        settings.vault_dir = orig
+
+
+def test_drilldown_art12a_bilingual_pfas_and_truncation_transparency(tmp_path: Path):
+    """BUG-09 / 10: Exact Art.12 vs Art.12a vs Art.120, English PFAS fallback, and truncation metadata."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+        r_clause = client.post(
+            "/api/ingest",
+            files=[("files", ("clauses.xlsx", _make_clause_xlsx(), "application/octet-stream"))],
+        ).json()["results"][0]
+        r_pptx = client.post(
+            "/api/ingest",
+            files=[("files", ("pfas.pptx", _make_pptx(), "application/octet-stream"))],
+        ).json()["results"][0]
+
+        # 1) Art.12a extracted accurately as '12a', not '12'
+        assert extract_clause_numbers("欧盟电池法 Art.12a 要求") == ["12a"]
+
+        # 2) Querying Art.12 matches ONLY BAT-012, excluding BOTH BAT-012A and BAT-120
+        dd12 = drilldown_raw_sources(tmp_path, [r_clause["raw_path"]], "第12条有什么要求？", ["Art.12"])
+        rows12 = [r for h in dd12["hits"] for r in h["rows"]]
+        assert any("BAT-012 |" in r for r in rows12)
+        assert not any("BAT-012A" in r for r in rows12)
+        assert not any("BAT-120" in r for r in rows12)
+
+        # 3) Querying Art.12a matches ONLY BAT-012A
+        dd12a = drilldown_raw_sources(tmp_path, [r_clause["raw_path"]], "Art.12a 规定了什么？", [])
+        rows12a = [r for h in dd12a["hits"] for r in h["rows"]]
+        assert any("BAT-012A" in r for r in rows12a)
+        assert not any("BAT-012 |" in r for r in rows12a)
+
+        # 4) Bilingual fallback hits English acronym PFAS in PPTX table
+        dd_pfas = drilldown_raw_sources(tmp_path, [r_pptx["raw_path"]], "PFAS 限值是多少？", [])
+        assert len(dd_pfas["hits"]) == 1
+        assert any("50 ppm" in r for r in dd_pfas["hits"][0]["rows"])
+
+        # 5) Truncation transparency when matching 35 rows (>25 limit)
+        dd99 = drilldown_raw_sources(tmp_path, [r_clause["raw_path"]], "Art.99 对应哪些要求？", ["Art.99"])
+        hit99 = dd99["hits"][0]
+        assert hit99["row_count"] == 25
+        assert hit99["total_matched"] == 35
+        assert hit99["truncated"] is True
+        assert any("共命中 35 行" in blk and "截断" in blk for blk in dd99["evidence_blocks"])
+    finally:
+        settings.vault_dir = orig
+
+
+def test_long_eu_english_pdf_smart_digest_and_article_drilldown(tmp_path: Path):
+    """v0.3.2: Long EU Official Journal PDF (recitals >30k chars) smart digest + Article N page-anchored drilldown."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+
+        # Build a realistic multi-page EU Regulation PDF with huge Whereas recitals before operative articles
+        doc = pymupdf.open()
+        p1 = doc.new_page()
+        p1.insert_text(
+            (50, 60),
+            "REGULATION (EU) 2023/1542 OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL\n"
+            "of 12 July 2023 concerning batteries and waste batteries\n"
+            "Whereas:\n"
+            "(1) The European Green Deal is Europe's growth strategy.\n",
+        )
+        # Add 18 pages of long recitals (~32,000 chars) wrapped inside page rect so naive raw_body[:26000] never reaches Article 7
+        recital_chunk = "Whereas recital background text explaining harmonized sustainability rules across Member States. " * 22
+        for i in range(2, 20):
+            pg = doc.new_page()
+            pg.insert_textbox(pymupdf.Rect(40, 40, 550, 800), f"({i}) {recital_chunk[:1900]}", fontsize=9)
+
+        # Operative text starts on Page 20
+        p20 = doc.new_page()
+        p20.insert_text(
+            (50, 50),
+            "HAVE ADOPTED THIS REGULATION:\n\n"
+            "CHAPTER I\nGENERAL PROVISIONS\n\n"
+            "Article 1\nSubject matter and scope\n"
+            "1. This Regulation lays down requirements on sustainability, safety, labelling and digital battery passports.\n\n"
+            "CHAPTER II\nSUSTAINABILITY AND SAFETY REQUIREMENTS\n\n"
+            "Article 7\nCarbon footprint of electric vehicle batteries\n"
+            "1. For electric vehicle batteries and rechargeable industrial batteries with capacity greater than 2 kWh,\n"
+            "a carbon footprint declaration shall be drawn up for each battery model per manufacturing plant.\n",
+        )
+        # Article 7 continues onto Page 21, followed by Article 12, Article 12a, Article 96, ANNEX I
+        p21 = doc.new_page()
+        p21.insert_text(
+            (50, 50),
+            "2. The carbon footprint declaration shall apply from 18 February 2025 for electric vehicle batteries.\n\n"
+            "Article 12\nSafety of stationary battery energy storage systems\n"
+            "1. Stationary battery energy storage systems placed on the market shall be safe during normal operation.\n\n"
+            "Article 12a\nSpecial supplementary rules for portable batteries\n"
+            "1. Portable batteries of general use shall satisfy supplementary leakage testing.\n\n"
+            "Article 96\nEntry into force and application\n"
+            "This Regulation shall enter into force on the twentieth day following its publication.\n\n"
+            "ANNEX I\nRESTRICTIONS ON SUBSTANCES\n"
+            "Mercury and cadmium limits apply to all battery categories.\n",
+        )
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        ing = client.post(
+            "/api/ingest",
+            files=[("files", ("EU_2023_1542_Simulated.pdf", pdf_bytes, "application/pdf"))],
+        ).json()["results"][0]
+        assert ing["ok"] is True
+        raw_path = ing["raw_path"]
+        raw_text = (tmp_path / raw_path).read_text(encoding="utf-8")
+        assert len(raw_text) > 28000
+
+        # 1) Smart digest skips 30k recitals and captures TOC + Article 7 + Article 96 + ANNEX I
+        digest = _build_smart_compile_excerpt(raw_text, max_chars=28000)
+        assert "Article 7" in digest
+        assert "Article 96" in digest
+        assert "ANNEX I" in digest
+        assert "18 February 2025" in digest
+
+        # 2) Chinese question about 第7条 drills down exact English Article 7 across Page 20-21
+        dd7 = drilldown_raw_sources(tmp_path, [raw_path], "欧盟新电池法第7条有哪些碳足迹要求？", ["Art.7"])
+        assert len(dd7["hits"]) == 1
+        h7 = dd7["hits"][0]
+        assert h7["kind"] == "passage"
+        assert "Article 7" in h7["section"]
+        assert "Page 20" in h7["section"]
+        assert "18 February 2025" in h7["content"]
+        assert "Article 12" not in h7["content"]
+
+        # 3) Article 12 does NOT pull Article 12a
+        dd12 = drilldown_raw_sources(tmp_path, [raw_path], "第12条固定储能安全要求", ["Art.12"])
+        assert len(dd12["hits"]) == 1
+        assert "stationary battery energy storage" in dd12["hits"][0]["content"].lower()
+        assert "Article 12a" not in dd12["hits"][0]["content"]
+    finally:
+        settings.vault_dir = orig
+
+
+def test_query_wikilink_auto_repair_and_dead_link_stripping():
+    """v0.3.5: Paraphrased LLM wikilinks auto-resolve to exact page titles; non-existent links strip to plain text."""
+    pages = [
+        {
+            "path": "wiki/entities/欧盟包装和包装废弃物法规（EU 2025-40）.md",
+            "category": "entities",
+            "title": "欧盟包装和包装废弃物法规（EU 2025/40）",
+            "aliases": ["PPWR", "EU 2025/40"],
+            "sources": [],
+        },
+        {
+            "path": "wiki/summaries/summary-ppwr.md",
+            "category": "summaries",
+            "title": "欧盟包装和包装废弃物法规（PPWR）来源摘要",
+            "aliases": ["PPWR摘要"],
+            "sources": [],
+        },
+        {
+            "path": "wiki/concepts/包装标签与标记要求.md",
+            "category": "concepts",
+            "title": "包装标签与标记要求",
+            "aliases": ["标签要求"],
+            "sources": [],
+        },
+    ]
+    raw_answer = (
+        "出处：[[欧盟包装和包装废弃物法规（PPWR）]] Article 12；"
+        "[[包装标签与标记要求]]；以及幻觉引用 [[根本不存在的页面]]。"
+    )
+    fixed, cited = _normalize_answer_wikilinks(raw_answer, pages, pages)
+    assert "[[欧盟包装和包装废弃物法规（EU 2025/40）|欧盟包装和包装废弃物法规（PPWR）]]" in fixed
+    assert "[[包装标签与标记要求]]" in fixed
+    assert "[[根本不存在的页面]]" not in fixed
+    assert "根本不存在的页面" in fixed
+    assert [c["title"] for c in cited] == ["欧盟包装和包装废弃物法规（EU 2025/40）", "包装标签与标记要求"]
+
+
+def test_incremental_vector_sync_cache_invalidation_and_sse_stream(tmp_path: Path):
+    """v0.4.0: Incremental vector reuse, auto-invalidating query TTL cache, and SSE streaming endpoint."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    clear_query_cache()
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+        r_a = client.post("/api/ingest", files=[("files", ("ppwr_sse.md", b"# PPWR\nArt.12 labelling", "text/markdown"))]).json()["results"][0]
+        p1 = tmp_path / "wiki" / "entities" / "PPWR法规.md"
+        p1.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR法规",
+                    "type": "entity",
+                    "aliases": ["PPWR"],
+                    "status": "active",
+                    "sources": [r_a["raw_path"]],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-11-28",
+                },
+                "PPWR 法规核心正文。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+
+        # 1) Incremental vector sync: 1st build embeds 1 page; 2nd build with 1 new page embeds ONLY the new page!
+        embed_calls: list[str] = []
+
+        async def fake_embed(text: str):
+            embed_calls.append(text[:30])
+            return [1.0, 0.0, 0.0, 0.0]
+
+        with patch("app.services.indexer_service.embedding_client.is_configured", return_value=True), \
+             patch("app.services.indexer_service.embedding_client.embed_text", side_effect=fake_embed):
+            res1 = asyncio.run(build_index(tmp_path, include_vectors=True))
+            assert res1["vector_count"] == 1
+            assert len(embed_calls) == 1
+
+            # Re-running with no changes -> 0 new embedding calls!
+            res2 = asyncio.run(build_index(tmp_path, include_vectors=True))
+            assert res2["vector_count"] == 1
+            assert len(embed_calls) == 1
+            assert "0 次模型调用" in res2["vector_note"]
+
+            # Add 2nd page -> embeds ONLY 1 new page, reuses 1st!
+            p2 = tmp_path / "wiki" / "concepts" / "包装标签.md"
+            p2.write_text(
+                dump_frontmatter(
+                    {
+                        "title": "包装标签",
+                        "type": "concept",
+                        "aliases": ["Labelling"],
+                        "status": "active",
+                        "sources": [r_a["raw_path"]],
+                        "confidence": "medium",
+                        "contested": False,
+                        "updated": "2026-11-28",
+                    },
+                    "包装标签须清晰标注材料成分。",
+                ),
+                encoding="utf-8",
+            )
+            rebuild_index_md(tmp_path)
+            res3 = asyncio.run(build_index(tmp_path, include_vectors=True))
+            assert res3["vector_count"] == 2
+            assert len(embed_calls) == 2
+            assert "新增/更新 1 篇" in res3["vector_note"]
+            assert "复用已有 1 篇" in res3["vector_note"]
+
+        # 2) SSE stream emits status -> meta -> delta -> done, caches result, and auto-invalidates on vault change
+        stream_calls = 0
+
+        async def fake_rw(**kwargs):
+            return {"normalized_intent": "PPWR标签要求", "search_queries": ["PPWR", "包装标签"], "selected_titles": ["PPWR法规", "包装标签"]}
+
+        async def fake_stream(**kwargs):
+            nonlocal stream_calls
+            stream_calls += 1
+            yield "核心结论："
+            yield "参见 [[PPWR]] 与 [[包装标签]]。"
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rw), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=fake_stream), \
+             patch("app.services.indexer_service.embedding_client.is_configured", return_value=False):
+            r_sse1 = client.post("/api/query/stream", json={"question": "PPWR标签要求是什么？"})
+            assert r_sse1.status_code == 200
+            body1 = r_sse1.text
+            assert "event: status" in body1
+            assert "event: meta" in body1
+            assert "event: delta" in body1
+            assert "event: done" in body1
+            assert "[[PPWR法规|PPWR]]" in body1
+            assert stream_calls == 1
+
+            # 2nd identical call hits TTL cache -> 0 new LLM stream calls!
+            r_sse2 = client.post("/api/query/stream", json={"question": "PPWR标签要求是什么？"})
+            assert r_sse2.status_code == 200
+            assert '"cached": true' in r_sse2.text
+            assert stream_calls == 1
+
+            # Modify wiki/index.md -> cache auto-invalidates -> triggers fresh stream call!
+            idx_p = tmp_path / "wiki" / "index.md"
+            idx_p.write_text(idx_p.read_text(encoding="utf-8") + "\n<!-- changed -->\n", encoding="utf-8")
+            r_sse3 = client.post("/api/query/stream", json={"question": "PPWR标签要求是什么？"})
+            assert r_sse3.status_code == 200
+            assert stream_calls == 2
+    finally:
+        clear_query_cache()
+        settings.vault_dir = orig
+
+
+def test_status_endpoint_desensitized_and_admin_config_isolated(tmp_path: Path):
+    """v0.4.2: /api/status must not expose model vendor/IDs or server disk paths; /api/config serves admin settings."""
+    orig = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        client.post("/api/init")
+        st = client.get("/api/status").json()
+        for sensitive_key in (
+            "vault_path",
+            "llm_model",
+            "llm_base_url",
+            "llm_key_source",
+            "embedding_model",
+            "embedding_base_url",
+            "embedding_key_source",
+        ):
+            assert sensitive_key not in st
+        assert "raw_count" in st and "llm_configured" in st
+
+        cfg = client.get("/api/config").json()
+        assert "llm_model" in cfg and "embedding_model" in cfg and "llm_key_source" in cfg
+    finally:
+        settings.vault_dir = orig
+
+
+def test_enhanced_docx_nested_tables_vertical_slice_stitching_and_zero_impact(tmp_path: Path):
+    """v0.4.4: Pure-local enhanced Word parsing + vertical slice stitching + offline RapidOCR table reconstruction."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+
+    def _png_bytes(w: int, h: int, color: tuple[int, int, int]) -> bytes:
+        im = Image.new("RGB", (w, h), color)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+
+    def _render_milestone_slices() -> tuple[bytes, bytes]:
+        """Render a crisp 3-column Chinese+English milestone table and slice vertically into 2 halves."""
+        im = Image.new("RGB", (1020, 320), (255, 255, 255))
+        draw = ImageDraw.Draw(im)
+        font_path = None
+        for cand in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\simsun.ttc"):
+            if Path(cand).exists():
+                font_path = cand
+                break
+        font = ImageFont.truetype(font_path, 22) if font_path else ImageFont.load_default()
+        # Header background & grid lines
+        draw.rectangle([(10, 10), (1010, 68)], fill=(242, 245, 250))
+        for y_line in (10, 68, 160, 290):
+            draw.line([(10, y_line), (1010, y_line)], fill=(210, 215, 224), width=1)
+        draw.text((28, 26), "时间节点", fill=(20, 20, 20), font=font)
+        draw.text((230, 26), "里程碑阶段", fill=(20, 20, 20), font=font)
+        draw.text((460, 26), "核心合规要求与变化", fill=(20, 20, 20), font=font)
+
+        draw.text((28, 96), "2026-08-12", fill=(20, 20, 20), font=font)
+        draw.text((230, 96), "全面实施", fill=(20, 20, 20), font=font)
+        draw.text((460, 96), "PPWR 包装合规与PFAS限值要求生效", fill=(20, 20, 20), font=font)
+
+        draw.text((28, 206), "2028-08-12", fill=(20, 20, 20), font=font)
+        draw.text((230, 206), "标签强制", fill=(20, 20, 20), font=font)
+        draw.text((460, 206), "Art.12 统一分类回收标签全面实施", fill=(20, 20, 20), font=font)
+
+        top_half = im.crop((0, 0, 1020, 160))
+        bot_half = im.crop((0, 160, 1020, 320))
+        b1, b2 = io.BytesIO(), io.BytesIO()
+        top_half.save(b1, format="PNG")
+        bot_half.save(b2, format="PNG")
+        return b1.getvalue(), b2.getvalue()
+
+    try:
+        client.post("/api/init")
+
+        # 1) Ordinary Word (nested sub-table + header + tiny 40x40 logo) -> 0 OCR calls!
+        doc_plain = DocxDocument()
+        doc_plain.sections[0].header.paragraphs[0].text = "内部合规报告 v2.0"
+        doc_plain.add_heading("法规解读总览", level=1)
+        doc_plain.add_paragraph("普通多行文本第一行\n普通多行文本第二行")
+        doc_plain.add_picture(io.BytesIO(_png_bytes(40, 40, (200, 200, 200))))
+        outer_tbl = doc_plain.add_table(rows=2, cols=2)
+        outer_tbl.rows[0].cells[0].text = "条款"
+        outer_tbl.rows[0].cells[1].text = "子明细"
+        outer_tbl.rows[1].cells[0].text = "Art.12"
+        outer_tbl.rows[1].cells[1].text = "外层说明"
+        sub = outer_tbl.rows[1].cells[1].add_table(rows=2, cols=2)
+        sub.rows[0].cells[0].text = "子编号"
+        sub.rows[0].cells[1].text = "要求"
+        sub.rows[1].cells[0].text = "SUB-01"
+        sub.rows[1].cells[1].text = "嵌套子表核心要求"
+        buf_plain = io.BytesIO()
+        doc_plain.save(buf_plain)
+
+        with patch("app.services.ingest_service.ocr_image_to_markdown") as mock_ocr:
+            r_plain = client.post(
+                "/api/ingest",
+                files=[("files", ("ordinary_report.docx", buf_plain.getvalue(), "application/octet-stream"))],
+            ).json()["results"][0]
+            assert r_plain["ok"] is True
+            assert mock_ocr.call_count == 0
+            assert r_plain["extra_meta"]["extracted_images"] == 0
+            plain_md = (tmp_path / r_plain["raw_path"]).read_text(encoding="utf-8")
+            assert "内部合规报告 v2.0" in plain_md
+            assert "SUB-01" in plain_md and "嵌套子表核心要求" in plain_md
+
+        # 2) Real sliced milestone Word -> auto-stitch (1020x320) -> real offline RapidOCR -> Markdown table -> drilldown!
+        slice1, slice2 = _render_milestone_slices()
+        doc_sliced = DocxDocument()
+        doc_sliced.add_heading("里程碑规划", level=1)
+        doc_sliced.add_picture(io.BytesIO(slice1))
+        doc_sliced.add_picture(io.BytesIO(slice2))
+        buf_sliced = io.BytesIO()
+        doc_sliced.save(buf_sliced)
+
+        r_sliced = client.post(
+            "/api/ingest",
+            files=[("files", ("milestone_sliced.docx", buf_sliced.getvalue(), "application/octet-stream"))],
+        ).json()["results"][0]
+        assert r_sliced["ok"] is True
+        assert r_sliced["extra_meta"]["stitched_image_groups"] == 1
+        assert r_sliced["extra_meta"]["ocr_recognized_images"] == 1
+        img_file = tmp_path / "raw" / "files" / f"{r_sliced['slug']}_images" / "img_01.png"
+        assert img_file.exists()
+        with Image.open(img_file) as stitched_im:
+            assert stitched_im.size == (1020, 320)
+        sliced_md = (tmp_path / r_sliced["raw_path"]).read_text(encoding="utf-8")
+        assert "2026-08-12" in sliced_md
+        assert "2028-08-12" in sliced_md
+        assert "|" in sliced_md
+
+        # Verify the OCR-restored Markdown table is immediately searchable by drilldown_raw_sources!
+        dd = drilldown_raw_sources(tmp_path, [r_sliced["raw_path"]], "第12条里程碑是什么时候？", ["Art.12"])
+        assert len(dd["hits"]) >= 1
+        assert any("2028-08-12" in r for r in dd["hits"][0]["rows"])
+
+        # Deleting raw Word also cleans up archived stitched images folder
+        assert client.delete("/api/raw", params={"path": r_sliced["raw_path"]}).status_code == 200
+        assert not img_file.parent.exists()
+    finally:
+        settings.vault_dir = orig_vault
+
+
+def test_v050_config_single_source_and_prod_static_hosting(tmp_path: Path):
+    """v0.5.0: Zero hardcoded vendor model IDs in Git-tracked config/templates, and safe prod SPA hosting."""
+    from fastapi import FastAPI
+    from app.main import _mount_prod_frontend
+
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg_src = (repo_root / "backend" / "app" / "core" / "config.py").read_text(encoding="utf-8").lower()
+    env_example = (repo_root / "backend" / ".env.example").read_text(encoding="utf-8").lower()
+    for forbidden in ("deepseek", "doubao", "volces.com"):
+        assert forbidden not in cfg_src, f"config.py must not hardcode {forbidden}"
+        assert forbidden not in env_example, f".env.example must not hardcode {forbidden}"
+
+    # Build a synthetic dist directory and verify prod SPA mounting + API 404 isolation + traversal protection
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>REGWIKI_SPA_OK</body></html>", encoding="utf-8")
+    (assets_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    orig_mode = settings.app_mode
+    orig_dist = settings.frontend_dist_dir
+    settings.app_mode = "prod"
+    settings.frontend_dist_dir = str(dist_dir)
+    try:
+        prod_app = FastAPI()
+
+        @prod_app.get("/api/ping")
+        def _ping():
+            return {"pong": True}
+
+        _mount_prod_frontend(prod_app)
+        c = TestClient(prod_app)
+
+        assert c.get("/api/ping").json() == {"pong": True}
+        assert c.get("/api/nonexistent").status_code == 404
+        r_root = c.get("/")
+        assert r_root.status_code == 200 and "REGWIKI_SPA_OK" in r_root.text
+        r_asset = c.get("/assets/app.js")
+        assert r_asset.status_code == 200 and "console.log" in r_asset.text
+        r_spa = c.get("/admin/settings")
+        assert r_spa.status_code == 200 and "REGWIKI_SPA_OK" in r_spa.text
+        # Traversal outside dist must NEVER leak sibling secret.txt
+        r_trav = c.get("/../secret.txt")
+        assert "TOP_SECRET" not in r_trav.text
+    finally:
+        settings.app_mode = orig_mode
+        settings.frontend_dist_dir = orig_dist
+
+
+def test_v052_admin_password_lock_and_portal_public_access(tmp_path: Path, monkeypatch):
+    """v0.5.2: ADMIN_PASSWORD protects admin write/config APIs while keeping portal search & provenance open."""
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    client = TestClient(app)
+    try:
+        # 1) When ADMIN_PASSWORD is unset, auth is disabled and admin routes work directly
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+        assert client.get("/api/auth/status").json() == {"auth_enabled": False, "authenticated": True}
+        assert client.post("/api/init").status_code == 200
+        assert client.get("/api/config").status_code == 200
+
+        # 2) Enable ADMIN_PASSWORD -> portal read endpoints remain open, admin/write endpoints return 401
+        monkeypatch.setenv("ADMIN_PASSWORD", "CorpAdmin#2026")
+        assert client.get("/api/auth/status").json() == {"auth_enabled": True, "authenticated": False}
+        assert client.get("/api/status").status_code == 200
+        assert client.get("/api/wiki/pages").status_code == 200
+        assert client.get("/api/raw").status_code == 200
+        assert client.get("/api/file", params={"path": "SCHEMA.md"}).status_code == 200
+
+        for method, url, kwargs in (
+            ("get", "/api/config", {}),
+            ("post", "/api/config", {"json": {"token_budget": 12000}}),
+            ("post", "/api/init", {}),
+            ("put", "/api/file", {"json": {"path": "SCHEMA.md", "content": "hack"}}),
+            ("delete", "/api/raw", {"params": {"path": "raw/x.md"}}),
+            ("delete", "/api/wiki/page", {"params": {"path": "wiki/concepts/x.md"}}),
+        ):
+            r = getattr(client, method)(url, **kwargs)
+            assert r.status_code == 401, f"{method.upper()} {url} should require admin auth, got {r.status_code}"
+
+        # 3) Wrong password rejected; correct password issues valid HMAC token
+        assert client.post("/api/auth/login", json={"password": "wrong"}).status_code == 401
+        login_res = client.post("/api/auth/login", json={"password": "CorpAdmin#2026"})
+        assert login_res.status_code == 200
+        token = login_res.json()["token"]
+        assert token and token.count(".") == 2
+
+        headers = {"X-Admin-Token": token}
+        assert client.get("/api/auth/status", headers=headers).json() == {"auth_enabled": True, "authenticated": True}
+        assert client.get("/api/config", headers=headers).status_code == 200
+        assert client.post("/api/init", headers=headers).status_code == 200
+
+        # 4) Tampered token rejected
+        assert client.get("/api/config", headers={"X-Admin-Token": token + "tampered"}).status_code == 401
+    finally:
+        settings.vault_dir = orig_vault
+
+
+def test_v060_scale_200_raw_800_wiki_performance_and_routing_cap(tmp_path: Path):
+    """v0.6.0: Verify 200 large raw docs + 800 wiki pages stay fast via header-only cache & bounded LLM routing."""
+    import time
+    from app.repositories.vault_repo import list_raw_sources, list_wiki_pages, rebuild_index_md
+    from app.services.indexer_service import build_index
+    from app.services.init_service import init_vault
+    from app.services.query_service import _build_compact_routing_index
+    from app.services.raw_service import list_raw_catalog, search_raw_verbatim
+
+    init_vault(tmp_path)
+
+    # 1) Create 200 raw files with 40KB body each (8MB total) + 800 wiki pages across all 5 categories
+    filler_body = ("## [Page 1]\n合规通用条款正文示例文本 PFAS 包装回收要求。\n" * 600)
+    raw_dir = tmp_path / "raw"
+    for i in range(200):
+        rp = raw_dir / f"20261128-reg-{i:03d}.md"
+        rp.write_text(
+            dump_frontmatter(
+                {
+                    "title": f"法规文档_{i:03d}",
+                    "slug": f"20261128-reg-{i:03d}",
+                    "kind": "ref",
+                    "file_type": "pdf" if i % 2 == 0 else "xlsx",
+                    "original_filename": f"法规文档_{i:03d}.pdf",
+                    "external_path": f"raw/files/20261128-reg-{i:03d}.pdf",
+                    "ingested_at": "2026-11-28 10:00:00",
+                    "compiled": True,
+                },
+                filler_body,
+            ),
+            encoding="utf-8",
+        )
+
+    cats = ["summaries", "entities", "concepts", "comparisons", "syntheses"]
+    for j in range(800):
+        cat = cats[j % len(cats)]
+        is_target = (j == 789)  # Deep in syntheses/ — old [:18000] truncation would completely miss it!
+        title = "欧盟电池护照合规实操指南" if is_target else f"法规百科条目_{j:03d}"
+        aliases = ["电池护照", "Battery Passport"] if is_target else [f"别名{j:03d}"]
+        body = (
+            "本指南详细规定欧盟电池护照二维码与碳足迹披露义务。"
+            if is_target
+            else f"第 {j} 篇法规百科说明了通用合规管理流程与周期复核要求。"
+        )
+        wp = tmp_path / "wiki" / cat / f"page_{j:03d}.md"
+        wp.write_text(
+            dump_frontmatter(
+                {
+                    "title": title,
+                    "type": cat[:-1] if cat != "summaries" else "summary",
+                    "aliases": aliases,
+                    "status": "active",
+                    "sources": [f"raw/20261128-reg-{j % 200:03d}.md"],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-11-28",
+                },
+                body,
+            ),
+            encoding="utf-8",
+        )
+
+    full_index = rebuild_index_md(tmp_path)
+    assert len(full_index) > 50000  # Huge index.md (~80KB+)
+
+    # 2) Cold & warm catalog listing must stay super fast via header-only scan + mtime cache
+    t0 = time.perf_counter()
+    cat_cold = list_raw_catalog(tmp_path)
+    cold_ms = (time.perf_counter() - t0) * 1000
+    assert len(cat_cold) == 200
+    assert cat_cold[0]["derived_wiki_count"] == 4
+
+    t1 = time.perf_counter()
+    cat_warm = list_raw_catalog(tmp_path)
+    warm_ms = (time.perf_counter() - t1) * 1000
+    assert len(cat_warm) == 200
+    assert warm_ms < 250, f"Warm 200-raw + 800-wiki catalog took too long: {warm_ms:.1f}ms (cold={cold_ms:.1f}ms)"
+
+    # 3) Editing a single wiki page immediately invalidates its cache entry
+    edit_target = tmp_path / "wiki" / "entities" / "page_001.md"
+    edit_target.write_text(
+        edit_target.read_text(encoding="utf-8").replace("法规百科条目_001", "已更新法规标题_001"),
+        encoding="utf-8",
+    )
+    refreshed_titles = {p["title"] for p in list_wiki_pages(tmp_path)}
+    assert "已更新法规标题_001" in refreshed_titles
+
+    # 4) Verbatim search across 200 files respects limit=50 and exposes total_matched_files=200
+    sr = search_raw_verbatim(tmp_path, "PFAS", limit=50)
+    assert sr["total_matched_files"] == 200
+    assert len(sr["matches"]) == 50
+    assert sr["truncated"] is True
+
+    # 5) Compact routing index keeps prompt <= 10,000 chars AND still retrieves page #789 in syntheses/!
+    asyncio.run(build_index(tmp_path, include_vectors=False))
+    compact_idx = asyncio.run(
+        _build_compact_routing_index(tmp_path, "电池护照二维码有什么要求？", False, full_index)
+    )
+    assert len(compact_idx) <= 10000
+    assert "欧盟电池护照合规实操指南" in compact_idx
+
+
+def test_v070_doc_quotas_and_4layer_query_rate_limit_circuit_breaker(tmp_path: Path):
+    """v0.7.0: Verify configurable doc quotas (dedup-safe), question length cap, IP rate limit (cache-exempt), and daily circuit breaker."""
+    from app.core.guard import get_daily_usage_snapshot, reset_runtime_guard_state
+    from app.repositories.vault_repo import rebuild_index_md
+    from app.services.indexer_service import build_index
+    from app.services.query_service import clear_query_cache
+
+    orig_vault = settings.vault_dir
+    orig_vals = {
+        "max_raw_docs": settings.max_raw_docs,
+        "max_upload_batch": settings.max_upload_batch,
+        "max_upload_file_mb": settings.max_upload_file_mb,
+        "max_question_chars": settings.max_question_chars,
+        "rate_limit_query_per_min": settings.rate_limit_query_per_min,
+        "rate_limit_query_per_hour": settings.rate_limit_query_per_hour,
+        "max_concurrent_llm_queries": settings.max_concurrent_llm_queries,
+        "daily_llm_call_limit": settings.daily_llm_call_limit,
+        "daily_token_budget": settings.daily_token_budget,
+    }
+    settings.vault_dir = str(tmp_path)
+    settings.max_raw_docs = 2
+    settings.max_upload_batch = 2
+    settings.max_upload_file_mb = 50
+    settings.max_question_chars = 30
+    settings.rate_limit_query_per_min = 2
+    settings.rate_limit_query_per_hour = 10
+    settings.max_concurrent_llm_queries = 4
+    settings.daily_llm_call_limit = 2
+    settings.daily_token_budget = 2000000
+    reset_runtime_guard_state()
+    clear_query_cache()
+    client = TestClient(app)
+
+    try:
+        client.post("/api/init")
+
+        # 1) Status & admin config expose dynamic quota values
+        st = client.get("/api/status").json()
+        assert st["max_raw_docs"] == 2 and st["max_question_chars"] == 30
+        cfg = client.get("/api/config").json()
+        assert cfg["max_raw_docs"] == 2 and cfg["daily_llm_call_limit"] == 2
+
+        # 2) Batch size > max_upload_batch rejected (400)
+        r_batch = client.post(
+            "/api/ingest",
+            files=[
+                ("files", ("a.txt", b"doc a", "text/plain")),
+                ("files", ("b.txt", b"doc b", "text/plain")),
+                ("files", ("c.txt", b"doc c", "text/plain")),
+            ],
+        )
+        assert r_batch.status_code == 400 and "单次最多同时上传" in r_batch.json()["detail"]
+
+        # 3) Upload 2 unique files -> OK; duplicate SHA256 -> OK (does NOT consume new quota!); 3rd unique -> 400!
+        r_ok = client.post(
+            "/api/ingest",
+            files=[
+                ("files", ("doc1.txt", b"regulation one content", "text/plain")),
+                ("files", ("doc2.txt", b"regulation two content", "text/plain")),
+            ],
+        )
+        assert r_ok.status_code == 200 and len(r_ok.json()["results"]) == 2
+
+        r_dup = client.post(
+            "/api/ingest",
+            files=[("files", ("doc1_copy.txt", b"regulation one content", "text/plain"))],
+        )
+        assert r_dup.status_code == 200 and r_dup.json()["results"][0]["duplicate"] is True
+
+        r_over = client.post(
+            "/api/ingest",
+            files=[("files", ("doc3.txt", b"regulation three content", "text/plain"))],
+        )
+        assert r_over.status_code == 400 and "原始文档总数量超出上限" in r_over.json()["detail"]
+
+        # Seed a wiki page + index so query hits LLM path
+        wp = tmp_path / "wiki" / "entities" / "测试法规.md"
+        wp.write_text(
+            dump_frontmatter(
+                {
+                    "title": "测试法规",
+                    "type": "entity",
+                    "aliases": ["测试"],
+                    "status": "active",
+                    "sources": [r_ok.json()["results"][0]["raw_path"]],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-11-29",
+                },
+                "测试法规要求建立完善的合规审查流程。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        # 4) Question exceeding max_question_chars -> 400
+        r_long = client.post("/api/query", json={"question": "a" * 35})
+        assert r_long.status_code == 400 and "提问内容过长" in r_long.json()["detail"]
+
+        async def fake_rw(**kwargs):
+            return {"normalized_intent": "测试法规要求", "search_queries": ["测试法规"], "selected_titles": ["测试法规"]}
+
+        async def fake_ans(**kwargs):
+            return "依据 [[测试法规]]，需建立合规审查流程。"
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rw), \
+             patch("app.services.query_service.llm_client.chat_text", side_effect=fake_ans), \
+             patch("app.services.indexer_service.embedding_client.is_configured", return_value=False):
+            # 2 distinct queries from IP-A succeed
+            q1 = client.post("/api/query", json={"question": "测试法规要求1"}, headers={"X-Forwarded-For": "10.0.0.1"})
+            assert q1.status_code == 200
+            q2 = client.post("/api/query", json={"question": "测试法规要求2"}, headers={"X-Forwarded-For": "10.0.0.1"})
+            assert q2.status_code == 200
+
+            # Cached repeat of q1 STILL succeeds even at rate limit AND daily limit!
+            q1_cached = client.post("/api/query", json={"question": "测试法规要求1"}, headers={"X-Forwarded-For": "10.0.0.1"})
+            assert q1_cached.status_code == 200 and q1_cached.json()["cached"] is True
+
+            # New query from IP-B hits daily_llm_call_limit=2 circuit breaker -> 429!
+            q_cb = client.post("/api/query", json={"question": "测试法规要求3"}, headers={"X-Forwarded-For": "10.0.0.2"})
+            assert q_cb.status_code == 429 and "熔断" in q_cb.json()["detail"]
+
+            # Raise daily limit -> IP-A still blocked by per-minute rate limit=2 -> 429!
+            settings.daily_llm_call_limit = 100
+            q_rl = client.post("/api/query", json={"question": "测试法规要求4"}, headers={"X-Forwarded-For": "10.0.0.1"})
+            assert q_rl.status_code == 429 and "提问过于频繁" in q_rl.json()["detail"]
+
+            snap = get_daily_usage_snapshot(tmp_path)
+            assert snap["calls"] == 2 and snap["estimated_tokens"] > 0
+    finally:
+        for k, v in orig_vals.items():
+            setattr(settings, k, v)
+        settings.vault_dir = orig_vault
+        reset_runtime_guard_state()
+        clear_query_cache()
+
+
+def test_v072_cors_open_and_pna_headers_for_vue2_embed():
+    """v0.7.2: Backend CORS must allow arbitrary external origins without credentials plus Chrome PNA preflight."""
+    client = TestClient(app)
+    opt = client.options(
+        "/api/query/stream",
+        headers={
+            "Origin": "https://biz-portal.corp.local",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert opt.status_code == 200
+    assert opt.headers.get("access-control-allow-origin") == "*"
+    assert opt.headers.get("access-control-allow-private-network") == "true"
+
+    st = client.get("/api/status", headers={"Origin": "https://biz-portal.corp.local"})
+    assert st.status_code == 200
+    assert st.headers.get("access-control-allow-origin") == "*"
+
+
+def test_v080_version_auto_detect_supersede_quota_neutral_and_active_only_drilldown(tmp_path: Path):
+    """v0.8.0: Auto-detect older same-format revision, supersede cleanly at full quota, and drilldown ONLY latest version."""
+    import json as _json
+    import openpyxl as _openpyxl
+    from app.repositories.vault_repo import parse_frontmatter
+    from app.services.compiler_service import compile_raw_source
+    from app.services.drilldown_service import drilldown_raw_sources
+
+    orig_vault = settings.vault_dir
+    orig_max = settings.max_raw_docs
+    settings.vault_dir = str(tmp_path)
+    settings.max_raw_docs = 2
+    client = TestClient(app)
+
+    def _make_eval_xlsx(risk: str, owner: str) -> bytes:
+        wb = _openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "合规义务评估"
+        ws.append(["法规名称", "对应章节", "风险等级", "责任人"])
+        ws.append(["PPWR", "Art.12", risk, owner])
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    try:
+        client.post("/api/init")
+
+        # 1) Upload Q1 Excel + complementary PDF (fills max_raw_docs=2 completely!)
+        r_q1 = client.post(
+            "/api/ingest",
+            files=[
+                ("files", ("PPWR合规评估_2026Q1.xlsx", _make_eval_xlsx("旧版低风险", "张三"), "application/octet-stream")),
+                ("files", ("PPWR_官方说明.txt", b"EU 2025/40 official summary text", "text/plain")),
+            ],
+        )
+        assert r_q1.status_code == 200
+        q1_path = r_q1.json()["results"][0]["raw_path"]
+        txt_path = r_q1.json()["results"][1]["raw_path"]
+
+        # Create an exclusive summary for Q1 and a shared entity page referencing Q1 + txt
+        sum_p = tmp_path / "wiki" / "summaries" / "summary-ppwr-q1.md"
+        sum_p.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR Q1评估摘要",
+                    "type": "summary",
+                    "status": "active",
+                    "sources": [q1_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-03-01",
+                },
+                "Q1 阶段评估摘要。",
+            ),
+            encoding="utf-8",
+        )
+        ent_p = tmp_path / "wiki" / "entities" / "PPWR法规.md"
+        ent_p.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR法规",
+                    "type": "entity",
+                    "aliases": ["PPWR"],
+                    "status": "active",
+                    "sources": [q1_path, txt_path],
+                    "confidence": "high",
+                    "contested": False,
+                    "updated": "2026-03-01",
+                },
+                "旧版正文：Art.12 为旧版低风险，由张三负责。",
+            ),
+            encoding="utf-8",
+        )
+
+        # 2) Auto-detect version for Q2 Excel -> must recommend Q1 Excel (NEVER the txt!)
+        q2_bytes = _make_eval_xlsx("新版高风险", "李四")
+        det = client.post(
+            "/api/raw/detect-version",
+            files=[("files", ("PPWR合规评估_2026Q2.xlsx", q2_bytes, "application/octet-stream"))],
+        )
+        assert det.status_code == 200
+        d0 = det.json()["detections"][0]
+        assert d0["recommended_replace"] is not None
+        assert d0["recommended_replace"]["raw_path"] == q1_path
+
+        # 3) Upload Q2 replacing Q1 even when at max_raw_docs=2 (net new quota = 0 -> MUST SUCCEED!)
+        r_q2 = client.post(
+            "/api/ingest",
+            files=[("files", ("PPWR合规评估_2026Q2.xlsx", q2_bytes, "application/octet-stream"))],
+            data={"replace_map": _json.dumps({"PPWR合规评估_2026Q2.xlsx": q1_path})},
+        )
+        assert r_q2.status_code == 200
+        q2_res = r_q2.json()["results"][0]
+        assert q2_res["ok"] is True
+        assert q2_res["superseded_old_path"] == q1_path
+        assert q2_res["version_no"] == 2
+        q2_path = q2_res["raw_path"]
+
+        # 4) Active list & search exclude superseded Q1; include_superseded=true reveals it for audit
+        st = client.get("/api/status").json()
+        assert st["raw_count"] == 2 and st["superseded_raw_count"] == 1
+        active_paths = [x["raw_path"] for x in client.get("/api/raw").json()["items"]]
+        assert q2_path in active_paths and q1_path not in active_paths
+        all_paths = [x["raw_path"] for x in client.get("/api/raw", params={"include_superseded": True}).json()["items"]]
+        assert q1_path in all_paths and q2_path in all_paths
+
+        sr_active = client.get("/api/raw/search", params={"q": "旧版低风险"}).json()
+        assert len(sr_active["matches"]) == 0
+        sr_all = client.get("/api/raw/search", params={"q": "旧版低风险", "include_superseded": True}).json()
+        assert len(sr_all["matches"]) == 1
+
+        # 5) Q1 summary retired (repealed); shared entity swapped Q1 -> Q2; drilldown reads ONLY Q2!
+        sum_meta, _ = parse_frontmatter(sum_p.read_text(encoding="utf-8"))
+        assert sum_meta["status"] == "repealed"
+        ent_meta, _ = parse_frontmatter(ent_p.read_text(encoding="utf-8"))
+        assert q2_path in ent_meta["sources"] and q1_path not in ent_meta["sources"]
+
+        dd = drilldown_raw_sources(tmp_path, ent_meta["sources"], "PPWR 第12条责任人是谁？", ["Art.12"])
+        joined = "\n".join(dd["evidence_blocks"])
+        assert "新版高风险" in joined and "李四" in joined
+        assert "旧版低风险" not in joined and "张三" not in joined
+
+        # 6) Compiling Q2 injects revision diff instructions referencing Q1
+        captured_prompts: list[str] = []
+
+        async def fake_plan(**kwargs):
+            captured_prompts.append(kwargs.get("user_prompt", ""))
+            return {
+                "compile_summary": "修订更新 PPWR 合规评估至 v2",
+                "planned_pages": [
+                    {"category": "entities", "filename": "PPWR法规.md", "title": "PPWR法规", "aliases": ["PPWR"], "status": "active", "contested": False, "focus": "以新版覆盖"}
+                ],
+            }
+
+        async def fake_write(**kwargs):
+            captured_prompts.append(kwargs.get("user_prompt", ""))
+            return "新版正文：Art.12 为新版高风险，由李四负责。\n\n## 版本修订记录\n- 相比 Q1：风险等级调整为高风险，责任人调整为李四。"
+
+        with patch("app.services.compiler_service.llm_client.chat_json", side_effect=fake_plan), \
+             patch("app.services.compiler_service.llm_client.chat_text", side_effect=fake_write):
+            comp = asyncio.run(compile_raw_source(tmp_path, q2_path))
+        assert comp["version_no"] == 2 and comp["supersedes"] == q1_path
+        assert any("修订版本更新模式" in p and "版本修订记录" in p for p in captured_prompts)
+    finally:
+        settings.vault_dir = orig_vault
+        settings.max_raw_docs = orig_max

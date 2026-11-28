@@ -1,0 +1,118 @@
+﻿# RegWiki Windows 后台常驻守护进程（由任务计划程序 RegWiki-Server 静默拉起，无黑框防冻结、崩溃 5 秒自愈、日志自动轮转）
+$ErrorActionPreference = "Continue"
+
+$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $OpsDir
+$BackendDir = Join-Path $RootDir "backend"
+$BackendEnvPath = Join-Path $BackendDir ".env"
+$RunDir = Join-Path $RootDir ".run"
+$LogDir = Join-Path $RootDir "logs"
+
+New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+
+$SupervisorLog = Join-Path $LogDir "service_supervisor.log"
+$StdoutLog = Join-Path $LogDir "server_stdout.log"
+$StderrLog = Join-Path $LogDir "server_stderr.log"
+
+function Write-SupervisorLog {
+    param([string]$Message)
+    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    Add-Content -Path $SupervisorLog -Value "[$ts] $Message" -Encoding UTF8
+}
+
+function Rotate-LogIfNeeded {
+    param(
+        [string]$FilePath,
+        [int]$MaxMB = 10,
+        [int]$MaxKeep = 5
+    )
+    if (-not (Test-Path $FilePath)) { return }
+    $info = Get-Item $FilePath -ErrorAction SilentlyContinue
+    if (-not $info -or $info.Length -lt ($MaxMB * 1MB)) { return }
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $archived = "$FilePath.$stamp.bak"
+    try {
+        Move-Item -Path $FilePath -Destination $archived -Force
+        $dir = Split-Path -Parent $FilePath
+        $leaf = Split-Path -Leaf $FilePath
+        Get-ChildItem -Path $dir -Filter "$leaf.*.bak" | Sort-Object LastWriteTime -Descending | Select-Object -Skip $MaxKeep | Remove-Item -Force -ErrorAction SilentlyContinue
+    } catch {
+        # 文件正被占用时跳过本次轮转
+    }
+}
+
+function Read-BackendEnv {
+    param([string]$EnvPath)
+    $map = @{}
+    if (-not (Test-Path $EnvPath)) { return $map }
+    foreach ($line in Get-Content -Path $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+        $eqIdx = $trimmed.IndexOf("=")
+        if ($eqIdx -le 0) { continue }
+        $k = $trimmed.Substring(0, $eqIdx).Trim()
+        $v = $trimmed.Substring($eqIdx + 1).Trim()
+        if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+            $v = $v.Substring(1, $v.Length - 2)
+        }
+        $map[$k] = $v
+    }
+    return $map
+}
+
+function Get-ConfigValue {
+    param([hashtable]$EnvMap, [string]$Name, [string]$Default = "")
+    $osVal = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($osVal)) { return $osVal.Trim() }
+    if ($EnvMap.ContainsKey($Name) -and -not [string]::IsNullOrWhiteSpace($EnvMap[$Name])) { return $EnvMap[$Name].Trim() }
+    return $Default
+}
+
+# 记录守护进程 PID
+Set-Content -Path (Join-Path $RunDir "service_supervisor.pid") -Value $PID -Encoding ASCII
+Write-SupervisorLog "RegWiki 后台守护进程启动 (SupervisorPID=$PID, RootDir=$RootDir)"
+
+while ($true) {
+    $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
+    $BindHost = Get-ConfigValue -EnvMap $EnvMap -Name "BIND_HOST" -Default "0.0.0.0"
+    $BackendPort = Get-ConfigValue -EnvMap $EnvMap -Name "BACKEND_PORT" -Default "8000"
+
+    $PortablePy = Join-Path $RootDir "runtime\python\python.exe"
+    $VenvPy = Join-Path $BackendDir ".venv\Scripts\python.exe"
+    $PyExe = if (Test-Path $PortablePy) { $PortablePy } else { $VenvPy }
+
+    if (-not (Test-Path $PyExe)) {
+        Write-SupervisorLog "[ERROR] 未找到 Python 运行时：$PyExe，15 秒后重试"
+        Start-Sleep -Seconds 15
+        continue
+    }
+
+    Rotate-LogIfNeeded -FilePath $SupervisorLog -MaxMB 10 -MaxKeep 5
+    Rotate-LogIfNeeded -FilePath $StdoutLog -MaxMB 10 -MaxKeep 5
+    Rotate-LogIfNeeded -FilePath $StderrLog -MaxMB 10 -MaxKeep 5
+
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONNOUSERSITE = "1"
+    $env:APP_MODE = "prod"
+    $env:BIND_HOST = $BindHost
+    $env:BACKEND_PORT = $BackendPort
+
+    Write-SupervisorLog "正在拉起 uvicorn 单端口服务 (host=$BindHost, port=$BackendPort, python=$PyExe)"
+    try {
+        $proc = Start-Process -FilePath $PyExe `
+            -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", $BackendPort, "--no-use-colors") `
+            -WorkingDirectory $BackendDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $StdoutLog `
+            -RedirectStandardError $StderrLog `
+            -PassThru
+        Set-Content -Path (Join-Path $RunDir "service_child.pid") -Value $proc.Id -Encoding ASCII
+        Write-SupervisorLog "uvicorn 已启动 (ChildPID=$($proc.Id))"
+        $proc.WaitForExit()
+        Write-SupervisorLog "[WARN] uvicorn 进程已退出 (ExitCode=$($proc.ExitCode))，5 秒后自动拉起..."
+    } catch {
+        Write-SupervisorLog "[ERROR] 拉起 uvicorn 异常：$($_.Exception.Message)，5 秒后重试..."
+    }
+    Start-Sleep -Seconds 5
+}
