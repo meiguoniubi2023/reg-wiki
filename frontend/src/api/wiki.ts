@@ -1,9 +1,37 @@
 import { http } from './http'
-import type { WikiPageMeta } from '../types/domain'
+import type {
+  CompilePlanResult,
+  CompileResult,
+  CompileSnapshotItem,
+  PlannedPageItem,
+  WikiPageMeta,
+} from '../types/domain'
 
 export const wikiApi = {
-  compileSource: (raw_path: string) =>
-    http.post('/compile', { raw_path }).then((r) => r.data),
+  planCompile: (raw_path: string, custom_instruction?: string) =>
+    http
+      .post<CompilePlanResult>('/compile/plan', { raw_path, custom_instruction: custom_instruction || undefined })
+      .then((r) => r.data),
+  compileSource: (
+    raw_path: string,
+    options?: {
+      planned_pages?: PlannedPageItem[]
+      custom_instruction?: string
+      compile_summary?: string
+    },
+  ) =>
+    http
+      .post<CompileResult>('/compile', {
+        raw_path,
+        planned_pages: options?.planned_pages,
+        custom_instruction: options?.custom_instruction || undefined,
+        compile_summary: options?.compile_summary || undefined,
+      })
+      .then((r) => r.data),
+  listCompileSnapshots: () =>
+    http.get<{ snapshots: CompileSnapshotItem[] }>('/compile/snapshots').then((r) => r.data.snapshots),
+  rollbackCompile: (compile_id: string) =>
+    http.post('/compile/rollback', { compile_id }).then((r) => r.data),
   buildIndex: (include_vectors = true) =>
     http.post('/index', { include_vectors }).then((r) => r.data),
   runLint: (use_llm = false) =>

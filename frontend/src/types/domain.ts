@@ -135,3 +135,124 @@ export interface WikiPageMeta {
   summary: string
   links: string[]
 }
+
+export interface PlannedPageItem {
+  category: string
+  filename: string
+  title: string
+  subtype?: string | null
+  aliases: string[]
+  status: string
+  contested: boolean
+  focus: string
+  merge_target_path: string
+  planned_action: 'create' | 'update'
+  match_mode?: string
+  existing_chars?: number
+  existing_source_count?: number
+}
+
+export interface CompileOutlineInfo {
+  total_chars: number
+  excerpt_limit: number
+  truncated: boolean
+  total_sections: number
+  sections: Array<{ title: string; char_count: number; columns: string[] }>
+  raw_heading_count: number
+}
+
+export interface CompilePlanResult {
+  raw_path: string
+  original_filename: string
+  compile_summary: string
+  planned_pages: PlannedPageItem[]
+  outline_info: CompileOutlineInfo
+  existing_wiki_options: Array<{
+    path: string
+    title: string
+    category: string
+    status: string
+    char_count: number
+  }>
+  supersedes?: string
+  superseded_filename?: string
+  version_no?: number
+  custom_instruction?: string
+}
+
+export interface CompilePageDiff {
+  added_lines: number
+  removed_lines: number
+  truncated: boolean
+  lines: Array<{ kind: 'add' | 'del' | 'ctx' | 'hunk'; text: string }>
+}
+
+export interface CompilePageAudit {
+  title: string
+  path: string
+  category: string
+  action: 'created' | 'updated'
+  old_chars: number
+  new_chars: number
+  shrink_warning: boolean
+  unverified_count: number
+  diff: CompilePageDiff | null
+}
+
+export interface CompileAuditReport {
+  total_raw_chars: number
+  truncated: boolean
+  total_sections: number
+  covered_sections: string[]
+  uncovered_sections: string[]
+  coverage_ratio: number
+  unverified_anchors: Array<{
+    title: string
+    path: string
+    items: Array<{ kind: string; value: string }>
+  }>
+  unverified_anchor_total: number
+  shrink_warnings: Array<{
+    title: string
+    path: string
+    old_chars: number
+    new_chars: number
+    ratio: number
+    message: string
+  }>
+  failed_pages: Array<{ title: string; category: string; error: string }>
+  page_audits: CompilePageAudit[]
+}
+
+export interface CompileResult {
+  compile_id: string
+  raw_path: string
+  compile_summary: string
+  written_pages: Array<{
+    path: string
+    category: string
+    title: string
+    action: string
+    confidence: string
+    contested: boolean
+  }>
+  failed_pages?: Array<{ title: string; category: string; error: string }>
+  lint_issue_count: number
+  log_file: string
+  supersedes?: string
+  superseded_filename?: string
+  version_no?: number
+  audit_report?: CompileAuditReport
+}
+
+export interface CompileSnapshotItem {
+  compile_id: string
+  created_at: string
+  raw_path: string
+  original_filename: string
+  compile_summary: string
+  created_count: number
+  updated_count: number
+  rolled_back: boolean
+  rolled_back_at: string
+}

@@ -21,10 +21,12 @@ from pptx.util import Inches
 
 from app.core.config import settings
 from app.main import app
-from app.repositories.vault_repo import dump_frontmatter, list_wiki_pages, rebuild_index_md
+from app.repositories.vault_repo import dump_frontmatter, list_wiki_pages, parse_frontmatter, rebuild_index_md
 from app.services.compiler_service import _build_smart_compile_excerpt
 from app.services.drilldown_service import drilldown_raw_sources, extract_clause_numbers
 from app.services.indexer_service import build_index, hybrid_search
+from app.services.ingest_service import ingest_file_bytes
+from app.services.init_service import init_vault
 from app.services.linter_service import run_structural_lint
 from app.services.query_service import _normalize_answer_wikilinks, clear_query_cache
 
@@ -1178,3 +1180,270 @@ def test_v080_version_auto_detect_supersede_quota_neutral_and_active_only_drilld
     finally:
         settings.vault_dir = orig_vault
         settings.max_raw_docs = orig_max
+
+
+def test_compile_plan_preview_and_dedup_merge(tmp_path: Path):
+    """v0.9.0: /api/compile/plan enforces mandatory summary page, normalized/alias dedup merge, and custom instruction."""
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.core.config import settings
+    from app.repositories.vault_repo import dump_frontmatter
+
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    try:
+        init_vault(tmp_path)
+        # Seed an existing entity page with slight bracket difference & alias
+        ent_path = tmp_path / "wiki" / "entities" / "欧盟包装和包装废弃物法规（EU 2025-40）.md"
+        ent_path.write_text(
+            dump_frontmatter(
+                {
+                    "title": "欧盟包装和包装废弃物法规（EU 2025/40）",
+                    "type": "entity",
+                    "aliases": ["PPWR", "欧盟包装法规"],
+                    "status": "active",
+                    "sources": ["raw/old.md"],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-11-28",
+                },
+                "既有 EU 2025/40 实体正文内容。",
+            ),
+            encoding="utf-8",
+        )
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "PPWR_Labeling_Guide.md",
+            "## 标签与回收要求\nEU 2025/40 第12条要求 2028 年起实施统一包装分类标签，再生料比例需达到 30%。\n".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+        captured_prompts: list[str] = []
+
+        # Intentionally omit summaries page & use slightly different brackets/alias in title
+        async def fake_plan(**kwargs):
+            captured_prompts.append(kwargs.get("user_prompt", ""))
+            return {
+                "compile_summary": "规划 PPWR 标签核心页面",
+                "planned_pages": [
+                    {
+                        "category": "entities",
+                        "filename": "ppwr.md",
+                        "title": "欧盟包装和包装废弃物法规(EU 2025/40)",  # half-width brackets -> normalized match
+                        "aliases": ["PPWR"],
+                        "status": "active",
+                        "contested": False,
+                        "focus": "更新标签要求",
+                    },
+                    {
+                        "category": "concepts",
+                        "filename": "包装标签义务.md",
+                        "title": "包装分类标签义务",
+                        "aliases": ["PPWR Labeling"],
+                        "status": "active",
+                        "contested": False,
+                        "focus": "提炼 2028 年标签义务",
+                    },
+                ],
+            }
+
+        client = TestClient(app)
+        with patch("app.services.compiler_service.llm_client.chat_json", side_effect=fake_plan):
+            resp = client.post(
+                "/api/compile/plan",
+                json={"raw_path": raw_path, "custom_instruction": "重点提炼2028年标签节点"},
+            )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert "重点提炼2028年标签节点" in captured_prompts[0]
+        planned = data["planned_pages"]
+        # Auto-guard injected 1 summary page
+        assert any(p["category"] == "summaries" and p["match_mode"] == "auto_guard" for p in planned)
+        # Normalized bracket title auto-merged to existing entity instead of creating duplicate
+        ent_spec = next(p for p in planned if p["category"] == "entities")
+        assert ent_spec["planned_action"] == "update"
+        assert ent_spec["match_mode"] == "normalized"
+        assert ent_spec["title"] == "欧盟包装和包装废弃物法规（EU 2025/40）"
+        assert ent_spec["merge_target_path"] == "wiki/entities/欧盟包装和包装废弃物法规（EU 2025-40）.md"
+        assert data["outline_info"]["total_sections"] >= 1
+    finally:
+        settings.vault_dir = orig_vault
+
+
+def test_compile_focused_excerpt_for_long_multisheet():
+    """v0.9.0: build_focused_excerpt retrieves middle/tail sheets (>28,000 chars) matching page topic."""
+    from app.services.compile_audit_service import build_focused_excerpt
+
+    filler_a = "\n".join(f"Row {i}: 通用背景说明与行政审批条款占位文本。" * 4 for i in range(420))
+    filler_b = "\n".join(f"Row {i}: 常规财务归档与日常办公流程说明文本。" * 4 for i in range(420))
+    raw_body = (
+        "# 欧盟综合合规评估台账\n\n"
+        f"## Sheet: 通用总则\n{filler_a}\n\n"
+        "## Sheet: PFAS全氟化合物限值清单\n"
+        "| Row | 条款 | 限值要求 | 生效年份 |\n| --- | --- | --- | --- |\n"
+        "| 1 | Art.5 | 食品接触包装中 PFAS 单个物质限值 25 ppb，总量 250 ppb | 2026 |\n\n"
+        f"## Sheet: 附录归档记录\n{filler_b}\n"
+    )
+    assert len(raw_body) > 35000
+
+    spec = {
+        "category": "concepts",
+        "title": "食品接触包装 PFAS 限值要求",
+        "aliases": ["PFAS", "全氟化合物"],
+        "focus": "提炼 PFAS 25 ppb 与 250 ppb 限值要求及 2026 年生效节点",
+    }
+    excerpt = build_focused_excerpt(raw_body, spec, fallback_excerpt=raw_body[:24000], max_chars=12000)
+    assert "PFAS全氟化合物限值清单" in excerpt
+    assert "25 ppb" in excerpt and "250 ppb" in excerpt
+
+
+def test_compile_audit_grounding_shrink_and_rollback(tmp_path: Path):
+    """v0.9.0: Grounding Check detects hallucinated codes/percents, flags content shrink, generates diff, and rolls back cleanly."""
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.core.config import settings
+    from app.repositories.vault_repo import dump_frontmatter
+
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    try:
+        init_vault(tmp_path)
+        old_long_body = "## 核心条款解读\n\n" + ("这是原有精编的欧盟包装合规解读细节，涵盖生产者延伸责任、回收设计与供应链审核要点。" * 14)
+        ent_path = tmp_path / "wiki" / "entities" / "PPWR法规.md"
+        ent_path.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR法规",
+                    "type": "entity",
+                    "aliases": ["PPWR"],
+                    "status": "active",
+                    "sources": ["raw/existing.md"],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-11-28",
+                },
+                old_long_body,
+            ),
+            encoding="utf-8",
+        )
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "PPWR_2026_Update.md",
+            "## 包装标签义务\nEU 2025/40 第12条要求 2028 年执行统一包装标签，再生料比例 30%。\n\n## 罚款与执法\n由成员国主管部门抽查。\n".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+
+        # Simulate: (1) shrinking existing PPWR法规 page drastically + hallucinating EU 2099/999 & 88%
+        #           (2) creating 1 new summary page
+        async def fake_write(**kwargs):
+            prompt = kwargs.get("user_prompt", "")
+            if "标题：PPWR法规" in prompt:
+                return "简短重写正文：引用 EU 2025/40 与虚构文号 EU 2099/999，以及未出现的 88% 指标和 2033 年。"
+            return "## 来源摘要\n本文归纳 EU 2025/40 第12条包装标签义务与 30% 再生料要求。"
+
+        client = TestClient(app)
+        custom_plan = [
+            {
+                "category": "summaries",
+                "title": "PPWR更新摘要",
+                "aliases": ["PPWR"],
+                "status": "active",
+                "contested": False,
+                "focus": "总结原文",
+                "merge_target_path": "",
+            },
+            {
+                "category": "entities",
+                "title": "PPWR法规",
+                "aliases": ["PPWR"],
+                "status": "active",
+                "contested": False,
+                "focus": "更新 PPWR 实体页",
+                "merge_target_path": "wiki/entities/PPWR法规.md",
+            },
+        ]
+        with patch("app.services.compiler_service.llm_client.chat_text", side_effect=fake_write):
+            resp = client.post(
+                "/api/compile",
+                json={"raw_path": raw_path, "planned_pages": custom_plan, "compile_summary": "审阅确认编译"},
+            )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        compile_id = data["compile_id"]
+        audit = data["audit_report"]
+
+        # 1) Grounding check caught hallucinated EU 2099/999, 88%, 2033 (and did NOT flag real EU 2025/40 or 30%)
+        ent_unverified = next(x for x in audit["unverified_anchors"] if x["title"] == "PPWR法规")
+        vals = {it["value"] for it in ent_unverified["items"]}
+        assert "EU 2099/999" in vals and "88%" in vals and "2033" in vals
+        assert "EU 2025/40" not in vals and "30%" not in vals
+
+        # 2) Shrink warning & unified diff generated for PPWR法规
+        assert len(audit["shrink_warnings"]) == 1
+        assert audit["shrink_warnings"][0]["title"] == "PPWR法规"
+        ent_audit = next(p for p in audit["page_audits"] if p["title"] == "PPWR法规")
+        assert ent_audit["diff"] is not None and ent_audit["diff"]["removed_lines"] >= 1
+
+        # 3) Coverage report shows covered vs uncovered sections
+        assert "包装标签义务" in audit["covered_sections"]
+        assert "罚款与执法" in audit["uncovered_sections"]
+
+        # 4) .snapshots/ cannot be read via /api/file
+        snap_read = client.get("/api/file", params={"path": f".snapshots/{compile_id}/manifest.json"})
+        assert snap_read.status_code == 403
+
+        # 5) Snapshots list & one-click rollback restores old page verbatim & removes created summary
+        snaps = client.get("/api/compile/snapshots").json()["snapshots"]
+        assert any(s["compile_id"] == compile_id and not s["rolled_back"] for s in snaps)
+
+        rb = client.post("/api/compile/rollback", json={"compile_id": compile_id})
+        assert rb.status_code == 200, rb.text
+        rb_data = rb.json()
+        assert "wiki/entities/PPWR法规.md" in rb_data["restored_pages"]
+        assert len(rb_data["deleted_created_pages"]) == 1
+
+        # Verify restored exact old body & deleted created summary & raw back to uncompiled
+        restored_meta, restored_body = parse_frontmatter(ent_path.read_text(encoding="utf-8"))
+        assert restored_body.strip() == old_long_body.strip()
+        assert not (tmp_path / rb_data["deleted_created_pages"][0]).exists()
+        raw_meta_after, _ = parse_frontmatter((tmp_path / raw_path).read_text(encoding="utf-8"))
+        assert raw_meta_after.get("compiled") is False
+    finally:
+        settings.vault_dir = orig_vault
+
+
+def test_compile_single_page_retry_and_isolation(tmp_path: Path):
+    """v0.9.0: Single-page LLM failure retries once; persistent single-page failure is isolated without failing whole compile."""
+    from unittest.mock import patch
+    from app.services.compiler_service import compile_raw_source
+
+    init_vault(tmp_path)
+    raw_res = ingest_file_bytes(
+        tmp_path,
+        "retry_test.md",
+        "## 合规要求\n欧盟要求 2027 年落实电池护照。\n".encode("utf-8"),
+    )
+    attempts = {"summary": 0, "broken": 0}
+
+    async def flaky_write(**kwargs):
+        prompt = kwargs.get("user_prompt", "")
+        if "标题：电池护照摘要" in prompt:
+            attempts["summary"] += 1
+            if attempts["summary"] == 1:
+                raise RuntimeError("transient gateway timeout")
+            return "## 来源摘要\n欧盟要求 2027 年落实电池护照。"
+        attempts["broken"] += 1
+        raise RuntimeError("persistent model error")
+
+    planned = [
+        {"category": "summaries", "title": "电池护照摘要", "aliases": [], "status": "active", "contested": False, "focus": "摘要", "merge_target_path": ""},
+        {"category": "concepts", "title": "故障测试页", "aliases": [], "status": "active", "contested": False, "focus": "测试失败隔离", "merge_target_path": ""},
+    ]
+    with patch("app.services.compiler_service.llm_client.chat_text", side_effect=flaky_write):
+        res = asyncio.run(compile_raw_source(tmp_path, raw_res["raw_path"], planned_pages=planned))
+
+    assert attempts["summary"] == 2  # Retried once and succeeded
+    assert attempts["broken"] == 2   # Retried once then gracefully isolated
+    assert len(res["written_pages"]) == 1 and res["written_pages"][0]["title"] == "电池护照摘要"
+    assert len(res["failed_pages"]) == 1 and res["failed_pages"][0]["title"] == "故障测试页"

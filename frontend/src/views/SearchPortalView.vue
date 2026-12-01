@@ -114,74 +114,123 @@
       />
     </section>
 
-    <!-- In-Place Single-Column Answer Area (Supports Immediate Evidence + Real-Time Streaming) -->
-    <section v-else-if="result" class="result-area">
-      <div class="meta-line">
-        <span
-          class="status-dot"
-          :class="{ 'loading-dot': streaming }"
-          :style="streaming ? undefined : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
-        />
-        <span>{{ metaSummaryText }}</span>
-      </div>
-
-      <el-alert
-        v-if="errorMsg"
-        type="error"
-        :closable="true"
-        :title="errorMsg"
-        show-icon
-        style="margin-bottom: 12px;"
-        @close="errorMsg = ''"
-      />
-
-      <!-- Clean Markdown Prose (clickable [[Page Title]] inline citations + streaming typewriter) -->
-      <div
-        v-if="result.answer"
-        class="prose markdown-body"
-        :class="{ 'is-streaming': streaming }"
-        v-html="renderWikiMarkdown(result.answer)"
-        @click="handleProseClick"
-      />
-      <el-skeleton v-else-if="streaming" :rows="4" animated style="margin: 12px 0;" />
-
-      <!-- Compact Sources Pill Row (Appears immediately once retrieval finishes!) -->
-      <div v-if="sourcePills.length" class="sources-row">
-        <span class="sources-label">引用来源：</span>
-        <button
-          v-for="(pill, idx) in sourcePills"
-          :key="pill.key"
-          class="source-pill"
-          @click="openSourceSheet(pill)"
-        >
-          <span class="source-idx">{{ idx + 1 }}</span>
-          <span>{{ pill.label }}</span>
-        </button>
-      </div>
-
-      <!-- Quiet Footer Actions -->
-      <div v-if="!streaming" class="quiet-actions">
-        <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
-        <div style="display: flex; gap: 4px;">
-          <button class="quiet-btn" @click="copyAnswer">复制结论</button>
-          <button class="quiet-btn" @click="resetToHome">清空结果</button>
+    <!-- In-Place Dual-Column Workspace (Left: Main Answer & Wide Tables | Right: Sticky Sources, TOC & Follow-ups) -->
+    <div
+      v-else-if="result"
+      class="result-layout"
+      :class="{ 'is-single-col': !hasSideContent }"
+    >
+      <section class="result-area result-main-card">
+        <div class="meta-line">
+          <span
+            class="status-dot"
+            :class="{ 'loading-dot': streaming }"
+            :style="streaming ? undefined : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
+          />
+          <span>{{ metaSummaryText }}</span>
         </div>
-      </div>
 
-      <!-- Subtle Related Follow-up Links -->
-      <div v-if="!streaming && followups.length" class="followups">
-        <div class="followups-label">相关搜索</div>
-        <button
-          v-for="fq in followups"
-          :key="fq"
-          class="followup-link"
-          @click="runChip(fq)"
-        >
-          <span>{{ fq }}</span>
-          <span style="color: #9ca3af;">→</span>
-        </button>
-      </div>
-    </section>
+        <el-alert
+          v-if="errorMsg"
+          type="error"
+          :closable="true"
+          :title="errorMsg"
+          show-icon
+          style="margin-bottom: 12px;"
+          @close="errorMsg = ''"
+        />
+
+        <!-- Clean Markdown Prose (clickable [[Page Title]] inline citations + streaming typewriter) -->
+        <div
+          v-if="result.answer"
+          ref="proseRef"
+          class="prose markdown-body"
+          :class="{ 'is-streaming': streaming }"
+          v-html="renderWikiMarkdown(result.answer)"
+          @click="handleProseClick"
+        />
+        <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+
+        <!-- Quiet Footer Actions -->
+        <div v-if="!streaming" class="quiet-actions">
+          <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
+          <div style="display: flex; gap: 4px;">
+            <button class="quiet-btn" @click="copyAnswer">复制结论</button>
+            <button class="quiet-btn" @click="resetToHome">清空结果</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sticky Right Rail: Sources, TOC Outline & Follow-ups -->
+      <aside v-if="hasSideContent" class="result-side-rail">
+        <!-- Card 1: Citations & Provenance Sources -->
+        <div v-if="sourcePills.length" class="side-card">
+          <div class="side-card-head">
+            <span class="side-card-title">引用依据</span>
+            <span class="side-count-badge">{{ sourcePills.length }}</span>
+          </div>
+          <div class="side-source-list">
+            <button
+              v-for="(pill, idx) in sourcePills"
+              :key="pill.key"
+              class="side-source-item"
+              @click="openSourceSheet(pill)"
+            >
+              <span class="side-source-idx">{{ idx + 1 }}</span>
+              <div class="side-source-body">
+                <div class="side-source-top">
+                  <span class="side-source-label" :title="pill.label">{{ pill.label }}</span>
+                  <span class="side-source-kind" :class="`kind-${pill.kind}`">
+                    {{ pill.kind === 'raw' ? '原件' : '百科' }}
+                  </span>
+                </div>
+                <div class="side-source-sub" :title="pill.sub">{{ pill.sub }}</div>
+              </div>
+              <span class="side-source-arrow">›</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Card 2: Answer Headings Outline (TOC) -->
+        <div v-if="answerHeadings.length >= 2" class="side-card side-toc-card">
+          <div class="side-card-head">
+            <span class="side-card-title">回答目录</span>
+            <span class="side-card-hint">点击快速定位</span>
+          </div>
+          <div class="side-toc-list">
+            <button
+              v-for="(h, idx) in answerHeadings"
+              :key="`${idx}-${h.text}`"
+              class="side-toc-item"
+              :class="{ 'is-sub': h.level >= 3 }"
+              :title="h.text"
+              @click="scrollToHeading(idx)"
+            >
+              <span class="toc-dot" />
+              <span class="toc-text">{{ h.text }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Card 3: Related Follow-up Questions -->
+        <div v-if="!streaming && followups.length" class="side-card">
+          <div class="side-card-head">
+            <span class="side-card-title">相关追问</span>
+          </div>
+          <div class="side-followup-list">
+            <button
+              v-for="fq in followups"
+              :key="fq"
+              class="side-followup-btn"
+              @click="runChip(fq)"
+            >
+              <span>{{ fq }}</span>
+              <span class="side-followup-arrow">→</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
 
     <!-- On-Demand Slide-Over Provenance Drawer (Hidden until user clicks a citation!) -->
     <el-drawer
@@ -289,6 +338,7 @@ interface SourcePill {
 }
 
 const inputRef = ref<HTMLInputElement | null>(null)
+const proseRef = ref<HTMLElement | null>(null)
 const drawerInnerRef = ref<HTMLElement | null>(null)
 const question = ref('')
 const activeQuery = ref('')
@@ -399,6 +449,50 @@ const sourcePills = computed<SourcePill[]>(() => {
 })
 
 const totalEvidenceCount = computed(() => sourcePills.value.length)
+
+const answerHeadings = computed<Array<{ level: number; text: string }>>(() => {
+  const md = String(result.value?.answer || '')
+  if (!md) return []
+  const items: Array<{ level: number; text: string }> = []
+  let inCode = false
+  for (const rawLine of md.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim()
+    if (line.startsWith('```')) {
+      inCode = !inCode
+      continue
+    }
+    if (inCode) continue
+    const m = /^(#{2,3})\s+(.+)$/.exec(line)
+    if (!m) continue
+    const clean = m[2]
+      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_all, t, alias) => alias || t)
+      .replace(/[*_`~]/g, '')
+      .replace(/\s+#*$/, '')
+      .trim()
+    if (clean) {
+      items.push({ level: m[1].length, text: clean })
+    }
+  }
+  return items.slice(0, 18)
+})
+
+const hasSideContent = computed(() => {
+  if (!result.value) return false
+  return (
+    sourcePills.value.length > 0 ||
+    answerHeadings.value.length >= 2 ||
+    (!streaming.value && followups.value.length > 0)
+  )
+})
+
+function scrollToHeading(idx: number) {
+  const root = proseRef.value
+  if (!root) return
+  const nodes = root.querySelectorAll('h2, h3')
+  const el = nodes[idx] as HTMLElement | undefined
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 const metaSummaryText = computed(() => {
   if (!result.value) return ''
@@ -742,10 +836,11 @@ defineExpose({ resetToHome })
   width: 100%;
   margin: 0 auto;
   padding: 9vh 24px 72px;
-  transition: padding-top 0.25s ease;
+  transition: max-width 0.24s ease, padding-top 0.24s ease;
 }
 .portal-page.has-result {
-  padding-top: 20px;
+  max-width: 1320px;
+  padding-top: 18px;
 }
 
 .hero-head {
@@ -1037,13 +1132,30 @@ defineExpose({ resetToHome })
   color: #2563eb;
 }
 
+.result-layout {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: 20px;
+  align-items: start;
+}
+.result-layout.is-single-col {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 960px;
+  margin-left: auto;
+  margin-right: auto;
+}
 .result-area {
   margin-top: 14px;
-  padding: 22px 26px;
+  padding: 24px 30px;
   border-radius: 16px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+}
+.result-layout .result-area {
+  margin-top: 0;
+  min-width: 0;
 }
 .meta-line {
   font-size: 12.5px;
@@ -1072,6 +1184,258 @@ defineExpose({ resetToHome })
   font-size: 15px;
   line-height: 1.82;
   color: #1e293b;
+  overflow-x: auto;
+}
+.prose :deep(h2),
+.prose :deep(h3) {
+  scroll-margin-top: 164px;
+}
+.prose :deep(table) {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+}
+
+/* Sticky Right Rail (Sources, TOC, Follow-ups) */
+.result-side-rail {
+  position: sticky;
+  top: 150px;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 6px;
+}
+.side-card {
+  padding: 15px 16px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+.side-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.side-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.side-card-hint {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+.side-count-badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.side-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.side-source-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.side-source-item:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.16);
+}
+.side-source-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.side-source-body {
+  flex: 1;
+  min-width: 0;
+}
+.side-source-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.side-source-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.side-source-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.side-source-kind.kind-raw {
+  background: #ecfdf5;
+  color: #047857;
+}
+.side-source-kind.kind-wiki {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.side-source-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-source-arrow {
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.side-source-item:hover .side-source-arrow {
+  color: #2563eb;
+}
+
+.side-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.side-toc-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #334155;
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.side-toc-item.is-sub {
+  padding-left: 20px;
+  font-size: 12px;
+  color: #64748b;
+}
+.side-toc-item:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.toc-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #93c5fd;
+  flex-shrink: 0;
+}
+.side-toc-item.is-sub .toc-dot {
+  width: 4px;
+  height: 4px;
+  background: #cbd5e1;
+}
+.toc-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-followup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.side-followup-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid #f1f5f9;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #334155;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: all 0.14s;
+}
+.side-followup-btn:hover {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.side-followup-arrow {
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+.side-followup-btn:hover .side-followup-arrow {
+  color: #2563eb;
+}
+
+@media (max-width: 1040px) {
+  .result-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .result-side-rail {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .side-toc-card {
+    display: none;
+  }
+  .result-area {
+    padding: 20px 20px;
+  }
 }
 
 .sources-row {

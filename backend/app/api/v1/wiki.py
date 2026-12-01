@@ -7,8 +7,19 @@ from fastapi import APIRouter, Depends, Query
 from app.core.auth import require_admin
 from app.core.config import settings
 from app.repositories.vault_repo import list_wiki_pages
-from app.schemas.api import CompileRequest, IndexRequest, LintRequest, SaveFileRequest
-from app.services.compiler_service import compile_raw_source
+from app.schemas.api import (
+    CompilePlanRequest,
+    CompileRequest,
+    CompileRollbackRequest,
+    IndexRequest,
+    LintRequest,
+    SaveFileRequest,
+)
+from app.services.compile_audit_service import (
+    list_compile_snapshots,
+    rollback_compile_snapshot,
+)
+from app.services.compiler_service import compile_raw_source, plan_raw_compile
 from app.services.indexer_service import build_index, load_graph
 from app.services.linter_service import run_full_lint
 from app.services.wiki_service import (
@@ -21,9 +32,37 @@ from app.services.wiki_service import (
 router = APIRouter(tags=["Layer 2 - Wiki & Governance"])
 
 
+@router.post("/compile/plan", dependencies=[Depends(require_admin)])
+async def api_compile_plan(req: CompilePlanRequest) -> Dict[str, Any]:
+    res = await plan_raw_compile(
+        settings.vault_path,
+        req.raw_path,
+        custom_instruction=req.custom_instruction,
+    )
+    res.pop("_plan_prompt_tokens", None)
+    return res
+
+
 @router.post("/compile", dependencies=[Depends(require_admin)])
 async def api_compile(req: CompileRequest) -> Dict[str, Any]:
-    return await compile_raw_source(settings.vault_path, req.raw_path)
+    planned_dicts = [p.model_dump() for p in req.planned_pages] if req.planned_pages is not None else None
+    return await compile_raw_source(
+        settings.vault_path,
+        req.raw_path,
+        planned_pages=planned_dicts,
+        custom_instruction=req.custom_instruction,
+        compile_summary=req.compile_summary,
+    )
+
+
+@router.get("/compile/snapshots", dependencies=[Depends(require_admin)])
+def api_compile_snapshots() -> Dict[str, Any]:
+    return {"snapshots": list_compile_snapshots(settings.vault_path)}
+
+
+@router.post("/compile/rollback", dependencies=[Depends(require_admin)])
+def api_compile_rollback(req: CompileRollbackRequest) -> Dict[str, Any]:
+    return rollback_compile_snapshot(settings.vault_path, req.compile_id)
 
 
 @router.post("/index", dependencies=[Depends(require_admin)])

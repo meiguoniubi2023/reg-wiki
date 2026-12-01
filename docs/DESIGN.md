@@ -1,18 +1,19 @@
 # RegWiki 企业法规知识库 — 系统设计文档
 
-> **文档状态**：与当前仓库代码 100% 实时同步（v0.8.0 文档版本迭代自动识别与修订摘要 + Vue 2 独立集成 + 涉密防线与限流熔断版）
-> **最后更新**：2026-11-28
-> **配套需求活文档**：[REQUIREMENTS.md](./REQUIREMENTS.md)（每次功能改动均须同步更新）
+> **文档状态**：与当前仓库代码 100% 实时同步（v0.9.0 白盒编译规划与质量审计回滚 + 文档版本生命周期 + Vue 2 独立集成 + 4 层防刷熔断版）  
+> **最后更新**：2026-11-29  
+> **配套文档**：[需求规格与变更日志 (REQUIREMENTS.md)](./REQUIREMENTS.md) ｜ [项目分享与宣讲指南 (PRESENTATION.md)](./PRESENTATION.md)
 
 ---
 
 ## 1. 设计目标与核心思想
 
-本项目面向企业内部法规知识管理（首期规模 ≤200 条法规及配套 Excel 合规台账、Word 解读报告、PDF/PPT 附件与内部案例），**严格遵循 Andrej Karpathy 的标准 LLMWiki 三层分离架构与四步编译流水线**：
+本项目面向企业内部法规知识管理（首期规模 ≤200 份核心法规及配套 Excel 合规台账、Word 解读报告、长英文 PDF、PPT 附件与内部案例），**严格遵循 Andrej Karpathy 的标准 LLMWiki 三层分离架构与四步编译流水线**：
 
-* **把“理解”从查询时前移到摄入编译时**：用一次性低成本编译，将离散的多源原始资料持续沉淀为互相链接的 Markdown 复利知识资产，而非传统 RAG 每次提问临时拼碎片。
-* **零重型数据库、文件即真相**：首期不引入 SQLite/ES/Milvus/Redis，整个知识库以纯文本 Markdown 存于 `vault/`，肉眼可读、可人工微调、随时可从 `raw/` 从零重建。
-* **以内部法规库为主、严格防幻觉可溯源**：回答强制绑定 `[[Page Title]]` 引用，沿页面 `sources` 可穿透回溯至 `raw/` 源文本与原始上传文件；未收录字段或超纲问题严格诚实说明、绝不编造。
+* **把“理解”从查询时前移到摄入编译时**：用一次性低成本两阶段编译，将离散的多源原始资料持续沉淀为互相链接的中文 Markdown 复利知识资产，而非传统 RAG 每次提问临时拼碎片。
+* **零重型数据库、文件即真相**：不引入 SQLite/MySQL/ES/Milvus/Redis，整个知识库以纯文本 Markdown 与轻量派生索引存于 `vault/`，肉眼可读、可人工微调、可一键压缩备份、随时可从 `raw/` 从零重建。
+* **以内部法规库为主、双层协同精准溯源**：Wiki 语义层负责口语路由与宏观综合，命中后自动下钻 Layer 1 `raw/` 原始表格行与 PDF 法条原文；回答强制绑定 `[[Page Title]]` 引用并支持穿透下载原件；未收录字段严格如实声明、绝不编造。
+* **安全、可控与零门槛内网交付**：密钥严禁落盘、涉密红线强确认、前台免登与后台口令锁分离、4 层防刷限流与每日 Token 预算熔断；支持单端口 `prod` 托管、完全离线 Windows 绿色便携包及零依赖 Vue 2 业务系统集成。
 
 ---
 
@@ -20,45 +21,42 @@
 
 ```mermaid
 flowchart TB
-    subgraph FE["前端后台管理界面 (Vue 3.4 + Vite 4.5 + TypeScript + Element Plus)"]
-        V1["PipelineView.vue<br/>四步流水线：上传摄入 / 编译 / 建索引 / 删除"]
-        V1B["RawLibraryView.vue<br/>Layer 1 原始资料库：原件核对 / 全文检索 / Raw→Wiki血缘"]
-        V2["WikiBrowserView.vue<br/>标准5类目录树 / Wikilink跳转 / 在线编辑 / Lint / 删除"]
-        V3["QueryView.vue<br/>口语问答验证 / 溯源面板 / 三路召回诊断"]
-        V4["SettingsView.vue<br/>非敏感模型参数 / ARK_API_KEY 状态 / 连通测试"]
+    subgraph FE["多端前端接入层"]
+        P0["SearchPortalView.vue\n员工法务科技蓝 AI 智搜首页 (免登录 · SSE 流式 · 溯源抽屉)"]
+        P_VUE2["integrations/vue2/RegWikiSearchPage.vue\n外部老系统零依赖 Vue 2 单页 (原生 fetch · 无 UI 库)"]
+        V1["PipelineView.vue\n四步高亮流水线 / 涉密红线 / 版本替代自动识别"]
+        V1B["RawLibraryView.vue\n原始资料库 / 章节导航 / 逐字检索 / 历史归档切换"]
+        V2["WikiBrowserView.vue\n虚拟树五类百科 / Wikilink / 在线编辑 / Lint 体检"]
+        V3["QueryView.vue\n研发检索诊断台 (BM25 / 向量 / 2跳图 / 下钻明细)"]
+        V4["SettingsView.vue\n模型与 9 项限额在线热修改 / 今日用量熔断监控"]
     end
 
-    subgraph BE["后端引擎 (Python 3.11 + FastAPI)"]
-        API["app/main.py (REST API + Raw 只读与安全删除保护)"]
-        M1["init_repo.py (Step 1: init)"]
-        M2["ingest.py (Step 2: 确定性多格式提取)"]
-        M3["compiler.py (Step 3: 两阶段并发 LLM 编译)"]
-        M4["indexer.py (Step 4: BM25 + 2跳图 + Doubao向量)"]
-        M5["query.py (Step 5: 口语改写 + RRF + 预算裁剪 + 引用生成)"]
-        M6["linter.py (结构6项校验 + 可选LLM语义巡检)"]
-        LLM["llm.py (火山 Ark Responses API + Multimodal Embedding)"]
+    subgraph BE["FastAPI 后端引擎 (Python 3.11 · 6 层企业解耦架构)"]
+        ENTRY["app/main.py\nCORS+PNA 放行 / Lifespan 预热 jieba / prod 模式直出 frontend/dist"]
+        CROSS["横切层 core/\nconfig.py (.env 单一真源) / auth.py (口令锁) / guard.py (4层限流熔断)"]
+        API["薄表现层 api/v1/\nsystem.py / raw.py / wiki.py / query.py (SSE)"]
+        SVC["领域服务层 services/\ninit / ingest + ocr / version / raw / compiler / linter / indexer / drilldown / query / wiki"]
+        REPO["存储与网关适配层\nvault_repo.py (scandir+mtime 缓存) / ark_client.py (流式+向量)"]
     end
 
     subgraph VAULT["标准 LLMWiki 三层文件库 (vault/)"]
-        L3["Layer 3: SCHEMA.md (行为契约)"]
-        L1["Layer 1: raw/ (只读事实基准)<br/>files/ 存原件 + *.md 存 kind:ref 规范文本"]
-        L2["Layer 2: wiki/ (LLM 维护的知识层)<br/>summaries / entities / concepts / comparisons / syntheses<br/>+ index.md + error_book.md + log/YYYYMMDD.md"]
-        IDX[".index/ (派生索引缓存)<br/>bm25.json + graph.json + vectors.npz"]
+        L3["Layer 3: SCHEMA.md\n编译与质检行为契约"]
+        L1["Layer 1: raw/ (只读事实基准)\nfiles/ 原件 + *.md (kind:ref / version_status: active|superseded)"]
+        L2["Layer 2: wiki/ (LLM 维护的知识层)\nsummaries / entities / concepts / comparisons / syntheses + index.md + error_book.md + log/"]
+        IDX[".index/ (派生索引与账本)\nbm25.json + graph.json + vectors.npz + usage_daily.json"]
     end
 
-    subgraph ARK["外部模型网关（URL 与模型 ID 由本地 backend/.env 唯一配置 · 密钥读自环境变量 ARK_API_KEY）"]
-        A1["对话/编译模型 (LLM_MODEL)<br/>Responses API"]
-        A2["语义向量模型 (EMBEDDING_MODEL)<br/>Multimodal Embeddings API"]
+    subgraph EXT["外部模型与本地离线引擎"]
+        A1["对话/编译模型 (LLM_MODEL)\nResponses API / Chat Completions (SSE)"]
+        A2["语义向量模型 (EMBEDDING_MODEL)\n可选 · 增量向量化"]
+        OCR["纯本地离线引擎\nPillow 切片拼接 + RapidOCR ONNX (零外网零视觉费用)"]
     end
 
-    FE <-->|"HTTP JSON / Multipart"| API
-    API --> M1 & M2 & M3 & M4 & M5 & M6
-    M3 & M4 & M5 & M6 --> LLM
-    LLM <--> ARK
-    M1 & M2 --> L1 & L3
-    M3 & M6 <--> L2 & L3
-    M4 <--> L2 & IDX
-    M5 <--> L2 & IDX & L1
+    P0 & P_VUE2 & V1 & V1B & V2 & V3 & V4 <-->|"HTTP JSON / SSE / Multipart"| ENTRY
+    ENTRY --> CROSS --> API --> SVC --> REPO
+    SVC --> OCR
+    REPO <-->|"OS ENV: ARK_API_KEY"| A1 & A2
+    REPO <--> L1 & L2 & L3 & IDX
 ```
 
 ---
@@ -81,68 +79,70 @@ reg-wiki-Antigravity/
 │   ├── backup_vault.ps1         # vault/ 与非敏感配置一键压缩快照 + 按保留天数自动清理旧包
 │   ├── install_backup_task.ps1  # 管理员一键注册每日 02:00 自动定时备份任务
 │   └── uninstall_backup_task.ps1 # 管理员一键卸载每日自动备份定时任务（不删历史备份文件）
-├── README.md                    # 项目总览与快速启动说明
+├── README.md                    # 项目总览与快速部署指南
 ├── docs/
+│   ├── PRESENTATION.md          # 项目分享与宣讲指南（混合受众深度讲稿 + PPT 编排 + Demo 脚本 + Q&A）
 │   ├── DESIGN.md                # 本文档：系统架构与详细设计说明
 │   └── REQUIREMENTS.md          # 需求基线、验收状态矩阵与功能变更日志（活文档）
 ├── backend/                     # Python 3.11 + FastAPI（企业标准 6 层解耦架构）
 │   ├── requirements.txt         # Python 依赖声明
-│   ├── .env.example             # 非敏感运行时参数模板（严禁存密钥）
+│   ├── .env.example             # 非敏感运行时参数模板（严禁存密钥与具体商业模型名）
 │   ├── app/
-│   │   ├── main.py              # 应用装配入口（CORS / Lifespan / 异常处理 / 路由挂载 / prod 模式前端 dist 托管）
+│   │   ├── main.py              # 应用装配入口（全放开 CORS/PNA / Lifespan 预热 / 异常处理 / prod 前端 dist 托管）
 │   │   ├── core/                # [基础横切层]
-│   │   │   ├── config.py        # 无硬编码默认模型：统一读取 backend/.env 与系统环境变量 ARK_API_KEY
-│   │   │   ├── auth.py          # 管理员口令锁（读自系统环境变量 ADMIN_PASSWORD + HMAC-SHA256 无状态令牌）
+│   │   │   ├── config.py        # 无硬编码默认模型：统一读取 backend/.env 与 OS 环境变量 ARK_API_KEY
+│   │   │   ├── auth.py          # 管理员口令锁（读自 OS 环境变量 ADMIN_PASSWORD + HMAC-SHA256 24h 无状态令牌）
 │   │   │   ├── guard.py         # 4 层防刷限流与每日 Token 熔断守护（IP 滑窗 + 并发控制 + usage_daily.json）
 │   │   │   ├── logging.py       # 统一结构化日志规范
-│   │   │   └── exceptions.py    # 统一领域异常体系 (BadRequest/Forbidden/NotFound/ModelGateway)
+│   │   │   └── exceptions.py    # 统一领域异常体系 (BadRequest/Unauthorized/Forbidden/NotFound/RateLimit/ModelGateway)
 │   │   ├── schemas/             # [契约 DTO 层]
 │   │   │   └── api.py           # Pydantic 请求体与字段校验模型
 │   │   ├── clients/             # [外部网关适配层]（便于后续扩展多模型厂商）
-│   │   │   └── ark_client.py    # 火山 Ark Responses API 与 Multimodal Embedding 客户端
+│   │   │   └── ark_client.py    # Responses API / Chat Completions 兼容客户端（支持 SSE 流式与多模态向量）
 │   │   ├── repositories/        # [存储访问层]（隔离文件系统读写，便于未来扩展 DB/对象存储）
-│   │   │   └── vault_repo.py    # Frontmatter、安全路径、index.md 重建、日日志、原始/Wiki列表
+│   │   │   └── vault_repo.py    # 安全路径归一化、流式头部 Frontmatter、os.scandir + mtime 缓存、index/log 维护
 │   │   ├── services/            # [核心领域业务层]（纯业务逻辑，与 HTTP 解耦）
 │   │   │   ├── init_service.py      # Step 1: init 脚手架服务
 │   │   │   ├── ingest_service.py    # Step 2: 动态 Excel / 增强 Word(切片拼图+嵌套表) / PDF / PPT 确定性提取服务
 │   │   │   ├── ocr_service.py       # 懒加载纯本地离线 RapidOCR 与多列表格坐标重建服务（零商业视觉模型依赖）
 │   │   │   ├── version_service.py   # 文档版本生命周期：自动识别疑似旧版 + 替代归档 + 共用百科 sources 新换旧
-│   │   │   ├── raw_service.py       # Layer 1 原始库目录、详情大纲、血缘反查、逐字搜索与安全删除
-│   │   │   ├── compiler_service.py  # Step 3: 两阶段并发 LLMWiki 编译服务
-│   │   │   ├── linter_service.py    # 6 项确定性结构校验 + 可选 LLM 语义巡检服务
-│   │   │   ├── indexer_service.py   # Step 4: BM25 + 2跳图 + Doubao 向量与 RRF 融合服务
-│   │   │   ├── drilldown_service.py # Layer 1 原始表条款归一化与跨 Sheet 1 跳联查服务
-│   │   │   ├── query_service.py     # Step 5: 口语理解 + 双层检索 + 防幻觉溯源问答服务
-│   │   │   └── wiki_service.py      # 系统状态、非敏感配置、文件写保护与 Wiki 页面安全删除
+│   │   │   ├── raw_service.py       # Layer 1 原始库目录、详情大纲、血缘反查、Top 50 逐字搜索与安全删除
+│   │   │   ├── compile_audit_service.py # 编译白盒审计与保护：全景大纲、Top35防建重、按主题定向抽文、事实锚点核验、Diff 与快照回滚
+│   │   │   ├── compiler_service.py  # Step 3: 白盒两阶段规划与并发 LLMWiki 编译服务（含单页重试容错与修订变更记录模式）
+│   │   │   ├── linter_service.py    # 7 项确定性结构校验（含断源检测）+ 可选 LLM 语义巡检服务
+│   │   │   ├── indexer_service.py   # Step 4: BM25Plus + 2跳图 + 哈希增量向量与 RRF 融合服务
+│   │   │   ├── drilldown_service.py # Layer 1 原始表条款归一化/跨 Sheet 1 跳联查 + PDF 法条按页摘录服务
+│   │   │   ├── query_service.py     # Step 5: 口语路由(大库 Top 35 初筛) + 热点缓存 + SSE 流式 + 死链自愈问答服务
+│   │   │   └── wiki_service.py      # 脱敏状态、非敏感配置热更新、文件写保护与 Wiki 页面安全删除
 │   │   └── api/v1/              # [薄 HTTP 表现层]（按业务域拆分路由）
 │   │       ├── router.py        # /api 路由汇总挂载
-│   │       ├── system.py        # /status, /init, /config, /test-models
-│   │       ├── raw.py           # /raw, /raw/detail, /raw/search, /ingest, /raw-download, DELETE /raw
+│   │       ├── system.py        # /status, /auth/*, /init, /config, /test-models
+│   │       ├── raw.py           # /raw, /raw/detail, /raw/search, /raw/detect-version, /ingest, /raw-download, DELETE /raw
 │   │       ├── wiki.py          # /compile, /index, /graph, /lint, /wiki/pages, /wiki/logs, /file, DELETE /wiki/page
-│   │       └── query.py         # /query
+│   │       └── query.py         # /query, /query/stream (SSE + 4 层限流守护)
 │   └── tests/
 │       ├── test_pipeline.py     # 核心全链路 pytest 自动化测试套件
-│       └── test_qa_regression.py # 安全越权/横幅Excel/BM25冷启动/自动索引/Art.12a&PFAS下钻永久回归门禁
-├── frontend/                    # Vue 3.4 + Vite 4.5 + TypeScript + Element Plus（企业模块化分层）
+│       └── test_qa_regression.py # 越权/横幅Excel/BM25Plus/OCR/CORS/版本替代/200原件800百科压测永久回归门禁
+├── frontend/                    # Vue 3.4 + Vite 4.5 + TypeScript + Element Plus（Node 16 兼容）
 │   ├── vite.config.ts           # 动态读取 BIND_HOST / FRONTEND_PORT / BACKEND_PROXY_TARGET 代理 /api
 │   └── src/
 │       ├── types/domain.ts      # 全局 TypeScript 领域契约类型
-│       ├── api/                 # 按域拆分接口层 + Axios 统一错误拦截器
+│       ├── api/                 # 按域拆分接口层 + Axios 统一拦截器（自动附带 X-Admin-Token 与 401 鉴权回调）
 │       │   ├── http.ts / system.ts / raw.ts / wiki.ts / query.ts / index.ts
 │       ├── composables/
 │       │   └── useVaultStatus.ts # 全局响应式 Vault 状态共享 Composable
 │       ├── utils/
-│       │   ├── markdown.ts      # 原生 marked 扩展：Markdown 渲染 + [[Page Title]] 交互链接安全转换
-│       │   └── labels.ts        # 面向终端用户的中文业务术语映射字典（分类/状态/置信度去技术化）
-│       ├── App.vue              # 前后台双模式壳层（默认进入极简用户端门户，右上角一键切后台治理台）
+│       │   ├── markdown.ts      # marked 原生扩展 + XSS 净化 + 中文紧邻裸 URL 边界修复 + [[Wikilink]] 交互渲染
+│       │   └── labels.ts        # 面向终端用户的中文业务术语映射字典（全面去技术化）
+│       ├── App.vue              # 前后台双模式壳层（法务科技蓝前台免登 + 管理后台口令解锁弹窗）
 │       └── views/
-│           ├── SearchPortalView.vue # 前台默认首页：极简同页 AI 法规搜索（单搜索框原地出结果 + 按需滑出溯源抽屉）
-│           ├── PipelineView.vue     # 后台四步流水线台（上传/预览/下载/编译/建索引/删除原件）
-│           ├── RawLibraryView.vue   # Layer 1 原始资料库（筛选/Sheet章节导航/逐字检索/Raw→Wiki血缘反查）
-│           ├── WikiBrowserView.vue  # Layer 2 标准五类目录树浏览/Wikilink跳转/在线编辑/Lint/删除页面
-│           ├── QueryView.vue        # 后台检索调试台（研发诊断：BM25/向量/2跳图/RRF分数明细）
-│           └── SettingsView.vue     # 模型参数配置/ARK_API_KEY 状态展示/一键连通性测试
-└── vault/                       # 标准 LLMWiki 运行时知识库目录
+│           ├── SearchPortalView.vue # 前台默认首页：初始 820px 居中，出结果展开 1320px 宽屏 7:3 双栏 + SSE 流式 + 栈式溯源抽屉
+│           ├── PipelineView.vue     # 后台四步高亮流水线（涉密红线 + 自动版本替代确认 + 搜索筛选分页）
+│           ├── RawLibraryView.vue   # Layer 1 原始资料库（独立滚动 + 筛选分页 + 历史归档切换 + 血缘反查）
+│           ├── WikiBrowserView.vue  # Layer 2 虚拟树五类百科 + index.md 分页总览 + 在线编辑 + Lint
+│           ├── QueryView.vue        # 后台检索调试台（研发诊断：BM25/向量/2跳图/RRF 分数与下钻明细）
+│           └── SettingsView.vue     # 模型配置 + 9 项限额在线热修改 + 今日容量与模型用量监控
+└── vault/                       # 标准 LLMWiki 运行时知识库目录（已被 .gitignore 隔离）
 ```
 
 ---
@@ -150,9 +150,9 @@ reg-wiki-Antigravity/
 ## 4. 三层存储与契约规范 (`vault/`)
 
 ### 4.1 Layer 1：`vault/raw/`（只读事实基准层）
-* 原始上传的二进制大文件保存在 `vault/raw/files/<slug>.<ext>`，不重复拷贝。
-* 每次 `ingest` 生成同名规范化文本 `vault/raw/<slug>.md`，Frontmatter 强制包含 `kind: ref`、`external_path`、`sha256`、`file_type`、`ingested_at`、`compiled`。
-* **只读保护**：`PUT /api/file` 严格拦截对 `raw/` 的任何修改（返回 `403`）；仅管理员可通过显式删除接口移除误上传的原始资料。
+* 原始上传的二进制大文件保存在 `vault/raw/files/<slug>.<ext>`，不重复拷贝；Word 拼接留档图存于 `vault/raw/files/<slug>_stitched_*.png`（删除原件时联动清理）。
+* 每次 `ingest` 生成同名规范化文本 `vault/raw/<slug>.md`，Frontmatter 包含 `kind: ref`、`external_path`、`sha256`、`file_type`、`ingested_at`、`compiled`，以及版本生命周期元数据（`version_status: active | superseded`、`version_no`、`supersedes`、`superseded_by`）。
+* **只读与越权保护**：全链路使用 `resolve_vault_rel` 先路径归一化再白名单鉴权；`PUT /api/file` 严格拦截对 `raw/` 及 `.index/` 的任何写操作（返回 `403`）。
 
 ### 4.2 Layer 2：`vault/wiki/`（LLM 编译维护的知识层）
 严格采用标准 LLMWiki 五类本体目录，业务个性收敛在 YAML Frontmatter 中：
@@ -161,7 +161,7 @@ reg-wiki-Antigravity/
 | :--- | :--- | :--- | :--- |
 | `wiki/summaries/` | `summary` | 来源 slug `kebab-case` | 每份 `raw/` 原始资料对应 1 篇来源摘要，作为事实溯源锚点 |
 | `wiki/entities/` | `entity` | 专有名词 | 具体法规、监管机构、内部部门、具体整改案例（`subtype` 区分） |
-| `wiki/concepts/` | `concept` | 名词短语 | 抽象合规概念、法定义务、业务红线（`aliases` 存一线口语俗称） |
+| `wiki/concepts/` | `concept` | 名词短语 | 抽象合规概念、法定义务、业务红线（`aliases` 存中英官方简称与一线口语俗称） |
 | `wiki/comparisons/` | `comparison` | 维度化对比名 | 新旧法规修订对比、多部关联法规适用边界对比 |
 | `wiki/syntheses/` | `synthesis` | 专题综合名 | 跨多来源的业务实操指南与高阶问答沉淀 |
 
@@ -170,7 +170,7 @@ reg-wiki-Antigravity/
 title: "页面标准标题"
 type: entity                      # summary | entity | concept | comparison | synthesis
 subtype: regulation               # 可选：regulation | case | org | obligation | guide
-aliases: ["口语别名1", "简称2"]    # 口语检索 3x 加权
+aliases: ["口语别名1", "英文简称"] # 口语检索 3x 加权
 status: active                    # active | upcoming | revised | repealed
 sources: ["raw/xxx.md"]           # 强绑定 Layer 1 来源列表
 confidence: medium                # high(多来源交叉验证) | medium(单一来源) | low(待复核)
@@ -181,93 +181,136 @@ updated: "YYYY-MM-DD"
 **控制文件**：
 * `wiki/index.md`：按五类目录自动重建的全局主索引（每条含 `[[Title]]`、别名、状态、置信度、一句话摘要与路径）。
 * `wiki/error_book.md`：结构检查与语义检查错误本。
-* `wiki/log/YYYYMMDD.md`：按日追加的 `init / ingest / compile / index / lint / edit / delete` 演化审计日志。
+* `wiki/log/YYYYMMDD.md`：按日追加的 `init / ingest / compile / index / lint / edit / delete / supersede` 演化审计日志。
 
 ### 4.3 Layer 3：`vault/SCHEMA.md`（行为契约层）
-每次 `compile` 与 `lint` 前强制注入模型上下文，约定范围声明（Scope）、五类目录命名、Frontmatter 规范、链接纪律（精确 `[[Page Title]]` 且单页同目标 ≤2 次）与日志纪律。
+每次 `compile` 与 `lint` 前强制注入模型上下文，约定范围声明（Scope）、五类目录命名、强制简体中文撰写（含英文官方法规 PDF 编译规范）、Frontmatter 契约、链接纪律（精确 `[[Page Title]]` 且单页同目标 ≤2 次）与防幻觉底线。
 
 ---
 
 ## 5. 核心引擎实现机制
 
-### 5.1 Step 2 `ingest`（确定性提取，零 LLM，可重复执行）
-* **动态无固定字段 Excel（`.xlsx`）**：使用 `openpyxl` 遍历所有 Sheet，自动展开合并单元格，动态探测表头与有效列，机械渲染为带 `Row N` 行号的 Markdown 表格。**源系统新增、改名、删减任何字段均 100% 兼容、零报错**。
-* **Word（`.docx`）**：按文档阅读顺序保留 Heading 层级、段落与 Markdown 表格。
-* **PDF（`.pdf`）**：使用 `pymupdf` 逐页提取并插入 `## [Page N]` 锚点。
+### 5.1 Step 2 `ingest`（确定性提取 + 纯本地离线 OCR，零商业视觉费用）
+* **动态无固定字段 Excel（`.xlsx`）**：使用 `openpyxl` 遍历所有 Sheet，自动展开合并单元格，智能跳过首行合并标题横幅，动态探测表头与有效列，机械渲染为带 `Row N` 行号的 Markdown 表格。**源系统新增、改名、删减任何字段均 100% 兼容、零报错**。
+* **增强 Word（`.docx`）+ 纯本地离线 RapidOCR**：
+  * 完整解析中文标题样式（`标题 1/2/3`）、页眉、文本框（`w:txbxContent`）及表格内嵌套子表（`cell.tables`）。
+  * 自动过滤小装饰图标，基于 `Pillow` 将解读报告中相邻同宽（±5%）的里程碑切片图无缝纵向拼接为整图留档，再由懒加载的 **`ocr_service.py`（`rapidocr-onnxruntime`，纯 CPU 离线运行）** 按 X/Y 坐标聚行分列重建为标准 Markdown 表格（含多行单元格续行合并），普通文档 0 加载 0 开销。
+* **PDF（`.pdf`）**：使用 `pymupdf` 逐页提取并插入 `## [Page N]` 锚点；针对超长英文官方法规 PDF，编译阶段自动通过 `_build_smart_compile_excerpt` 跳过冗长 `Whereas` 序言，全量保留 `CHAPTER`/`Article`/`ANNEX` 目录、核心正文与末尾生效/罚则条款。
 * **PPT（`.pptx`）**：使用 `python-pptx` 逐页提取标题、文本、表格与演讲者备注并插入 `## [Slide N]` 锚点。
-* **去重**：按文件 SHA256 自动去重，重复上传直接返回已有记录。
+* **去重与容错**：按文件 SHA256 自动去重；同日同名采用安全防碰撞 slug；损坏文件提取失败时自动回滚孤儿原件。
 
-### 5.2 Step 3 `compile`（两阶段高稳定编译器）
-针对大型法规 Excel（如 30KB / 84 章节）采用**两阶段编译架构**，彻底消除巨型 JSON 截断与转义失败问题：
-1. **Stage 1（轻量 JSON 规划）**：读取 `SCHEMA.md`、`wiki/index.md` 与 `raw/*.md`，仅输出约 500 Tokens 的 `compile_summary` 与 4~6 篇 `planned_pages` 元数据规划。
-2. **Stage 2（并发纯 Markdown 写页）**：汇总「既有标题 + 本次规划标题」作为精确允许链接白名单，使用 `asyncio.Semaphore(4)` 并发调用 `llm_client.chat_text()` 直接输出每页**纯 Markdown 正文**（若有同名既有页面则自动注入旧正文执行增量融合）。
-3. **Stage 3（确定性组装与闭环校验）**：程序合并 `sources` / `aliases`、自动按来源数量计算 `confidence`、写入目标文件、标记 `raw/*.md` 为 `compiled: true`、重建 `wiki/index.md`、执行结构校验更新 `wiki/error_book.md`、追加日日志。
+### 5.2 Step 3 `compile`（白盒两阶段可审阅编译器 + 零成本事实审计与快照回滚）
+针对大型法规台账与百页英文 PDF 采用**白盒两阶段编译 + 确定性护栏架构**，彻底消除黑盒截断、重复建页、覆盖吞字与无法撤销的风险：
+1. **Stage 1（白盒规划预览 `POST /api/compile/plan`）**：
+   * 提取文档全景结构大纲（全部 Sheet/表头/章节与字数）并用本地关键词相关度初筛 **Top 35 最相关既有百科**（彻底取代 `index.md[:8000]` 盲截断）；
+   * 支持管理员选填「本次提取重点提示」；
+   * 规划完成后执行**两项确定性护栏**：① 强制保底 1 篇 `summaries` 来源摘要页；② 对规划标题执行精确 → 归一化（去括号/空格差异）→ 别名三层匹配归并防建重，前端弹出《规划预览与微调》弹窗供管理员增删改页或改选合并目标（同时保留「一键直出」快捷模式）。
+2. **Stage 2（定向抽文并发写页 + 单页容错重试）**：
+   * 写盘前自动备份将被覆盖的老页面及 `raw/*.md` 至 **`vault/.snapshots/<compile_id>/`**（滚动保留 20 次，受 `read_vault_file` / `save_vault_file` 403 保护）；
+   * 每篇页面不再盲吃同一份截断头部，而是由 `build_focused_excerpt` 按该页 `title + aliases + focus` 从全量原文中**定向抽取最相关 Sheet/章节**；既有正文传参截断上限扩至 `10,000` 字防吞内容；
+   * 使用 `asyncio.Semaphore(4)` 并发写页，单页异常自动重试 1 次，持续失败仅隔离记入 `failed_pages` 不拖垮其余已成功页面。
+3. **Stage 3（确定性事实审计、行级 Diff 与一键回滚）**：
+   * 写盘后重建 `wiki/index.md`、刷新轻量索引、跑 7 项结构校验，并由 `compile_audit_service.py` 产出**零额外 LLM 成本的《编译质量与覆盖审计报告》**：① 原件板块/Sheet 覆盖率清单；② **事实锚点回验（Grounding Check）**自动比对生成正文中的法规文号、条款号（中英双向归一化）、年份与百分比是否在原件/既有来源中存在，未匹配项标黄提示人工核对；③ 增量更新正文缩水超 40% 自动标红预警；④ 使用 Python 标准库 `difflib` 生成红绿行级统一 Diff；
+   * 管理员对结果不满意时可随时调用 `POST /api/compile/rollback` 一键原子还原旧页面、删除本次新建页并恢复索引与原件编译状态。
 
-### 5.3 Step 4 `index` 与 Step 5 `query`（建在 Wiki 之上的混合图检索）
+### 5.3 Step 4 `index` 与 Step 5 `query`（大库双层协同混合图检索 + 原生 SSE）
 * **三路索引（存 `.index/`）**：
-  1. `bm25.json`：`jieba.cut_for_search` 中文分词 + `BM25Okapi`，对 `title` 和 `aliases` 做 **3 倍权重增强**以精准命中口语表达；
-  2. `graph.json`：基于精确 `[[Page Title]]` 构建正向出链与反向入链邻接表，查询时从高分种子页沿双向边执行 **2 跳加权扩展**（1 跳权重 `0.6`，2 跳权重 `0.3`）；
-  3. `vectors.npz`：调用 `doubao-embedding-vision-251215` 生成 2048 维 L2 归一化向量存单文件；未配置时自动降级为 BM25 + 2 跳图。
-* **问答链路（Wiki 语义层 + Raw 明细层双层协同）**：
-  1. `deepseek-v4-1-flash-261017` 通读 `wiki/index.md`，将口语问题改写为规范检索子句并直接路由候选页面标题；
-  2. 将 BM25、向量、Index 路由（1.5x 权重）与 2 跳图扩展通过 **RRF（k=60）** 融合排序，默认过滤 `status: repealed` 废止页；
-  3. **Layer 1 原始明细表精准下钻（`raw_drilldown.py`）**：沿命中 Wiki 页的 `sources` 溯源至对应 `raw/*.md`，自动归一化条款号（`第12条`/`第十二条` ⇄ `Art.12`，词边界精确防误匹配 `Art.120`）与 IT 编号（如 `PPWR-OBL-012`），跨全部 Sheet 提取完整匹配行并执行 1 跳跨表关联（如义务分号引用多条章节自动反查章节解读行），零硬编码字段；
-  4. 按 `token_budget`（默认 12,000 Tokens）优先装入原始明细精准命中行 + 高分完整 Wiki 页面上下文；
-  5. 严格要求基于内部证据作答、逐条完整列出命中的义务与解读、用 `[[Page Title]]` 标注引用，并在返回体中返回 `raw_drilldown` 命中表供前端核对展示。
+  1. `bm25.json`：`jieba.cut_for_search`（启动 Lifespan 预热词典消除 360ms 首查冷启动）+ **`BM25Plus`**（解决小样本冷启动负分零召回），对 `title` 和 `aliases` 做 **3 倍权重增强**；写操作自动同步轻量索引，消除幽灵页与漏检。
+  2. `graph.json`：基于精确 `[[Page Title]]` 构建正向出链与反向入链邻接表，查询时从高分种子页沿双向边执行 **2 跳加权扩展**（1 跳 `0.6`，2 跳 `0.3`）。
+  3. `vectors.npz`：调用所配置的 `EMBEDDING_MODEL` 按页面内容哈希**增量更新** L2 归一化向量（未改动页直接复用旧向量）；未配置时自动降级为 BM25Plus + 2 跳图。
+* **高性能问答链路（Wiki 语义层 + Raw 明细层双层协同）**：
+  1. **10 分钟热点缓存**：基于归一化问题 + 索引修改指纹，命中直接 0 Token 秒级返回，免扣限流与每日预算。
+  2. **大库防 Token 爆炸与快速通道**：精确法规/义务编号（如 `PPWR-OBL-012`）直接跳过 LLM 改写进入快速通道；当 `wiki/index.md` 超过 10,000 字时，先用本地 BM25/向量初筛跨 5 类目录的 **Top 35 候选页** 再送 `LLM_MODEL` 路由，杜绝盲截断丢失 `entities/concepts/syntheses`。
+  3. **RRF（k=60）融合排序**：融合 BM25Plus、向量、Index 路由（1.5x）与 2 跳图扩展，默认过滤 `status: repealed` 废止页。
+  4. **Layer 1 精准下钻（`drilldown_service.py`）**：沿命中 Wiki 页 `sources`（仅现行非 `superseded` 原件）溯源至 `raw/*.md`：
+     * **Excel 明细跨表联查**：双向归一化中英文条款号（`第十二条`/`第12条` ⇄ `Art.12`/`Art.12a`，精确词边界防误中 `Art.120`）及中英双语关键词（`PFAS`/`DPP` + `jieba`），跨全部 Sheet 提取匹配行并执行 **1 跳跨表关联**（超过 25 行透明提示截断）。
+     * **PDF 法条按页下钻**：从纯文本 PDF 精准提取跨页 `Article N` / `第N条` 原文段落及 `[Page N]` 页码。
+  5. **防幻觉上下文拼装与原生 SSE 流式输出**：剥离内部 YAML Frontmatter（仅在废止/未生效/口径冲突时注入自然中文警示），按 `token_budget` 优先装入下钻明细 + 完整百科；通过 `POST /api/query/stream` 以 `status → meta → delta → done` 推送（~2 秒先下发依据胶囊，首字 2~3 秒流式打字机呈现），生成后自动归并修复模型改写过的 `[[Wikilink]]` 并剥离死链。
 
 ### 5.4 安全删除与防误删机制
-* `DELETE /api/raw`：删除 `raw/*.md` 及对应 `raw/files/` 二进制原件；开启 `cleanup_exclusive_wiki=true` 时，自动删除**仅由该文件独占生成**的 Wiki 页面，多来源共用页面仅摘除该来源引用而不误删；同步重建 `index.md` 与 `error_book.md`。
+* `DELETE /api/raw`：删除 `raw/*.md`、对应 `raw/files/` 二进制原件与 Word 拼接留档图；开启 `cleanup_exclusive_wiki=true` 时，自动删除**仅由该文件独占生成**的 Wiki 页面，多来源共用页面仅摘除该来源引用并自动重算 `confidence`；同步重建 `index.md`、轻量索引与 `error_book.md`（Lint 新增 `missing_raw_source` 断源校验）。
 * `DELETE /api/wiki/page`：仅允许删除五类标准目录下的 `.md` 页面，严禁删除 `SCHEMA.md`、`wiki/index.md`、`wiki/error_book.md` 与 `wiki/log/*`（返回 `403`）。
+
+### 5.5 文档版本生命周期机制 (`version_service.py`)
+面向合规团队随法规进展持续修订 Excel 台账与 Word 解读报告的常态场景：
+1. **上传前零 LLM 自动识别旧版（`POST /api/raw/detect-version`）**：按去日期/季度/版本号后的规范主干名、Excel Sheet 结构指纹、同格式法规编号与标题相似度自动推荐疑似历史旧版。
+2. **上传替代原子归档（`POST /api/ingest` 携带 `replace_map`）**：
+   * 旧 `raw/*.md` 标记 `version_status: superseded` 与 `superseded_by: <新路径>`，保留审计留档，默认从检索、下钻、默认列表与 `MAX_RAW_DOCS` 现行配额中排除；
+   * 仅由旧原件独占的旧摘要标为 `status: repealed`；
+   * 多来源共用 Wiki 页面自动把 `sources` 中的旧路径原子替换为新路径，确保后续下钻 100% 仅读最新现行版。
+3. **修订模式编译**：`compiler_service.py` 检测到原件含 `supersedes` 后，自动注入修订指令——用新版数据覆盖过期结论并在正文末尾追加 `## 版本修订记录`。
+
+### 5.6 4 层防刷熔断、口令锁与 Vue 2 跨域集成机制
+* **无数据库 4 层成本防线（`core/guard.py`）**：
+  1. 提问字数上限（`MAX_QUESTION_CHARS=500`）；
+  2. 按客户端 IP（兼容 `X-Forwarded-For` / `X-Real-IP`）的分钟/小时内存滑动窗限流（`12/min`、`100/hr`，热点缓存免扣额）；
+  3. 全局并发槽位保护（`MAX_CONCURRENT_LLM_QUERIES=6`）；
+  4. 持久化每日账本 `vault/.index/usage_daily.json`（`.tmp` 原子替换 + 跨天懒重置），超 `DAILY_LLM_CALL_LIMIT=800` 或 `DAILY_TOKEN_BUDGET=2000000` 自动触发 HTTP `429` 熔断（已缓存问题与原文浏览不受影响）。
+  * 上述限额与上传限额（`MAX_RAW_DOCS=200` / `MAX_UPLOAD_BATCH=20` / `MAX_UPLOAD_FILE_MB=50`）共 9 项均支持 `POST /api/config` **内存热生效 + 同步写回 `backend/.env`**。
+* **管理后台轻量口令锁（`core/auth.py`）**：严格从操作系统环境变量 `ADMIN_PASSWORD` 读取口令（未配置时默认开放），签发 24 小时 HMAC-SHA256 无状态 `X-Admin-Token`，保护全部写操作与 `/api/config`，同时保持员工前台搜索、原文预览与下载免登录。
+* **彻底跨域放行与 Vue 2 独立集成**：`main.py` 配置标准无凭证 `allow_origins=["*"]`、`expose_headers=["Content-Disposition"]` 与 Starlette 原生 `allow_private_network=True`（放行 Chrome PNA 预检）；`integrations/vue2/RegWikiSearchPage.vue` 采用纯 Vue 2 Options API、零外部依赖与原生 `window.fetch` SSE 消费，与主站 `SearchPortalView.vue` 保持严格双端同步。
 
 ---
 
 ## 6. 外部模型接入、网络部署配置与密钥安全规范
 
-所有非敏感模型参数与内网网络参数全部收敛在本地私有 **`backend/.env`**（已被 `.gitignore` 忽略），Git 仓库中的 `config.py` 与 `.env.example` **严禁硬编码具体商业模型名或本机 IP**。
+所有非敏感模型参数、网络部署参数与 9 项防刷限额全部收敛在本地私有 **`backend/.env`**（已被 `.gitignore` 忽略），Git 仓库中的 `config.py` 与 `.env.example` **严禁硬编码具体商业模型名、供应商地址或本机 IP**。
 
 | 配置分组 | 核心配置项（`backend/.env`） | 说明与关键适配策略 |
 | :--- | :--- | :--- |
-| **问答 / 编译模型** | `LLM_BASE_URL`、`LLM_MODEL` | 原生对接 Responses API（`instructions` + `input`）；显式传入 `thinking: {"type": "disabled"}` 并设置充足 `max_output_tokens`，支持原生 SSE 流式输出（`chat_text_stream`）。 |
-| **语义向量模型** | `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL` | 可选配置：文本模式生成 L2 归一化向量并按内容哈希增量更新；留空时自动退化为 BM25 + 2 跳图混合检索。 |
-| **多机内网部署** | `APP_MODE`（`dev` / `prod`）、`BIND_HOST`（默认 `0.0.0.0`）、`BACKEND_PORT`、`FRONTEND_PORT`、`PUBLIC_HOST` | `prod` 模式下由 FastAPI 直接托管 `frontend/dist` 静态产物与 SPA 路由（安全拦截目录越权，未知 `/api/*` 严格返回 404），内网部署仅需 1 个进程、1 个端口；`PUBLIC_HOST` 留空时 `start.ps1` 自动探测本机局域网 IPv4 并打印内网访问地址。 |
+| **问答 / 编译模型** | `LLM_BASE_URL`、`LLM_MODEL`、`TOKEN_BUDGET` | 原生对接 Responses API（兼容 OpenAI `/chat/completions`）；显式控制 `thinking: {"type": "disabled"}` 并设置充足 `max_output_tokens`，支持原生 SSE 流式输出（`chat_text_stream`）。 |
+| **语义向量模型** | `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL` | 可选配置：按内容哈希增量更新 L2 归一化向量；留空时自动退化为 BM25Plus + 2 跳图混合检索。 |
+| **多机内网部署** | `APP_MODE`（`dev`/`prod`）、`BIND_HOST`（默认 `0.0.0.0`）、`BACKEND_PORT`、`FRONTEND_PORT`、`PUBLIC_HOST` | `prod` 模式下 FastAPI 直接托管 `frontend/dist` 与 SPA 路由（防目录越权，未知 `/api/*` 严格返回 404），内网部署仅需 1 进程、1 端口。 |
+| **容量与防刷熔断** | `MAX_RAW_DOCS`、`MAX_UPLOAD_BATCH`、`MAX_UPLOAD_FILE_MB`、`MAX_QUESTION_CHARS`、`RATE_LIMIT_QUERY_PER_MIN`、`RATE_LIMIT_QUERY_PER_HOUR`、`MAX_CONCURRENT_LLM_QUERIES`、`DAILY_LLM_CALL_LIMIT`、`DAILY_TOKEN_BUDGET` | 任一项设为 `0` 表示不限制；均支持管理后台「系统与模型配置」免重启热修改并持久化写回 `.env`。 |
 
 > [!CAUTION]
-> **密钥零明文红线**：API Key 严禁硬编码在代码、前端表单或 `.env` 文件中。后端统一在运行时通过 `os.environ.get("ARK_API_KEY")`（可选独立覆盖 `LLM_API_KEY` / `EMBEDDING_API_KEY`）动态读取，API 与前端界面仅展示检测状态（如 `ENV: ARK_API_KEY`），永不回显或持久化密钥明文。
+> **密钥零明文红线**：`ARK_API_KEY`（可选独立覆盖 `LLM_API_KEY` / `EMBEDDING_API_KEY`）与 `ADMIN_PASSWORD` 严禁硬编码在代码、前端表单、`.env` 文件或便携包中。后端统一在运行时通过 `os.environ.get(...)` 动态读取，API 与前端界面仅展示检测状态（如 `ENV: ARK_API_KEY`），永不回显或落盘密钥明文。
 
 ---
 
-## 7. 后端 REST API 契约清单 (`app/main.py`)
+## 7. 后端 REST API 契约清单 (`backend/app/api/v1/`)
 
-| Method | Path | 说明 |
-| :--- | :--- | :--- |
-| `GET` | `/api/status` | 获取脱敏后的公开业务统计（原件/百科/关联数/索引同步度/引擎就绪态，不暴露模型名与服务器路径） |
-| `POST` | `/api/init` | Step 1：幂等初始化 `vault/` 三层目录与 `SCHEMA.md` |
-| `GET` / `POST` | `/api/config` | 运维配置页专属：读取/更新非敏感模型参数（URL / Model / Token Budget）并写入 `backend/.env` |
-| `POST` | `/api/test-models` | 实测当前 `backend/.env` 所配置的对话模型与向量模型实时连通性 |
-| `GET` | `/api/raw` | 列出 Layer 1 `raw/*.md` 来源清单、编译状态与衍生 Wiki 数量 (`derived_wiki_count`) |
-| `GET` | `/api/raw/detail` | 读取指定 `raw/*.md` 规范正文、Sheet/页码章节大纲与 **Raw → Wiki 血缘列表** |
-| `GET` | `/api/raw/search` | 跨全部 `raw/*.md` 的确定性逐字关键词兜底检索（返回命中片段与所在章节） |
-| `POST` | `/api/ingest` | Step 2：批量上传并确定性提取 `.xlsx/.docx/.pdf/.pptx/.md/.txt` 到 `raw/` |
-| `DELETE` | `/api/raw` | 删除原始资料及原件，参数 `cleanup_exclusive_wiki` 控制是否联动清理独占 Wiki |
-| `POST` | `/api/compile` | Step 3：对指定 `raw_path` 执行两阶段并发编译，输出五类 Wiki 页面与校验计数 |
-| `POST` | `/api/index` | Step 4：重建 BM25 + 2 跳图 + 可选 Doubao 向量索引 |
-| `GET` | `/api/graph` | 获取 `.index/graph.json` 节点与双向链接边数据 |
-| `POST` | `/api/query` | Step 5：口语化智能问答（同步版，含 10 分钟自动失效热点缓存），返回改写意图、引用页与三路召回诊断 |
-| `POST` | `/api/query/stream` | Step 5：原生 SSE 流式智能问答（`status → meta → delta → done`），首字 2~3 秒实时打字机输出并提前下发溯源依据 |
-| `POST` | `/api/lint` | 运行确定性 6 项结构校验及可选 LLM 语义巡检，更新 `wiki/error_book.md` |
-| `GET` | `/api/wiki/pages` | 列出五类标准目录下全部 Wiki 页面元数据 |
-| `GET` | `/api/wiki/logs` | 读取最近 14 天 `wiki/log/YYYYMMDD.md` 构建日志 |
-| `GET` / `PUT` | `/api/file` | 读取任意 Vault 文本文件 / 在线保存 `SCHEMA.md` 或 `wiki/*.md`（严禁写 `raw/`） |
-| `DELETE` | `/api/wiki/page` | 删除五类标准目录下的单篇 Wiki 页面（控制文件受 403 保护） |
-| `GET` | `/api/raw-download` | 下载 `raw/files/` 下的原始上传文件 |
+| Method | Path | 鉴权要求 | 说明 |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/api/status` | 公开 | 脱敏业务统计（原件/百科/关联数/索引同步度/引擎就绪态，不暴露模型名与本地路径） |
+| `GET` | `/api/auth/status` | 公开 | 查询是否启用管理口令锁及当前 `X-Admin-Token` 是否有效 |
+| `POST` | `/api/auth/login` | 公开 | 校验 `ADMIN_PASSWORD` 并签发 24h HMAC-SHA256 无状态令牌 |
+| `POST` | `/api/auth/logout` | 公开 | 退出管理态（配合前端清理本地令牌） |
+| `POST` | `/api/init` | 管理员 | Step 1：幂等初始化 `vault/` 三层目录与 `SCHEMA.md` |
+| `GET` | `/api/config` | 管理员 | 读取非敏感模型参数、9 项限额及今日实时用量快照（`daily_usage`） |
+| `POST` | `/api/config` | 管理员 | 免重启热更新非敏感模型参数与 9 项限额，并同步覆盖写回 `backend/.env` |
+| `POST` | `/api/test-models` | 管理员 | 实测当前配置的对话模型与向量模型连通性 |
+| `GET` | `/api/raw` | 公开 | 列出 Layer 1 原始资料目录、编译状态与衍生百科数（`include_superseded` 控制是否含历史归档） |
+| `GET` | `/api/raw/detail` | 公开 | 读取指定 `raw/*.md` 规范正文、Sheet/页码大纲与 **Raw → Wiki 血缘列表** |
+| `GET` | `/api/raw/search` | 公开 | 跨全部 `raw/*.md` 的确定性逐字关键词兜底检索（Top 50 截断 + 总命中份数） |
+| `POST` | `/api/raw/detect-version` | 管理员 | 上传前零 LLM 自动探测同格式疑似历史旧版（主干名/Sheet 指纹/法规编号） |
+| `POST` | `/api/ingest` | 管理员 | Step 2：批量上传并确定性提取原件（校验容量/批次/单文件上限，支持 `replace_map` 替代旧版） |
+| `DELETE` | `/api/raw` | 管理员 | 删除原始资料、原件及 Word 拼接图，`cleanup_exclusive_wiki` 控制联动清理独占 Wiki |
+| `GET` | `/api/raw-download` | 公开 | 安全下载 `raw/files/` 下的原始上传文件（暴露 `Content-Disposition`） |
+| `POST` | `/api/compile/plan` | 管理员 | Step 3a：白盒编译规划预览（全景大纲 + Top 35 防建重归并 + 强制保底摘要 + 可选重点提示） |
+| `POST` | `/api/compile` | 管理员 | Step 3b：执行编译（支持传入微调规划或一键直出），自动快照留档并返回质量审计报告与行级 Diff |
+| `GET` | `/api/compile/snapshots` | 管理员 | 列出最近 20 次可回滚编译快照清单（时间、源文档、改动页数与回滚状态） |
+| `POST` | `/api/compile/rollback` | 管理员 | 按快照 ID 一键原子回滚指定编译（还原旧页、删新建页、恢复原件状态与检索索引） |
+| `POST` | `/api/index` | 管理员 | Step 4：重建 BM25Plus + 2 跳图 + 可选内容哈希增量向量索引 |
+| `GET` | `/api/graph` | 公开 | 获取 `.index/graph.json` 节点与双向链接边数据 |
+| `POST` | `/api/lint` | 管理员 | 运行 7 项确定性结构校验及可选 LLM 语义巡检，更新 `wiki/error_book.md` |
+| `GET` | `/api/wiki/pages` | 公开 | 列出五类标准目录下全部 Wiki 页面元数据（基于 `os.scandir` + `mtime` 缓存） |
+| `GET` | `/api/wiki/logs` | 公开 | 读取最近 14 天 `wiki/log/YYYYMMDD.md` 演化审计日志 |
+| `GET` | `/api/file` | 公开 | 读取任意 Vault 允许范围内的 Markdown/文本文件 |
+| `PUT` | `/api/file` | 管理员 | 在线保存 `SCHEMA.md` 或 `wiki/*.md`（严格拦截写 `raw/` 与 `.index/` 返回 403） |
+| `DELETE` | `/api/wiki/page` | 管理员 | 删除五类标准目录下的单篇 Wiki 页面（控制文件受 403 保护） |
+| `POST` | `/api/query` | 公开 + 4层限流 | Step 5：同步版口语化双层检索问答（含 10 分钟热点缓存与三路召回诊断） |
+| `POST` | `/api/query/stream` | 公开 + 4层限流 | Step 5：原生 SSE 流式智能问答（`status → meta → delta → done`），首字 2~3 秒实时输出 |
 
 ---
 
-## 8. 运维启停与测试验证
+## 8. 运维部署、离线交付与测试验证
 
-* **一键启动 / 重启**：双击根目录 `start.bat` 或执行 `.\start.ps1`。自动读取 `backend/.env` 中的 `APP_MODE`、`BIND_HOST`、`BACKEND_PORT`、`FRONTEND_PORT`、`PUBLIC_HOST`：
-  * `APP_MODE=dev`：拉起前后端双可见日志窗并自动注入 Vite 动态代理，同时打印本机与内网共享地址；
-  * `APP_MODE=prod`（内网多机部署推荐）：自动检查/构建 `frontend/dist`，仅拉起 1 个单端口 `RegWiki Server` 窗口同时托管前端与 `/api`，内网只需放行 1 个 TCP 端口。
-* **一键停止**：双击根目录 `stop.bat` 或执行 `.\stop.ps1`（动态读取 `.env` 端口，通过 `.run/*.pid` + 窗口标题匹配 + `taskkill /T /F` 彻底关闭旧进程树与窗口）。
-* **后端自动化测试**：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（覆盖动态 Excel、增强 Word 切片拼图 + 离线 RapidOCR、两阶段编译、Lint 错误本、2 跳图与 RRF 问答、`raw/` 只读与安全删除、配置唯一真源与 `prod` 单端口 SPA 托管）。
-* **前端类型检查与生产构建**：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 实测通过）。
+* **开发 / 单机一键启停**：双击根目录 `start.bat`（或 `.\start.ps1`）自动读取 `.env` 并优先识别内置绿色 Python；`APP_MODE=dev` 拉起前后端双日志窗，`APP_MODE=prod` 仅拉起 1 个单端口 `RegWiki Server`；`stop.bat` / `.\stop.ps1` 按 PID 树与窗口标题彻底清理进程。
+* **完全离线 Windows 绿色便携包（`build_portable.ps1`）**：一键构建 `release/RegWiki-Portable.zip`（约 215 MB），内嵌官方 Python 3.11.9 Embeddable（`python311._pth` + `PYTHONNOUSERSITE=1` 环境隔离）、全部运行时依赖、4 个版本匹配 VC++ DLL（`vcruntime140*.dll` / `msvcp140*.dll`）、本地 RapidOCR 3 个 ONNX 模型、前端 `dist` 与 `ops/` 脚本，并内置导入自检门禁，拷贝至无外网、无 Python/Node 的新 Win10 电脑解压即用。
+* **Windows 原生高可用运维套件（`ops/`）**：
+  * `install_service.ps1` / `uninstall_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、自动提升密钥变量至系统级并放行防火墙端口；
+  * `backup_vault.ps1` + `install_backup_task.ps1` / `uninstall_backup_task.ps1`：每日 02:00 自动压缩备份 `vault/` 与非敏感配置，默认滚动保留 14 天。
+* **自动化测试与构建门禁**：
+  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（23 项回归用例，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断、CORS/PNA、文档版本替代归档、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚以及 200 原件 / 800 百科真实性能压测）。
+  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错）。

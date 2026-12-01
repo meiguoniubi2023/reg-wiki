@@ -144,12 +144,14 @@ def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
 
 
 def read_vault_file(vault_root: Path, rel_path: str) -> Dict[str, Any]:
-    target = resolve_vault_path(vault_root, rel_path)
+    target, norm_rel = resolve_vault_rel(vault_root, rel_path)
+    if norm_rel == ".snapshots" or norm_rel.startswith(".snapshots/"):
+        raise ForbiddenPathError("系统内部编译快照目录 (.snapshots/) 禁止直接访问。")
     if not target.exists() or not target.is_file():
         raise ResourceNotFoundError(f"文件不存在：{rel_path}")
     text = target.read_text(encoding="utf-8")
     meta, body = parse_frontmatter(text)
-    return {"path": rel_path, "content": text, "meta": meta, "body": body}
+    return {"path": norm_rel, "content": text, "meta": meta, "body": body}
 
 
 def save_vault_file(vault_root: Path, rel_path: str, content: str) -> Dict[str, Any]:

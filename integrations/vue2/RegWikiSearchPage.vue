@@ -133,74 +133,124 @@
         </div>
       </section>
 
-      <!-- In-Place Single-Column Answer Card -->
-      <section v-else-if="result" class="rw-result-area">
-        <div class="rw-meta-line">
-          <span
-            class="rw-status-dot"
-            :class="{ 'rw-loading-dot': streaming }"
-            :style="streaming ? null : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
-          />
-          <span>{{ metaSummaryText }}</span>
-        </div>
-
-        <div v-if="errorMsg" class="rw-alert-error" style="margin-bottom: 12px;">
-          <span>{{ errorMsg }}</span>
-          <button type="button" class="rw-alert-close" @click="errorMsg = ''">×</button>
-        </div>
-
-        <div
-          v-if="result.answer"
-          class="rw-prose rw-markdown-body"
-          :class="{ 'rw-is-streaming': streaming }"
-          v-html="renderMarkdown(result.answer)"
-          @click="handleProseClick"
-        />
-        <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
-          <div class="rw-sk-line rw-sk-w80" />
-          <div class="rw-sk-line rw-sk-w100" />
-          <div class="rw-sk-line rw-sk-w70" />
-        </div>
-
-        <!-- Source Pills -->
-        <div v-if="sourcePills.length" class="rw-sources-row">
-          <span class="rw-sources-label">引用来源：</span>
-          <button
-            v-for="(pill, idx) in sourcePills"
-            :key="pill.key"
-            type="button"
-            class="rw-source-pill"
-            @click="openSourceSheet(pill, false)"
-          >
-            <span class="rw-source-idx">{{ idx + 1 }}</span>
-            <span>{{ pill.label }}</span>
-          </button>
-        </div>
-
-        <!-- Footer Actions -->
-        <div v-if="!streaming" class="rw-quiet-actions">
-          <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
-          <div style="display: flex; gap: 4px;">
-            <button type="button" class="rw-quiet-btn" @click="copyAnswer">复制结论</button>
-            <button type="button" class="rw-quiet-btn" @click="resetToHome">清空结果</button>
+      <!-- In-Place Dual-Column Workspace (Left: Main Answer & Wide Tables | Right: Sticky Sources, TOC & Follow-ups) -->
+      <div
+        v-else-if="result"
+        class="rw-result-layout"
+        :class="{ 'rw-is-single-col': !hasSideContent }"
+      >
+        <section class="rw-result-area rw-result-main-card">
+          <div class="rw-meta-line">
+            <span
+              class="rw-status-dot"
+              :class="{ 'rw-loading-dot': streaming }"
+              :style="streaming ? null : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
+            />
+            <span>{{ metaSummaryText }}</span>
           </div>
-        </div>
 
-        <!-- Related Follow-ups -->
-        <div v-if="!streaming && followups.length" class="rw-followups">
-          <div class="rw-followups-label">相关搜索</div>
-          <button
-            v-for="fq in followups"
-            :key="fq"
-            type="button"
-            class="rw-followup-link"
-            @click="runChip(fq)"
-          >
-            <span>{{ fq }}</span>
-            <span style="color: #9ca3af;">→</span>
-          </button>
-        </div>
-      </section>
+          <div v-if="errorMsg" class="rw-alert-error" style="margin-bottom: 12px;">
+            <span>{{ errorMsg }}</span>
+            <button type="button" class="rw-alert-close" @click="errorMsg = ''">×</button>
+          </div>
+
+          <div
+            v-if="result.answer"
+            ref="proseRef"
+            class="rw-prose rw-markdown-body"
+            :class="{ 'rw-is-streaming': streaming }"
+            v-html="renderMarkdown(result.answer)"
+            @click="handleProseClick"
+          />
+          <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
+            <div class="rw-sk-line rw-sk-w80" />
+            <div class="rw-sk-line rw-sk-w100" />
+            <div class="rw-sk-line rw-sk-w70" />
+          </div>
+
+          <!-- Footer Actions -->
+          <div v-if="!streaming" class="rw-quiet-actions">
+            <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="rw-quiet-btn" @click="copyAnswer">复制结论</button>
+              <button type="button" class="rw-quiet-btn" @click="resetToHome">清空结果</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sticky Right Rail: Sources, TOC Outline & Follow-ups -->
+        <aside v-if="hasSideContent" class="rw-result-side-rail">
+          <!-- Card 1: Citations & Provenance Sources -->
+          <div v-if="sourcePills.length" class="rw-side-card">
+            <div class="rw-side-card-head">
+              <span class="rw-side-card-title">引用依据</span>
+              <span class="rw-side-count-badge">{{ sourcePills.length }}</span>
+            </div>
+            <div class="rw-side-source-list">
+              <button
+                v-for="(pill, idx) in sourcePills"
+                :key="pill.key"
+                type="button"
+                class="rw-side-source-item"
+                @click="openSourceSheet(pill, false)"
+              >
+                <span class="rw-side-source-idx">{{ idx + 1 }}</span>
+                <div class="rw-side-source-body">
+                  <div class="rw-side-source-top">
+                    <span class="rw-side-source-label" :title="pill.label">{{ pill.label }}</span>
+                    <span class="rw-side-source-kind" :class="'rw-kind-' + pill.kind">
+                      {{ pill.kind === 'raw' ? '原件' : '百科' }}
+                    </span>
+                  </div>
+                  <div class="rw-side-source-sub" :title="pill.sub">{{ pill.sub }}</div>
+                </div>
+                <span class="rw-side-source-arrow">›</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Card 2: Answer Headings Outline (TOC) -->
+          <div v-if="answerHeadings.length >= 2" class="rw-side-card rw-side-toc-card">
+            <div class="rw-side-card-head">
+              <span class="rw-side-card-title">回答目录</span>
+              <span class="rw-side-card-hint">点击快速定位</span>
+            </div>
+            <div class="rw-side-toc-list">
+              <button
+                v-for="(h, idx) in answerHeadings"
+                :key="idx + '-' + h.text"
+                type="button"
+                class="rw-side-toc-item"
+                :class="{ 'rw-is-sub': h.level >= 3 }"
+                :title="h.text"
+                @click="scrollToHeading(idx)"
+              >
+                <span class="rw-toc-dot" />
+                <span class="rw-toc-text">{{ h.text }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Card 3: Related Follow-up Questions -->
+          <div v-if="!streaming && followups.length" class="rw-side-card">
+            <div class="rw-side-card-head">
+              <span class="rw-side-card-title">相关追问</span>
+            </div>
+            <div class="rw-side-followup-list">
+              <button
+                v-for="fq in followups"
+                :key="fq"
+                type="button"
+                class="rw-side-followup-btn"
+                @click="runChip(fq)"
+              >
+                <span>{{ fq }}</span>
+                <span class="rw-side-followup-arrow">→</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
 
     <!-- Pure Native Right Slide-Over Provenance Drawer (Zero UI Library Dependency) -->
@@ -786,6 +836,42 @@ export default {
         })
         .slice(0, 2)
     },
+    answerHeadings() {
+      const md = this.result && this.result.answer ? String(this.result.answer) : ''
+      if (!md) return []
+      const items = []
+      let inCode = false
+      const lines = md.replace(/\r\n/g, '\n').split('\n')
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim()
+        if (line.indexOf('```') === 0) {
+          inCode = !inCode
+          continue
+        }
+        if (inCode) continue
+        const m = /^(#{2,3})\s+(.+)$/.exec(line)
+        if (!m) continue
+        const clean = m[2]
+          .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, function (_all, t, alias) {
+            return alias || t
+          })
+          .replace(/[*_`~]/g, '')
+          .replace(/\s+#*$/, '')
+          .trim()
+        if (clean) {
+          items.push({ level: m[1].length, text: clean })
+        }
+      }
+      return items.slice(0, 18)
+    },
+    hasSideContent() {
+      if (!this.result) return false
+      return (
+        this.sourcePills.length > 0 ||
+        this.answerHeadings.length >= 2 ||
+        (!this.streaming && this.followups.length > 0)
+      )
+    },
   },
   mounted() {
     window.addEventListener('keydown', this.handleKeydown)
@@ -804,6 +890,14 @@ export default {
     },
     renderMarkdown(md) {
       return renderSafeMarkdown(md)
+    },
+    scrollToHeading(idx) {
+      const root = this.$refs.proseRef
+      if (!root) return
+      const nodes = root.querySelectorAll('h2, h3')
+      const el = nodes[idx]
+      if (!el || !el.scrollIntoView) return
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
     },
     showToast(msg, type) {
       this.toastMsg = msg
@@ -1249,10 +1343,11 @@ export default {
   width: 100%;
   margin: 0 auto;
   padding: 9vh 24px 72px;
-  transition: padding-top 0.25s ease;
+  transition: max-width 0.24s ease, padding-top 0.24s ease;
 }
 .rw-portal-page.rw-has-result {
-  padding-top: 20px;
+  max-width: 1320px;
+  padding-top: 18px;
 }
 
 .rw-hero-head {
@@ -1515,14 +1610,288 @@ export default {
   color: #2563eb;
 }
 
-/* Result Card */
+/* Dual-Column Result Workspace */
+.rw-result-layout {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: 20px;
+  align-items: start;
+}
+.rw-result-layout.rw-is-single-col {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 960px;
+  margin-left: auto;
+  margin-right: auto;
+}
 .rw-result-area {
   margin-top: 14px;
-  padding: 22px 26px;
+  padding: 24px 30px;
   border-radius: 16px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+}
+.rw-result-layout .rw-result-area {
+  margin-top: 0;
+  min-width: 0;
+}
+.rw-prose {
+  font-size: 15px;
+  line-height: 1.82;
+  color: #1e293b;
+  overflow-x: auto;
+}
+.rw-prose >>> h2,
+.rw-prose >>> h3 {
+  scroll-margin-top: 124px;
+}
+.rw-prose >>> table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+}
+
+/* Sticky Right Rail */
+.rw-result-side-rail {
+  position: sticky;
+  top: 108px;
+  max-height: calc(100vh - 128px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 6px;
+}
+.rw-side-card {
+  padding: 15px 16px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+.rw-side-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.rw-side-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.rw-side-card-hint {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+.rw-side-count-badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rw-side-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rw-side-source-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rw-side-source-item:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.16);
+}
+.rw-side-source-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.rw-side-source-body {
+  flex: 1;
+  min-width: 0;
+}
+.rw-side-source-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rw-side-source-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.rw-side-source-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.rw-side-source-kind.rw-kind-raw {
+  background: #ecfdf5;
+  color: #047857;
+}
+.rw-side-source-kind.rw-kind-wiki {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.rw-side-source-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rw-side-source-arrow {
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.rw-side-source-item:hover .rw-side-source-arrow {
+  color: #2563eb;
+}
+
+.rw-side-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rw-side-toc-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #334155;
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.rw-side-toc-item.rw-is-sub {
+  padding-left: 20px;
+  font-size: 12px;
+  color: #64748b;
+}
+.rw-side-toc-item:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.rw-toc-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #93c5fd;
+  flex-shrink: 0;
+}
+.rw-side-toc-item.rw-is-sub .rw-toc-dot {
+  width: 4px;
+  height: 4px;
+  background: #cbd5e1;
+}
+.rw-toc-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rw-side-followup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rw-side-followup-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid #f1f5f9;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #334155;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: all 0.14s;
+}
+.rw-side-followup-btn:hover {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.rw-side-followup-arrow {
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+.rw-side-followup-btn:hover .rw-side-followup-arrow {
+  color: #2563eb;
+}
+
+@media (max-width: 1040px) {
+  .rw-result-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .rw-result-side-rail {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .rw-side-toc-card {
+    display: none;
+  }
+  .rw-result-area {
+    padding: 20px 20px;
+  }
 }
 .rw-meta-line {
   font-size: 12.5px;

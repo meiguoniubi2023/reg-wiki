@@ -3,18 +3,23 @@
 严格遵循 **Karpathy 三层分离架构（`raw/` 只读原始层 + `wiki/` LLM 维护层 + `SCHEMA.md` 规范契约）** 与 **四步编译流水线（`init → ingest → compile → index` + `query/lint`）** 的企业法规知识库验证版。
 
 ## 核心项目文档（随代码持续同步维护）
-- **系统设计与架构说明**：[docs/DESIGN.md](file:///d:/AI/reg-wiki-Antigravity/docs/DESIGN.md)
-- **需求规格与功能变更日志**：[docs/REQUIREMENTS.md](file:///d:/AI/reg-wiki-Antigravity/docs/REQUIREMENTS.md)
+- **项目分享与宣讲指南（推荐对外/跨部门讲解）**：[docs/PRESENTATION.md](./docs/PRESENTATION.md)
+- **系统设计与架构说明**：[docs/DESIGN.md](./docs/DESIGN.md)
+- **需求规格与功能变更日志**：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md)
+- **Vue 2 业务系统零依赖集成指南**：[integrations/vue2/README.md](./integrations/vue2/README.md)
 
 ## 目录结构
 
 ```text
 reg-wiki-Antigravity/
-├── backend/       # Python FastAPI 后端（零数据库，纯文件驱动 + BM25 + 2跳Wikilink图 + 可选向量）
-├── frontend/      # Vue 3 + Vite + TypeScript + Element Plus 后台管理界面
-└── vault/         # 标准 LLMWiki 知识库目录（启动自动初始化）
+├── backend/       # Python 3.11 + FastAPI 6 层后端（零数据库，BM25Plus + 2跳图 + 增量向量 + 本地离线 OCR + 4层限流熔断）
+├── frontend/      # Vue 3 + Vite + TypeScript + Element Plus 员工智搜门户与合规治理后台
+├── integrations/  # 面向外部 Vue 2 业务系统的零依赖独立集成单页（原生 fetch）
+├── ops/           # Windows 原生高可用运维套件（开机静默自启 + 5 秒自愈 + 每日定时备份）
+├── docs/          # 项目分享宣讲指南、系统设计文档与需求变更活文档
+└── vault/         # 标准 LLMWiki 知识库目录（启动自动初始化，已由 .gitignore 隔离）
     ├── SCHEMA.md
-    ├── raw/       # Layer 1: 只读原始来源（files/ 存大原件，*.md 用 kind:ref 指针引用）
+    ├── raw/       # Layer 1: 只读原始来源（files/ 存大原件，*.md 用 kind:ref 指针引用，支持版本替代归档）
     └── wiki/      # Layer 2: summaries / entities / concepts / comparisons / syntheses + index.md + error_book.md + log/
 ```
 

@@ -1,11 +1,45 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
+
+
+class PlannedPageSpec(BaseModel):
+    category: str = Field(..., description="summaries | entities | concepts | comparisons | syntheses")
+    filename: Optional[str] = None
+    title: str = Field(..., min_length=1)
+    subtype: Optional[str] = None
+    aliases: List[str] = Field(default_factory=list)
+    status: str = "active"
+    contested: bool = False
+    focus: str = ""
+    merge_target_path: Optional[str] = Field(
+        default=None,
+        description="显式指定合并更新的既有 Wiki 相对路径（如 wiki/entities/xxx.md）；为空则按新建处理",
+    )
+
+
+class CompilePlanRequest(BaseModel):
+    raw_path: str = Field(..., description="Layer 1 raw/*.md 相对路径")
+    custom_instruction: Optional[str] = Field(
+        default=None,
+        max_length=500,
+        description="可选：管理员针对本次文档的额外提取重点提示",
+    )
 
 
 class CompileRequest(BaseModel):
     raw_path: str = Field(..., description="Layer 1 raw/*.md 相对路径")
+    custom_instruction: Optional[str] = Field(default=None, max_length=500)
+    planned_pages: Optional[List[PlannedPageSpec]] = Field(
+        default=None,
+        description="可选：管理员审阅微调后的规划清单；不传则自动执行 Stage 1+2 一键直出",
+    )
+    compile_summary: Optional[str] = None
+
+
+class CompileRollbackRequest(BaseModel):
+    compile_id: str = Field(..., min_length=6, max_length=64, description="编译快照 ID")
 
 
 class IndexRequest(BaseModel):
