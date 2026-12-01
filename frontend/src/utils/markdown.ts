@@ -31,6 +31,7 @@ function sanitizeInlineHtml(raw: string): string {
 }
 
 let activeCitationIndexMap: Record<string, number> | null = null
+let activeCiteDisplayMode: 'full' | 'ref' = 'full'
 
 export function normalizeWikiTitleKey(text: string): string {
   return (text || '')
@@ -63,6 +64,13 @@ function renderChip(target: string, label?: string): string {
   const cleanTarget = target.trim()
   const display = (label || target).trim()
   const citeIdx = lookupCitationIndex(cleanTarget, display)
+  if (activeCiteDisplayMode === 'ref') {
+    const safeTarget = escapeHtml(cleanTarget)
+    if (citeIdx !== null) {
+      return `<span role="button" tabindex="0" class="wikilink-chip has-cite-idx is-ref-chip" data-wikilink="${safeTarget}" data-cite-idx="${citeIdx}" title="${safeTarget}"><span class="wikilink-idx">${citeIdx}</span>Ref.${citeIdx}</span>`
+    }
+    return `<span role="button" tabindex="0" class="wikilink-chip is-ref-chip" data-wikilink="${safeTarget}" title="${safeTarget}">Ref</span>`
+  }
   if (citeIdx !== null) {
     return `<span role="button" tabindex="0" class="wikilink-chip has-cite-idx" data-wikilink="${escapeHtml(cleanTarget)}" data-cite-idx="${citeIdx}"><span class="wikilink-idx">${citeIdx}</span>${escapeHtml(display)}</span>`
   }
@@ -206,18 +214,21 @@ wikiMarked.use({
 
 /**
  * Render Markdown to sanitized HTML with safe native [[Page Title]] clickable chips.
- * Optionally pass `citationIndexMap` (normalized title -> 1-based right-rail index) to display
- * inline circular citation number badges matching the right-hand sources panel.
+ * Optionally pass `citationIndexMap` (normalized title -> 1-based right-rail index) and
+ * `citeDisplayMode` ('full' shows badge + title; 'ref' renders compact pure-English badge + Ref.N).
  */
 export function renderWikiMarkdown(
   md: string,
-  citationIndexMap?: Record<string, number> | null
+  citationIndexMap?: Record<string, number> | null,
+  citeDisplayMode: 'full' | 'ref' = 'full'
 ): string {
   if (!md) return ''
   activeCitationIndexMap = citationIndexMap || null
+  activeCiteDisplayMode = citeDisplayMode
   try {
     return wikiMarked.parse(md) as string
   } finally {
     activeCitationIndexMap = null
+    activeCiteDisplayMode = 'full'
   }
 }

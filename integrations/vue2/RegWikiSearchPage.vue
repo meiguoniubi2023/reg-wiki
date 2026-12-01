@@ -243,15 +243,20 @@
                 ref="proseEnRef"
                 class="rw-prose rw-prose-en rw-markdown-body"
                 :class="{ 'rw-is-streaming': streaming }"
-                v-html="renderMarkdown(result.answer_en, citationIndexMap)"
+                v-html="renderMarkdown(result.answer_en, citationIndexMap, 'ref')"
                 @click="handleProseClick"
                 @mouseover="handleProseMouseOver"
                 @mouseleave="hoveredCiteIdx = null"
               />
-              <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
-                <div class="rw-sk-line rw-sk-w80" />
-                <div class="rw-sk-line rw-sk-w100" />
-                <div class="rw-sk-line rw-sk-w70" />
+              <div v-else-if="streaming" class="rw-pane-en-waiting">
+                <div class="rw-pane-en-wait-note">
+                  {{ result.phase === 'translating_en' ? '正在按权威中文 1:1 镜像流式译为英文...' : '等待权威中文定稿后，立即 1:1 镜像英译以保证结构与引用严格对齐...' }}
+                </div>
+                <div class="rw-skeleton" style="margin: 10px 0;">
+                  <div class="rw-sk-line rw-sk-w80" />
+                  <div class="rw-sk-line rw-sk-w100" />
+                  <div class="rw-sk-line rw-sk-w70" />
+                </div>
               </div>
             </div>
           </div>
@@ -557,10 +562,11 @@ function unescapeBasicEntities(str) {
 /**
  * 零依赖安全 Markdown 渲染器（含 XSS 净化、[[Wikilink]] 蓝字胶囊与可选右侧序号徽章、CJK 安全裸链接、GFM 表格）
  */
-function renderSafeMarkdown(src, citationIndexMap) {
+function renderSafeMarkdown(src, citationIndexMap, citeDisplayMode) {
   if (!src) return ''
   const text = String(src).replace(/\r\n/g, '\n')
   const codeBlocks = []
+  const displayMode = citeDisplayMode === 'ref' ? 'ref' : 'full'
 
   function lookupCiteIdx(escapedTarget, escapedLabel) {
     if (!citationIndexMap) return null
@@ -611,11 +617,35 @@ function renderSafeMarkdown(src, citationIndexMap) {
     // 全部 HTML 转义（彻底阻断 XSS）
     s = escapeHtml(s)
 
-    // [[RealTitle|Label]] 或 [[Title]] 转为可点击蓝字引用胶囊（主回答正文自动附加右侧序号徽章）
+    // [[RealTitle|Label]] 或 [[Title]] 转为可点击蓝字引用胶囊（英文栏 ref 模式统一显示 Ref.N 纯英文编号）
     s = s.replace(/\[\[([^\[\]|]+?)(?:\|([^\[\]]+?))?\]\]/g, function (_m, target, label) {
       const t = target.trim()
       const display = (label || target).trim()
       const citeIdx = lookupCiteIdx(t, display)
+      if (displayMode === 'ref') {
+        if (citeIdx !== null) {
+          return stash(
+            '<a href="javascript:void(0)" class="rw-wikilink-chip rw-has-cite-idx rw-is-ref-chip" data-wikilink="' +
+              t +
+              '" data-cite-idx="' +
+              citeIdx +
+              '" title="' +
+              t +
+              '"><span class="rw-wikilink-idx">' +
+              citeIdx +
+              '</span>Ref.' +
+              citeIdx +
+              '</a>'
+          )
+        }
+        return stash(
+          '<a href="javascript:void(0)" class="rw-wikilink-chip rw-is-ref-chip" data-wikilink="' +
+            t +
+            '" title="' +
+            t +
+            '">Ref</a>'
+        )
+      }
       if (citeIdx !== null) {
         return stash(
           '<a href="javascript:void(0)" class="rw-wikilink-chip rw-has-cite-idx" data-wikilink="' +
@@ -1010,7 +1040,11 @@ export default {
       if (rawRows > 0) parts.push('核对原始资料 ' + rawRows + ' 处')
       if (wikiCount > 0) parts.push('参考 ' + wikiCount + ' 篇法规百科')
       if (this.streaming) {
-        parts.push('正在实时生成解答...')
+        parts.push(
+          this.result.phase === 'translating_en'
+            ? '中文已定稿，正在 1:1 镜像英译...'
+            : '正在实时生成解答...'
+        )
       } else if (this.result.cached) {
         parts.push('极速缓存命中')
       } else if (this.result.timings && this.result.timings.total_ms) {
@@ -1098,8 +1132,8 @@ export default {
     rawDownloadUrl(externalPath) {
       return this.apiUrl('/raw-download?path=' + encodeURIComponent(externalPath || ''))
     },
-    renderMarkdown(md, citationIndexMap) {
-      return renderSafeMarkdown(md, citationIndexMap)
+    renderMarkdown(md, citationIndexMap, citeDisplayMode) {
+      return renderSafeMarkdown(md, citationIndexMap, citeDisplayMode)
     },
     handleProseMouseOver(e) {
       const target = e && e.target
@@ -1266,11 +1300,13 @@ export default {
             if (payload && payload.message) this.statusText = payload.message
           } else if (eventName === 'meta') {
             this.loading = false
+            const prevAns = this.result && this.result.answer ? this.result.answer : ''
+            const prevAnsEn = this.result && this.result.answer_en ? this.result.answer_en : ''
             this.result = Object.assign({}, payload, {
               bilingual: payload && payload.bilingual !== undefined ? Boolean(payload.bilingual) : useBilingual,
-              answer: '',
-              answer_en: '',
-              cited_pages: [],
+              answer: payload && typeof payload.answer === 'string' ? payload.answer : prevAns,
+              answer_en: payload && typeof payload.answer_en === 'string' ? payload.answer_en : prevAnsEn,
+              cited_pages: payload && Array.isArray(payload.cited_pages) ? payload.cited_pages : [],
             })
           } else if (eventName === 'delta') {
             if (!this.result) {
@@ -2307,6 +2343,18 @@ export default {
 .rw-prose-en {
   font-size: 14.5px;
   line-height: 1.76;
+}
+.rw-pane-en-waiting {
+  padding: 6px 2px;
+}
+.rw-pane-en-wait-note {
+  font-size: 12.5px;
+  color: #6366f1;
+  background: #eef2ff;
+  border: 1px solid #e0e7ff;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
 }
 @media (max-width: 1120px) {
   .rw-bilingual-grid.rw-is-side {

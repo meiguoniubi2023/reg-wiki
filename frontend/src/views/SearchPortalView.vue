@@ -220,12 +220,17 @@
               ref="proseEnRef"
               class="prose prose-en markdown-body"
               :class="{ 'is-streaming': streaming }"
-              v-html="renderWikiMarkdown(result.answer_en, citationIndexMap)"
+              v-html="renderWikiMarkdown(result.answer_en, citationIndexMap, 'ref')"
               @click="handleProseClick"
               @mouseover="handleProseMouseOver"
               @mouseleave="hoveredCiteIdx = null"
             />
-            <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+            <div v-else-if="streaming" class="pane-en-waiting">
+              <div class="pane-en-wait-note">
+                {{ result.phase === 'translating_en' ? '正在按权威中文 1:1 镜像流式译为英文...' : '等待权威中文定稿后，立即 1:1 镜像英译以保证结构与引用严格对齐...' }}
+              </div>
+              <el-skeleton :rows="4" animated style="margin: 10px 0;" />
+            </div>
           </div>
         </div>
 
@@ -663,7 +668,11 @@ const metaSummaryText = computed(() => {
   if (rawRows > 0) parts.push(`核对原始资料 ${rawRows} 处`)
   if (wikiCount > 0) parts.push(`参考 ${wikiCount} 篇法规百科`)
   if (streaming.value) {
-    parts.push('正在实时生成解答...')
+    parts.push(
+      result.value.phase === 'translating_en'
+        ? '中文已定稿，正在 1:1 镜像英译...'
+        : '正在实时生成解答...'
+    )
   } else if (result.value.cached) {
     parts.push('极速缓存命中')
   } else if (result.value.timings?.total_ms) {
@@ -746,12 +755,14 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
         },
         onMeta: (meta) => {
           loading.value = false
+          const prevAnswer = result.value?.answer || ''
+          const prevAnswerEn = result.value?.answer_en || ''
           result.value = {
             ...meta,
             bilingual: Boolean(meta?.bilingual ?? useBilingual),
-            answer: '',
-            answer_en: '',
-            cited_pages: [],
+            answer: typeof meta?.answer === 'string' ? meta.answer : prevAnswer,
+            answer_en: typeof meta?.answer_en === 'string' ? meta.answer_en : prevAnswerEn,
+            cited_pages: Array.isArray(meta?.cited_pages) ? meta.cited_pages : [],
           }
         },
         onDelta: (chunk, lang) => {
@@ -1501,6 +1512,18 @@ defineExpose({ resetToHome })
 .prose-en {
   font-size: 14.5px;
   line-height: 1.76;
+}
+.pane-en-waiting {
+  padding: 6px 2px;
+}
+.pane-en-wait-note {
+  font-size: 12.5px;
+  color: #6366f1;
+  background: #eef2ff;
+  border: 1px solid #e0e7ff;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
 }
 @media (max-width: 1120px) {
   .bilingual-grid.is-side {

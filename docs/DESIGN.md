@@ -300,8 +300,8 @@ updated: "YYYY-MM-DD"
 | `GET` | `/api/file` | 公开 | 读取任意 Vault 允许范围内的 Markdown/文本文件 |
 | `PUT` | `/api/file` | 管理员 | 在线保存 `SCHEMA.md` 或 `wiki/*.md`（严格拦截写 `raw/` 与 `.index/` 返回 403） |
 | `DELETE` | `/api/wiki/page` | 管理员 | 删除五类标准目录下的单篇 Wiki 页面（控制文件受 403 保护） |
-| `POST` | `/api/query` | 公开 + 4层限流 | Step 5：同步版口语化双层检索问答（支持 `bilingual=true` 并发输出 `answer` + `answer_en`，含 10 分钟隔离缓存） |
-| `POST` | `/api/query/stream` | 公开 + 4层限流 | Step 5：原生 SSE 流式问答（`status → meta → delta(lang: zh\|en) → done`），支持单语或中英双路并发实时输出 |
+| `POST` | `/api/query` | 公开 + 4层限流 | Step 5：同步版口语化双层检索问答（支持 `bilingual=true` 权威中文定稿 + `[[CITE_N]]` 占位保护 1:1 镜像英译，含 10 分钟隔离缓存） |
+| `POST` | `/api/query/stream` | 公开 + 4层限流 | Step 5：原生 SSE 流式问答（`status → meta → delta(zh) → meta(锁号) → delta(en 镜像译文) → done`），英文栏统一渲染 `Ref.N` |
 
 ---
 

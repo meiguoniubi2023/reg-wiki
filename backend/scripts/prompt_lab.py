@@ -43,7 +43,6 @@ from app.core.config import settings  # noqa: E402
 from app.repositories.vault_repo import list_wiki_pages  # noqa: E402
 from app.services.query_service import (  # noqa: E402
     ANSWER_SYSTEM_PROMPT,
-    ANSWER_SYSTEM_PROMPT_EN,
     _normalize_answer_wikilinks,
     _prepare_query_context,
 )
@@ -101,8 +100,12 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "en_strict": {
         "label": "实验组 D · 英文严苛对照版 (temp=0.0)",
-        "system_prompt": ANSWER_SYSTEM_PROMPT_EN
-        + "\n7. [Strict Refusal] If the user input is meaningless (e.g., random digits) or unrelated to the retrieved evidence, output ONLY the single refusal sentence and STOP immediately with NO extra suggestions or headings.",
+        "system_prompt": (
+            "You are a rigorous enterprise regulatory compliance advisor. Answer strictly in clear English based ONLY on the provided internal regulatory materials. "
+            "Cite sources using [[Exact Title From Provided Materials]]. "
+            "If the user input is meaningless (e.g., random digits) or unrelated to the retrieved evidence, output ONLY: "
+            "\"The current internal regulatory knowledge base does not contain direct evidence for this question.\" and STOP immediately."
+        ),
         "temperature": 0.0,
         "top_p": 0.3,
         "max_tokens": 1800,

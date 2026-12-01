@@ -65,21 +65,14 @@ ANSWER_SYSTEM_PROMPT = """你是严谨、专业的企业内部法规合规顾问
    - **关联实操建议与参考**
 """
 
-ANSWER_SYSTEM_PROMPT_EN = """You are a rigorous, professional enterprise regulatory compliance advisor. Answer strictly in clear, natural **English** based ONLY on the retrieved internal regulatory materials and raw compliance spreadsheet/PDF evidence provided below.
-You MUST obey all of the following rules:
-1. [Internal Corpus Only] Base your answer strictly on the provided internal regulatory materials and raw matched rows/passages. NEVER fabricate article numbers, effective dates, penalty amounts, or internal workflows not present in the provided materials.
-2. [Completeness & Precision]
-   - If raw matched table rows (e.g., Excel rows for `Art.12` or `PPWR-OBL-012`) are provided, list ALL matched compliance obligations and chapter analyses (including IDs, categories, key requirements, and row numbers) without omitting any item.
-   - If official PDF article passages are provided, explain the legal obligations, scope, exemptions, and deadlines accurately in English while keeping exact article numbers and page references (e.g., `Article 7, Page 34`).
-3. [Honest Refusal] If the retrieved materials contain no direct evidence for the question, state clearly: "The current internal regulatory knowledge base does not contain direct evidence for this question. Please consult the Legal / Compliance team for further confirmation."
-4. [Mandatory Exact Citation Format] After each key conclusion, obligation, or clause reference, cite the exact source using `[[Exact Title From Provided Materials|Concise English Label]]` or `[[Exact Title From Provided Materials]]` (CRITICAL: the left side before `|` MUST be the EXACT original title from the provided list so the system can link it to the right-side source card; NEVER wrap `[[...]]` in backticks or HTML tags).
-5. [No Internal Engineering Jargon]
-   - Do NOT state "active" or "no conflict" for normal valid regulations; only alert clearly at the top if a source is explicitly marked repealed, upcoming, or conflicting.
-   - NEVER output internal metadata or engineering terms such as `status`, `contested`, `active`, `false`, `confidence`, `Layer 1`, `Layer 2`, `Wiki`, or `raw/`.
-6. [Symmetric Clean Structure for Bilingual Comparison] Follow the exact same 3-section structure as the Chinese answer so side-by-side comparison is effortless:
-   - `## Core Conclusion`
-   - `## Detailed Obligations & Clause Analysis`
-   - `## Practical Guidance & References`
+TRANSLATE_TO_EN_SYSTEM_PROMPT = """You are a senior bilingual EU/global regulatory compliance translator.
+Translate the provided authoritative Chinese compliance answer into clear, accurate, idiomatic **English** strictly 1-to-1.
+
+CRITICAL RULES (MUST OBEY 100%):
+1. [1-to-1 Structural Mirror] Preserve the EXACT Markdown structure of the Chinese source: identical heading hierarchy (`##`, `###`), identical bullet/numbered list counts, and identical Markdown table columns and row counts so side-by-side comparison aligns line-for-line.
+2. [Zero Omission / Zero Fabrication] Translate every compliance obligation, ID (e.g., `PPWR-OBL-012`), article number (`Art.12` / `Article 12`), row number (`Row 12`), deadline, percentage, and risk note faithfully. Do NOT add new claims or omit any row.
+3. [IMMUTABLE CITATION TOKENS] The Chinese text contains exact citation tokens like `[[CITE_1]]`, `[[CITE_2]]`, etc. You MUST keep every `[[CITE_N]]` token **100% character-for-character unchanged** in the exact corresponding position in your English translation. NEVER translate, rename, drop, or wrap `[[CITE_N]]` in backticks.
+4. [Clean Pure English] Translate all prose, headings, and table cells into professional regulatory English (keep original regulation codes/acronyms like `EU 2025/40`, `PPWR`, `PFAS`, `DPP`). Output ONLY the translated Markdown without extra preamble or commentary.
 """
 
 # ---------------------------------------------------------------------------
@@ -265,6 +258,39 @@ def _normalize_answer_wikilinks(
 
     fixed_md = WIKILINK_RE.sub(_replace, answer_md)
     return fixed_md, matched_pages
+
+
+_CITE_TOKEN_RE = re.compile(r"\[\[CITE_(\d+)\]\]")
+
+
+def _encode_wikilinks_for_translation(fixed_zh_md: str) -> Tuple[str, Dict[str, str]]:
+    """Replace exact [[RealTitle|Label]] links with immutable [[CITE_N]] tokens before English translation."""
+    title_to_token: Dict[str, str] = {}
+    token_to_wikilink: Dict[str, str] = {}
+
+    def _sub(match: re.Match) -> str:
+        real_title = match.group(1).strip()
+        tok = title_to_token.get(real_title)
+        if not tok:
+            tok = f"CITE_{len(title_to_token) + 1}"
+            title_to_token[real_title] = tok
+            token_to_wikilink[tok] = f"[[{real_title}]]"
+        return f"[[{tok}]]"
+
+    encoded = WIKILINK_RE.sub(_sub, fixed_zh_md)
+    return encoded, token_to_wikilink
+
+
+def _decode_translation_wikilinks(en_md: str, token_to_wikilink: Dict[str, str]) -> str:
+    """Restore immutable [[CITE_N]] tokens back to exact [[RealTitle]] links."""
+    if not token_to_wikilink:
+        return en_md
+
+    def _restore(match: re.Match) -> str:
+        tok = f"CITE_{match.group(1)}"
+        return token_to_wikilink.get(tok, "")
+
+    return _CITE_TOKEN_RE.sub(_restore, en_md)
 
 
 def _resolve_raw_source_info(vault_root: Path, raw_rel: str) -> Dict[str, Any]:
@@ -628,29 +654,28 @@ async def answer_query(
                 "cached": False,
             }
 
+        answer_md = await llm_client.chat_text(
+            system_prompt=ANSWER_SYSTEM_PROMPT,
+            user_prompt=prep["user_prompt"],
+            temperature=0.1,
+            max_tokens=2048,
+        )
+        answer_en_md = ""
         if bilingual:
-            answer_md, answer_en_md = await asyncio.gather(
-                llm_client.chat_text(
-                    system_prompt=ANSWER_SYSTEM_PROMPT,
-                    user_prompt=prep["user_prompt"],
-                    temperature=0.1,
-                    max_tokens=2048,
+            all_vault_pages = list_wiki_pages(vault_root)
+            fixed_zh_pre, _ = _normalize_answer_wikilinks(answer_md, prep["packed_pages"], all_vault_pages)
+            encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_pre)
+            en_raw = await llm_client.chat_text(
+                system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
+                user_prompt=(
+                    f"Original user question: {question}\n\n"
+                    f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
+                    f"{encoded_zh}"
                 ),
-                llm_client.chat_text(
-                    system_prompt=ANSWER_SYSTEM_PROMPT_EN,
-                    user_prompt=prep["user_prompt"],
-                    temperature=0.1,
-                    max_tokens=2048,
-                ),
-            )
-        else:
-            answer_md = await llm_client.chat_text(
-                system_prompt=ANSWER_SYSTEM_PROMPT,
-                user_prompt=prep["user_prompt"],
-                temperature=0.1,
+                temperature=0.0,
                 max_tokens=2048,
             )
-            answer_en_md = ""
+            answer_en_md = _decode_translation_wikilinks(en_raw, tok_map)
 
         res = _finalize_query_result(
             vault_root,
@@ -663,10 +688,10 @@ async def answer_query(
             bilingual=bilingual,
         )
         est_total = (
-            int(prep.get("used_tokens", 0)) * (2 if bilingual else 1)
+            int(prep.get("used_tokens", 0))
             + estimate_tokens(answer_md)
-            + (estimate_tokens(answer_en_md) if bilingual else 0)
-            + (1200 if bilingual else 600)
+            + (estimate_tokens(answer_md) + estimate_tokens(answer_en_md) if bilingual else 0)
+            + (900 if bilingual else 600)
         )
         record_llm_usage(vault_root, est_total, category="query")
         _cache_put(vault_root, question, include_repealed, budget, res, bilingual=bilingual)
@@ -763,59 +788,98 @@ async def stream_answer_query(
     chunks_en: List[str] = []
     had_stream_error = False
 
-    if not bilingual:
-        async for delta in llm_client.chat_text_stream(
-            system_prompt=ANSWER_SYSTEM_PROMPT,
-            user_prompt=prep["user_prompt"],
-            temperature=0.1,
-            max_tokens=2048,
-        ):
-            chunks_zh.append(delta)
-            yield ("delta", {"text": delta, "lang": "zh"})
-    else:
-        queue: asyncio.Queue[Tuple[str, str, Optional[str]]] = asyncio.Queue()
-
-        async def _pump(lang: str, sys_prompt: str, sink: List[str]) -> None:
-            nonlocal had_stream_error
-            try:
-                async for delta in llm_client.chat_text_stream(
-                    system_prompt=sys_prompt,
-                    user_prompt=prep["user_prompt"],
-                    temperature=0.1,
-                    max_tokens=2048,
-                ):
-                    sink.append(delta)
-                    await queue.put(("delta", lang, delta))
-            except Exception as exc:
-                had_stream_error = True
-                err_msg = (
-                    f"\n\n> [English generation failed: {exc}]"
-                    if lang == "en"
-                    else f"\n\n> [中文回答生成异常：{exc}]"
-                )
-                sink.append(err_msg)
-                await queue.put(("delta", lang, err_msg))
-            finally:
-                await queue.put(("end", lang, None))
-
-        task_zh = asyncio.create_task(_pump("zh", ANSWER_SYSTEM_PROMPT, chunks_zh))
-        task_en = asyncio.create_task(_pump("en", ANSWER_SYSTEM_PROMPT_EN, chunks_en))
-        finished = 0
-        try:
-            while finished < 2:
-                kind, lang, payload_text = await queue.get()
-                if kind == "end":
-                    finished += 1
-                elif payload_text:
-                    yield ("delta", {"text": payload_text, "lang": lang})
-        finally:
-            for t in (task_zh, task_en):
-                if not t.done():
-                    t.cancel()
-            await asyncio.gather(task_zh, task_en, return_exceptions=True)
+    # Step 1: 实时流式生成权威中文解答
+    async for delta in llm_client.chat_text_stream(
+        system_prompt=ANSWER_SYSTEM_PROMPT,
+        user_prompt=prep["user_prompt"],
+        temperature=0.1,
+        max_tokens=2048,
+    ):
+        chunks_zh.append(delta)
+        yield ("delta", {"text": delta, "lang": "zh"})
 
     full_zh = "".join(chunks_zh)
-    full_en = "".join(chunks_en)
+    full_en = ""
+
+    # Step 2 (双语模式): 立刻锁定权威中文与右侧最终引用序号，再按 [[CITE_N]] 不可变占位符 1:1 镜像流式英译
+    if bilingual and full_zh.strip():
+        all_vault_pages = list_wiki_pages(vault_root)
+        fixed_zh_locked, resolved_cited_zh = _normalize_answer_wikilinks(
+            full_zh, prep["packed_pages"], all_vault_pages
+        )
+        locked_cited_pages = [
+            {
+                **info,
+                "resolved_sources": [
+                    _resolve_raw_source_info(vault_root, s) for s in info.get("sources", [])
+                ],
+            }
+            for info in resolved_cited_zh
+        ]
+        # 在英文流开始前，立刻推送已锁定好的权威中文与最终引用序号，彻底杜绝右侧卡片跳号！
+        yield (
+            "meta",
+            {
+                "question": question,
+                "rewrite": prep["rewrite"],
+                "bilingual": True,
+                "answer": fixed_zh_locked,
+                "cited_pages": locked_cited_pages,
+                "retrieved_pages": prep["enriched_retrieved"],
+                "raw_drilldown": {
+                    "anchors": prep["drilldown"]["anchors"],
+                    "hits": prep["drilldown"]["hits"],
+                },
+                "used_tokens": prep["used_tokens"],
+                "token_budget": budget,
+                "timings": prep["timings"],
+                "cached": False,
+                "phase": "translating_en",
+            },
+        )
+
+        encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_locked)
+        translate_prompt = (
+            f"Original user question: {question}\n\n"
+            f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
+            f"{encoded_zh}"
+        )
+
+        pending_buf = ""
+        try:
+            async for delta in llm_client.chat_text_stream(
+                system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
+                user_prompt=translate_prompt,
+                temperature=0.0,
+                max_tokens=2048,
+            ):
+                pending_buf += delta
+                # 仅在尾部出现未闭合的 "["/"[[" 时保留最多 18 字符等待拼齐 [[CITE_N]]，其余立刻解码推流
+                safe_cut = len(pending_buf)
+                last_open = pending_buf.rfind("[")
+                if last_open != -1 and len(pending_buf) - last_open <= 18 and "]]" not in pending_buf[last_open:]:
+                    while last_open > 0 and pending_buf[last_open - 1] == "[":
+                        last_open -= 1
+                    safe_cut = last_open
+                if safe_cut > 0:
+                    emit_part = _decode_translation_wikilinks(pending_buf[:safe_cut], tok_map)
+                    pending_buf = pending_buf[safe_cut:]
+                    if emit_part:
+                        chunks_en.append(emit_part)
+                        yield ("delta", {"text": emit_part, "lang": "en"})
+            if pending_buf:
+                tail_part = _decode_translation_wikilinks(pending_buf, tok_map)
+                if tail_part:
+                    chunks_en.append(tail_part)
+                    yield ("delta", {"text": tail_part, "lang": "en"})
+        except Exception as exc:
+            had_stream_error = True
+            err_msg = f"\n\n> [English translation failed: {exc}]"
+            chunks_en.append(err_msg)
+            yield ("delta", {"text": err_msg, "lang": "en"})
+
+        full_en = "".join(chunks_en)
+
     final_res = _finalize_query_result(
         vault_root,
         question,
@@ -827,10 +891,10 @@ async def stream_answer_query(
         bilingual=bilingual,
     )
     est_total = (
-        int(prep.get("used_tokens", 0)) * (2 if bilingual else 1)
+        int(prep.get("used_tokens", 0))
         + estimate_tokens(full_zh)
-        + (estimate_tokens(full_en) if bilingual else 0)
-        + (1200 if bilingual else 600)
+        + (estimate_tokens(full_zh) + estimate_tokens(full_en) if bilingual else 0)
+        + (900 if bilingual else 600)
     )
     record_llm_usage(vault_root, est_total, category="query")
     if not had_stream_error:
