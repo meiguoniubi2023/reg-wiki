@@ -37,15 +37,12 @@ reg-wiki-Antigravity/
 - 如需一键停止，双击 [stop.bat](file:///d:/AI/reg-wiki-Antigravity/stop.bat)（或执行 `.\stop.ps1`）。
 
 ### 彻底离线 / 无外网新 Windows 电脑（一键绿色免安装包）
-如果目标 Windows 电脑**完全不能上网**且不希望安装 Python / Node.js，直接在本机执行：
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build_portable.ps1
-```
+如果目标 Windows 电脑**完全不能上网**且不希望安装 Python / Node.js，直接双击根目录的 [build_portable.bat](file:///d:/AI/reg-wiki-Antigravity/build_portable.bat)（或在 PowerShell 执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\build_portable.ps1`）：
 即可在 `release/` 生成内置免安装 Python 3.11.9、全部依赖、离线 OCR 模型与前端静态包的绿色整包 **`release/RegWiki-Portable.zip`**（约 215 MB）：
 1. 把 `RegWiki-Portable.zip` 拷贝到新电脑解压到任意目录；
 2. 用记事本按需修改 `backend\.env` 中的 `BACKEND_PORT` / `PUBLIC_HOST`（已默认预设 `APP_MODE=prod` 与 `BIND_HOST=0.0.0.0`）；
 3. 如内网可连模型接口，配置系统级环境变量 `ARK_API_KEY`；如需多人高可用防误操作，可同时配置系统级环境变量 `ADMIN_PASSWORD`（前台智搜免登录，进管理后台与写接口需验证口令）；
-4. **日常试跑**：双击 `start.bat` 启动；**作为多人长期服务器（推荐）**：管理员身份运行 PowerShell 执行 `.\ops\install_service.ps1`（开机静默自启 + 无黑框防冻结 + 崩溃 5 秒自愈 + 自动放行防火墙）与 `.\ops\install_backup_task.ps1`（每日凌晨 02:00 自动备份 `vault/` 保留 14 天）。
+4. **日常试跑**：双击 `start.bat` 启动，双击 `stop.bat` 停止；**作为多人长期服务器（推荐）**：直接双击 **`ops\manage.bat`**（自动弹出管理员 UAC 授权并临时绕过脚本执行策略，无需手动敲命令），按中文菜单一键安装开机静默自启服务（无黑框防冻结 + 崩溃 5 秒自愈 + 自动放行防火墙）与每日凌晨 02:00 自动定时备份。
 
 ### 内网共享 / 迁移到另一台电脑（推荐单端口 `prod` 模式）
 当需要将系统迁移到另一台内网电脑（任意内网 IP 与端口）供其他同事访问时：

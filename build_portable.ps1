@@ -232,17 +232,14 @@ $ReadmeContent = @"
 4. 双击根目录 start.bat 启动，停止双击 stop.bat。
 
 【推荐：注册为多人高可用后台常驻服务（无黑框 + 开机自启 + 崩溃自动拉起 + 每日备份）】
-以「管理员身份」打开 PowerShell，进入解压目录后执行：
-1. 注册开机自启常驻服务（自动放行防火墙端口，日志自动写入 logs\ 并滚动切分）：
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\install_service.ps1
-2. 注册每日凌晨 02:00 自动压缩备份 vault\（默认保留 14 天，可加 -BackupDir 指定其他盘/NAS）：
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\install_backup_task.ps1
-3. 如需手动立即备份一次：
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\backup_vault.ps1
-4. 如需卸载后台服务（加 -RemoveFirewall 可同步清理防火墙规则）：
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\uninstall_service.ps1
-5. 如需卸载每日自动备份定时任务（不删已有备份文件）：
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\uninstall_backup_task.ps1
+直接双击 ops\manage.bat（会自动弹出 Windows 管理员授权框，并自动绕过脚本执行策略，无需手动敲命令）：
+  [1] 安装 / 重装开机静默自启服务（自动放行防火墙端口，日志写入 logs\ 并滚动切分）
+  [2] 卸载开机自启服务（保留数据） / [3] 卸载服务并同步清理防火墙规则
+  [4] 安装每日凌晨 02:00 自动压缩备份 vault\（保留 14 天）
+  [5] 卸载每日自动备份任务 / [6] 立即手动备份一次 vault\
+
+（如需自定义备份目录如其他盘/NAS，也可在 PowerShell 执行：
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\install_backup_task.ps1 -BackupDir "E:\RegWikiBackups"）
 "@
 [System.IO.File]::WriteAllText((Join-Path $OutDir "离线部署说明.txt"), $ReadmeContent, [System.Text.UTF8Encoding]::new($true))
 

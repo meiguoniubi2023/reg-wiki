@@ -67,18 +67,19 @@ flowchart TB
 reg-wiki-Antigravity/
 ├── start.bat / start.ps1        # Windows 一键启动/重启（自动优先内置绿色 Python，支持 dev 双窗与 prod 单端口托管）
 ├── stop.bat  / stop.ps1         # Windows 一键停止服务（读取动态端口并关闭对应进程树与窗口）
-├── build_portable.ps1           # Windows 完全离线绿色便携包一键打包脚本（产出 release/RegWiki-Portable.zip）
+├── build_portable.bat / build_portable.ps1 # Windows 完全离线绿色便携包一键打包（双击即用，产出 release/RegWiki-Portable.zip）
 ├── integrations/
 │   └── vue2/                    # 面向外部 Vue 2 业务系统的零依赖独立集成单页（须与 SearchPortalView.vue 双端同步）
 │       ├── RegWikiSearchPage.vue # 纯 Vue 2 Options API + 零 UI 库 + 原生 fetch SSE + 内置安全 Markdown/抽屉
 │       └── README.md            # 接入指南与 HTTPS 业务系统 Nginx 透传（关流式缓冲）参考配置
 ├── ops/                         # Windows 多人高可用生产运维套件（纯原生 PowerShell，零第三方依赖）
-│   ├── install_service.ps1      # 管理员一键注册开机静默自启服务 + 提升密钥变量 + 放行防火墙端口
-│   ├── uninstall_service.ps1    # 管理员一键停止并卸载后台自启服务（可选 -RemoveFirewall）
+│   ├── manage.bat / manage.ps1  # 双击自动 UAC 提权 + Bypass 执行策略的交互式中文运维控制台（统一入口）
+│   ├── install_service.ps1      # 注册开机静默自启服务 + 提升密钥变量 + 放行防火墙端口（支持内部自动 UAC 提权）
+│   ├── uninstall_service.ps1    # 停止并卸载后台自启服务（可选 -RemoveFirewall，支持内部自动 UAC 提权）
 │   ├── service_runner.ps1       # 无黑框守护进程（崩溃 5 秒自愈 + 日志 10MB 自动轮转）
 │   ├── backup_vault.ps1         # vault/ 与非敏感配置一键压缩快照 + 按保留天数自动清理旧包
-│   ├── install_backup_task.ps1  # 管理员一键注册每日 02:00 自动定时备份任务
-│   └── uninstall_backup_task.ps1 # 管理员一键卸载每日自动备份定时任务（不删历史备份文件）
+│   ├── install_backup_task.ps1  # 注册每日 02:00 自动定时备份任务（支持内部自动 UAC 提权）
+│   └── uninstall_backup_task.ps1 # 卸载每日自动备份定时任务（不删历史备份文件，支持内部自动 UAC 提权）
 ├── README.md                    # 项目总览与快速部署指南
 ├── docs/
 │   ├── PRESENTATION.md          # 项目分享与宣讲指南（混合受众深度讲稿 + PPT 编排 + Demo 脚本 + Q&A）

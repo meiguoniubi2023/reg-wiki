@@ -6,8 +6,16 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if (-not $IsAdmin) {
-    Write-Host "[错误] 请右键「以管理员身份运行」PowerShell 后再执行本脚本！" -ForegroundColor Red
-    exit 1
+    Write-Host "[提权] 当前非管理员权限，正在自动请求 Windows UAC 管理员授权..." -ForegroundColor Yellow
+    try {
+        Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @(
+            "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`""
+        ) | Out-Null
+    } catch {
+        Write-Host "[取消] 未授予管理员权限，安装已取消。" -ForegroundColor Red
+        exit 1
+    }
+    exit 0
 }
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
