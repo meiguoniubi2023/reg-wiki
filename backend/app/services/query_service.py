@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from app.clients.ark_client import llm_client
 from app.core.config import settings
@@ -64,12 +65,29 @@ ANSWER_SYSTEM_PROMPT = """你是严谨、专业的企业内部法规合规顾问
    - **关联实操建议与参考**
 """
 
+ANSWER_SYSTEM_PROMPT_EN = """You are a rigorous, professional enterprise regulatory compliance advisor. Answer strictly in clear, natural **English** based ONLY on the retrieved internal regulatory materials and raw compliance spreadsheet/PDF evidence provided below.
+You MUST obey all of the following rules:
+1. [Internal Corpus Only] Base your answer strictly on the provided internal regulatory materials and raw matched rows/passages. NEVER fabricate article numbers, effective dates, penalty amounts, or internal workflows not present in the provided materials.
+2. [Completeness & Precision]
+   - If raw matched table rows (e.g., Excel rows for `Art.12` or `PPWR-OBL-012`) are provided, list ALL matched compliance obligations and chapter analyses (including IDs, categories, key requirements, and row numbers) without omitting any item.
+   - If official PDF article passages are provided, explain the legal obligations, scope, exemptions, and deadlines accurately in English while keeping exact article numbers and page references (e.g., `Article 7, Page 34`).
+3. [Honest Refusal] If the retrieved materials contain no direct evidence for the question, state clearly: "The current internal regulatory knowledge base does not contain direct evidence for this question. Please consult the Legal / Compliance team for further confirmation."
+4. [Mandatory Exact Citation Format] After each key conclusion, obligation, or clause reference, cite the exact source using `[[Exact Title From Provided Materials|Concise English Label]]` or `[[Exact Title From Provided Materials]]` (CRITICAL: the left side before `|` MUST be the EXACT original title from the provided list so the system can link it to the right-side source card; NEVER wrap `[[...]]` in backticks or HTML tags).
+5. [No Internal Engineering Jargon]
+   - Do NOT state "active" or "no conflict" for normal valid regulations; only alert clearly at the top if a source is explicitly marked repealed, upcoming, or conflicting.
+   - NEVER output internal metadata or engineering terms such as `status`, `contested`, `active`, `false`, `confidence`, `Layer 1`, `Layer 2`, `Wiki`, or `raw/`.
+6. [Symmetric Clean Structure for Bilingual Comparison] Follow the exact same 3-section structure as the Chinese answer so side-by-side comparison is effortless:
+   - `## Core Conclusion`
+   - `## Detailed Obligations & Clause Analysis`
+   - `## Practical Guidance & References`
+"""
+
 # ---------------------------------------------------------------------------
 # 热点问题短期内存缓存（TTL=10分钟，随知识库索引文件修改时间自动失效）
 # ---------------------------------------------------------------------------
 _QUERY_CACHE_TTL_SEC = 600.0
 _QUERY_CACHE_MAX = 128
-_QUERY_CACHE: "OrderedDict[Tuple[str, str, bool, int, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_QUERY_CACHE: "OrderedDict[Tuple[str, str, bool, int, bool, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
 
 
 def _vault_cache_version(vault_root: Path) -> str:
@@ -90,13 +108,14 @@ def _norm_question_cache_key(q: str) -> str:
 
 
 def _cache_get(
-    vault_root: Path, question: str, include_repealed: bool, budget: int
+    vault_root: Path, question: str, include_repealed: bool, budget: int, bilingual: bool = False
 ) -> Dict[str, Any] | None:
     key = (
         str(vault_root.resolve()),
         _norm_question_cache_key(question),
         include_repealed,
         budget,
+        bool(bilingual),
         _vault_cache_version(vault_root),
     )
     entry = _QUERY_CACHE.get(key)
@@ -113,13 +132,19 @@ def _cache_get(
 
 
 def _cache_put(
-    vault_root: Path, question: str, include_repealed: bool, budget: int, payload: Dict[str, Any]
+    vault_root: Path,
+    question: str,
+    include_repealed: bool,
+    budget: int,
+    payload: Dict[str, Any],
+    bilingual: bool = False,
 ) -> None:
     key = (
         str(vault_root.resolve()),
         _norm_question_cache_key(question),
         include_repealed,
         budget,
+        bool(bilingual),
         _vault_cache_version(vault_root),
     )
     stored = copy.deepcopy(payload)
@@ -139,9 +164,10 @@ def is_query_cached(
     question: str,
     include_repealed: bool = False,
     token_budget: int | None = None,
+    bilingual: bool = False,
 ) -> bool:
     budget = token_budget or settings.token_budget
-    return _cache_get(vault_root, question, include_repealed, budget) is not None
+    return _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -510,11 +536,28 @@ def _finalize_query_result(
     prep: Dict[str, Any],
     answer_md: str,
     total_ms: float,
+    answer_en_md: str = "",
+    bilingual: bool = False,
 ) -> Dict[str, Any]:
     all_vault_pages = list_wiki_pages(vault_root)
-    fixed_answer, resolved_cited = _normalize_answer_wikilinks(
+    fixed_answer, resolved_cited_zh = _normalize_answer_wikilinks(
         answer_md, prep["packed_pages"], all_vault_pages
     )
+    fixed_answer_en = ""
+    resolved_cited_en: List[Dict[str, Any]] = []
+    if bilingual and answer_en_md:
+        fixed_answer_en, resolved_cited_en = _normalize_answer_wikilinks(
+            answer_en_md, prep["packed_pages"], all_vault_pages
+        )
+
+    merged_cited: List[Dict[str, Any]] = []
+    seen_cited_paths: set[str] = set()
+    for info in list(resolved_cited_zh) + list(resolved_cited_en):
+        p = info.get("path")
+        if p and p not in seen_cited_paths:
+            seen_cited_paths.add(p)
+            merged_cited.append(info)
+
     cited_pages: List[Dict[str, Any]] = [
         {
             **info,
@@ -522,13 +565,15 @@ def _finalize_query_result(
                 _resolve_raw_source_info(vault_root, s) for s in info.get("sources", [])
             ],
         }
-        for info in resolved_cited
+        for info in merged_cited
     ]
     timings = {**prep["timings"], "total_ms": round(total_ms, 1)}
     return {
         "question": question,
         "rewrite": prep["rewrite"],
+        "bilingual": bool(bilingual),
         "answer": fixed_answer,
+        "answer_en": fixed_answer_en,
         "cited_pages": cited_pages,
         "retrieved_pages": prep["enriched_retrieved"],
         "raw_drilldown": {
@@ -548,10 +593,11 @@ async def answer_query(
     include_repealed: bool = False,
     token_budget: int | None = None,
     client_ip: str = "local",
+    bilingual: bool = False,
 ) -> Dict[str, Any]:
-    """Step 5 (Sync): Dual-layer Query with auto-invalidating TTL cache and 4-layer cost guard."""
+    """Step 5 (Sync): Dual-layer Query with auto-invalidating TTL cache, bilingual support, and 4-layer cost guard."""
     budget = token_budget or settings.token_budget
-    cached = _cache_get(vault_root, question, include_repealed, budget)
+    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
     if cached is not None:
         return cached
 
@@ -565,7 +611,14 @@ async def answer_query(
             return {
                 "question": question,
                 "rewrite": prep["rewrite"],
+                "bilingual": bool(bilingual),
                 "answer": "当前企业内部法规知识库暂未收录与该问题直接相关的资料。请联系合规管理员上传相关法规文件，或进一步咨询法务/合规部门。",
+                "answer_en": (
+                    "The current internal regulatory knowledge base does not contain direct evidence for this question. "
+                    "Please contact the compliance administrator to upload relevant regulatory documents or consult the Legal / Compliance team."
+                    if bilingual
+                    else ""
+                ),
                 "cited_pages": [],
                 "retrieved_pages": [],
                 "raw_drilldown": {"anchors": prep["drilldown"]["anchors"], "hits": []},
@@ -575,18 +628,48 @@ async def answer_query(
                 "cached": False,
             }
 
-        answer_md = await llm_client.chat_text(
-            system_prompt=ANSWER_SYSTEM_PROMPT,
-            user_prompt=prep["user_prompt"],
-            temperature=0.1,
-            max_tokens=2048,
-        )
+        if bilingual:
+            answer_md, answer_en_md = await asyncio.gather(
+                llm_client.chat_text(
+                    system_prompt=ANSWER_SYSTEM_PROMPT,
+                    user_prompt=prep["user_prompt"],
+                    temperature=0.1,
+                    max_tokens=2048,
+                ),
+                llm_client.chat_text(
+                    system_prompt=ANSWER_SYSTEM_PROMPT_EN,
+                    user_prompt=prep["user_prompt"],
+                    temperature=0.1,
+                    max_tokens=2048,
+                ),
+            )
+        else:
+            answer_md = await llm_client.chat_text(
+                system_prompt=ANSWER_SYSTEM_PROMPT,
+                user_prompt=prep["user_prompt"],
+                temperature=0.1,
+                max_tokens=2048,
+            )
+            answer_en_md = ""
+
         res = _finalize_query_result(
-            vault_root, question, budget, prep, answer_md, (time.perf_counter() - t0) * 1000
+            vault_root,
+            question,
+            budget,
+            prep,
+            answer_md,
+            (time.perf_counter() - t0) * 1000,
+            answer_en_md=answer_en_md,
+            bilingual=bilingual,
         )
-        est_total = int(prep.get("used_tokens", 0)) + estimate_tokens(answer_md) + 600
+        est_total = (
+            int(prep.get("used_tokens", 0)) * (2 if bilingual else 1)
+            + estimate_tokens(answer_md)
+            + (estimate_tokens(answer_en_md) if bilingual else 0)
+            + (1200 if bilingual else 600)
+        )
         record_llm_usage(vault_root, est_total, category="query")
-        _cache_put(vault_root, question, include_repealed, budget, res)
+        _cache_put(vault_root, question, include_repealed, budget, res, bilingual=bilingual)
         return res
     finally:
         release_llm_concurrency_slot()
@@ -597,13 +680,14 @@ async def stream_answer_query(
     question: str,
     include_repealed: bool = False,
     token_budget: int | None = None,
+    bilingual: bool = False,
 ) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
-    """Step 5 (SSE Stream): Immediate retrieval meta + real-time streaming tokens + final repaired payload."""
+    """Step 5 (SSE Stream): Immediate retrieval meta + real-time streaming tokens (ZH or parallel ZH+EN) + final payload."""
     budget = token_budget or settings.token_budget
     t0 = time.perf_counter()
 
     # 热点缓存命中：毫秒级直接返回（0 API 调用）
-    cached = _cache_get(vault_root, question, include_repealed, budget)
+    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
     if cached is not None:
         cached["timings"] = {**(cached.get("timings") or {}), "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
         yield (
@@ -611,6 +695,7 @@ async def stream_answer_query(
             {
                 "question": cached["question"],
                 "rewrite": cached["rewrite"],
+                "bilingual": bool(cached.get("bilingual", bilingual)),
                 "retrieved_pages": cached["retrieved_pages"],
                 "raw_drilldown": cached["raw_drilldown"],
                 "used_tokens": cached["used_tokens"],
@@ -622,14 +707,27 @@ async def stream_answer_query(
         yield ("done", cached)
         return
 
-    yield ("status", {"stage": "retrieving", "message": "正在检索企业法规库并核对原件条款..."})
+    yield (
+        "status",
+        {
+            "stage": "retrieving",
+            "message": "正在检索企业法规库并核对原件条款（中英文双语模式）..." if bilingual else "正在检索企业法规库并核对原件条款...",
+        },
+    )
     prep = await _prepare_query_context(vault_root, question, include_repealed, budget)
 
     if prep["empty"]:
         empty_res = {
             "question": question,
             "rewrite": prep["rewrite"],
+            "bilingual": bool(bilingual),
             "answer": "当前企业内部法规知识库暂未收录与该问题直接相关的资料。请联系合规管理员上传相关法规文件，或进一步咨询法务/合规部门。",
+            "answer_en": (
+                "The current internal regulatory knowledge base does not contain direct evidence for this question. "
+                "Please contact the compliance administrator to upload relevant regulatory documents or consult the Legal / Compliance team."
+                if bilingual
+                else ""
+            ),
             "cited_pages": [],
             "retrieved_pages": [],
             "raw_drilldown": {"anchors": prep["drilldown"]["anchors"], "hits": []},
@@ -642,12 +740,13 @@ async def stream_answer_query(
         yield ("done", empty_res)
         return
 
-    # 检索完成立刻下发 meta（用户 ~2 秒就能先看到命中的依据与台账胶囊，不再对着白屏干等！）
+    # 检索完成立刻下发 meta（用户 ~2 秒就能先看到命中的依据与台账卡片，不再对着白屏干等！）
     yield (
         "meta",
         {
             "question": question,
             "rewrite": prep["rewrite"],
+            "bilingual": bool(bilingual),
             "retrieved_pages": prep["enriched_retrieved"],
             "raw_drilldown": {
                 "anchors": prep["drilldown"]["anchors"],
@@ -660,21 +759,80 @@ async def stream_answer_query(
         },
     )
 
-    chunks: List[str] = []
-    async for delta in llm_client.chat_text_stream(
-        system_prompt=ANSWER_SYSTEM_PROMPT,
-        user_prompt=prep["user_prompt"],
-        temperature=0.1,
-        max_tokens=2048,
-    ):
-        chunks.append(delta)
-        yield ("delta", {"text": delta})
+    chunks_zh: List[str] = []
+    chunks_en: List[str] = []
+    had_stream_error = False
 
-    full_md = "".join(chunks)
+    if not bilingual:
+        async for delta in llm_client.chat_text_stream(
+            system_prompt=ANSWER_SYSTEM_PROMPT,
+            user_prompt=prep["user_prompt"],
+            temperature=0.1,
+            max_tokens=2048,
+        ):
+            chunks_zh.append(delta)
+            yield ("delta", {"text": delta, "lang": "zh"})
+    else:
+        queue: asyncio.Queue[Tuple[str, str, Optional[str]]] = asyncio.Queue()
+
+        async def _pump(lang: str, sys_prompt: str, sink: List[str]) -> None:
+            nonlocal had_stream_error
+            try:
+                async for delta in llm_client.chat_text_stream(
+                    system_prompt=sys_prompt,
+                    user_prompt=prep["user_prompt"],
+                    temperature=0.1,
+                    max_tokens=2048,
+                ):
+                    sink.append(delta)
+                    await queue.put(("delta", lang, delta))
+            except Exception as exc:
+                had_stream_error = True
+                err_msg = (
+                    f"\n\n> [English generation failed: {exc}]"
+                    if lang == "en"
+                    else f"\n\n> [中文回答生成异常：{exc}]"
+                )
+                sink.append(err_msg)
+                await queue.put(("delta", lang, err_msg))
+            finally:
+                await queue.put(("end", lang, None))
+
+        task_zh = asyncio.create_task(_pump("zh", ANSWER_SYSTEM_PROMPT, chunks_zh))
+        task_en = asyncio.create_task(_pump("en", ANSWER_SYSTEM_PROMPT_EN, chunks_en))
+        finished = 0
+        try:
+            while finished < 2:
+                kind, lang, payload_text = await queue.get()
+                if kind == "end":
+                    finished += 1
+                elif payload_text:
+                    yield ("delta", {"text": payload_text, "lang": lang})
+        finally:
+            for t in (task_zh, task_en):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(task_zh, task_en, return_exceptions=True)
+
+    full_zh = "".join(chunks_zh)
+    full_en = "".join(chunks_en)
     final_res = _finalize_query_result(
-        vault_root, question, budget, prep, full_md, (time.perf_counter() - t0) * 1000
+        vault_root,
+        question,
+        budget,
+        prep,
+        full_zh,
+        (time.perf_counter() - t0) * 1000,
+        answer_en_md=full_en,
+        bilingual=bilingual,
     )
-    est_total = int(prep.get("used_tokens", 0)) + estimate_tokens(full_md) + 600
+    est_total = (
+        int(prep.get("used_tokens", 0)) * (2 if bilingual else 1)
+        + estimate_tokens(full_zh)
+        + (estimate_tokens(full_en) if bilingual else 0)
+        + (1200 if bilingual else 600)
+    )
     record_llm_usage(vault_root, est_total, category="query")
-    _cache_put(vault_root, question, include_repealed, budget, final_res)
+    if not had_stream_error:
+        _cache_put(vault_root, question, include_repealed, budget, final_res, bilingual=bilingual)
     yield ("done", final_res)

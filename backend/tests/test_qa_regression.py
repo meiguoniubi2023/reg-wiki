@@ -1447,3 +1447,153 @@ def test_compile_single_page_retry_and_isolation(tmp_path: Path):
     assert attempts["broken"] == 2   # Retried once then gracefully isolated
     assert len(res["written_pages"]) == 1 and res["written_pages"][0]["title"] == "电池护照摘要"
     assert len(res["failed_pages"]) == 1 and res["failed_pages"][0]["title"] == "故障测试页"
+
+
+def test_v010_bilingual_parallel_query_stream_and_cache_isolation(tmp_path: Path):
+    """v0.10.0: Bilingual query runs single retrieval + parallel ZH/EN streaming, merges citations, and isolates cache."""
+    from app.core.guard import reset_runtime_guard_state
+
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    clear_query_cache()
+    reset_runtime_guard_state()
+    try:
+        init_vault(tmp_path)
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "PPWR_Bilingual.md",
+            "## Article 12 标签义务\n欧盟包装法规 EU 2025/40 第12条要求 2028 年实施统一分类回收标签。\n".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+        p1 = tmp_path / "wiki" / "entities" / "欧盟包装和包装废弃物法规（EU 2025-40）.md"
+        p1.write_text(
+            dump_frontmatter(
+                {
+                    "title": "欧盟包装和包装废弃物法规（EU 2025/40）",
+                    "type": "entity",
+                    "aliases": ["PPWR", "EU 2025/40"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-01",
+                },
+                "EU 2025/40 第12条规定统一分类回收标签。",
+            ),
+            encoding="utf-8",
+        )
+        p2 = tmp_path / "wiki" / "concepts" / "包装分类标签义务.md"
+        p2.write_text(
+            dump_frontmatter(
+                {
+                    "title": "包装分类标签义务",
+                    "type": "concept",
+                    "aliases": ["Packaging Labeling"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-01",
+                },
+                "2028 年起实施统一包装分类标签。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        client = TestClient(app)
+
+        async def fake_rewrite(**_kwargs):
+            return {
+                "normalized_intent": "PPWR 第12条包装标签要求",
+                "search_queries": ["PPWR", "第12条", "包装分类标签"],
+                "selected_titles": ["欧盟包装和包装废弃物法规（EU 2025/40）", "包装分类标签义务"],
+            }
+
+        async def fake_chat_text(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            if "English" in sys_p:
+                return "## Core Conclusion\nUnder [[欧盟包装和包装废弃物法规（EU 2025/40）|EU 2025/40]] and [[包装分类标签义务|Labeling Obligations]], harmonized labels apply from 2028."
+            return "## 核心结论\n根据 [[欧盟包装和包装废弃物法规（EU 2025/40）]]，2028 年起实施统一分类标签。"
+
+        async def fake_stream(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            if "English" in sys_p:
+                for tok in ["## Core Conclusion\n", "Harmonized labels under [[欧盟包装和包装废弃物法规（EU 2025/40）|PPWR]] & [[包装分类标签义务|Labeling]]."]:
+                    await asyncio.sleep(0.01)
+                    yield tok
+            else:
+                for tok in ["## 核心结论\n", "根据 [[欧盟包装和包装废弃物法规（EU 2025/40）]]，2028 年起生效。"]:
+                    await asyncio.sleep(0.01)
+                    yield tok
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rewrite), \
+             patch("app.services.query_service.llm_client.chat_text", side_effect=fake_chat_text), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=fake_stream):
+            # 1) Single-language query first (populates ZH-only cache)
+            r_mono = client.post("/api/query", json={"question": "PPWR 标签要求是什么？", "bilingual": False})
+            assert r_mono.status_code == 200, r_mono.text
+            d_mono = r_mono.json()
+            assert d_mono["bilingual"] is False
+            assert d_mono["answer_en"] == ""
+            assert "核心结论" in d_mono["answer"]
+
+            # 2) Same question in bilingual mode must NOT hit mono cache; runs parallel ZH + EN & merges cited_pages
+            r_bi = client.post("/api/query", json={"question": "PPWR 标签要求是什么？", "bilingual": True})
+            assert r_bi.status_code == 200, r_bi.text
+            d_bi = r_bi.json()
+            assert d_bi["bilingual"] is True
+            assert d_bi["cached"] is False
+            assert "核心结论" in d_bi["answer"]
+            assert "Core Conclusion" in d_bi["answer_en"]
+            cited_titles = {p["title"] for p in d_bi["cited_pages"]}
+            assert "欧盟包装和包装废弃物法规（EU 2025/40）" in cited_titles
+            assert "包装分类标签义务" in cited_titles  # cited uniquely in EN answer -> merged cleanly!
+
+            # 3) Bilingual SSE stream emits interleaved lang="zh" and lang="en" deltas + final done payload
+            clear_query_cache()
+            r_sse = client.post("/api/query/stream", json={"question": "PPWR 标签要求是什么？", "bilingual": True})
+            assert r_sse.status_code == 200, r_sse.text
+            langs_seen: set[str] = set()
+            done_payload = None
+            for block in r_sse.text.strip().split("\n\n"):
+                ev_name = ""
+                data_str = ""
+                for ln in block.splitlines():
+                    if ln.startswith("event:"):
+                        ev_name = ln[6:].strip()
+                    elif ln.startswith("data:"):
+                        data_str += ln[5:].strip()
+                if ev_name == "delta":
+                    import json as _json
+                    langs_seen.add(_json.loads(data_str).get("lang", ""))
+                elif ev_name == "done":
+                    import json as _json
+                    done_payload = _json.loads(data_str)
+
+            assert langs_seen == {"zh", "en"}
+            assert done_payload is not None and done_payload["bilingual"] is True
+            assert "核心结论" in done_payload["answer"] and "Core Conclusion" in done_payload["answer_en"]
+
+        # 4) Bilingual stream partial failure must NOT poison the 10-min hot cache
+        clear_query_cache()
+        from app.services.query_service import is_query_cached
+
+        async def flaky_en_stream(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            if "English" in sys_p:
+                raise RuntimeError("upstream EN rate limit")
+            yield "## 核心结论\n中文流正常完成。"
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rewrite), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=flaky_en_stream):
+            r_err = client.post("/api/query/stream", json={"question": "PPWR 标签要求是什么？", "bilingual": True})
+            assert r_err.status_code == 200
+            assert "中文流正常完成" in r_err.text
+            assert "English generation failed" in r_err.text
+            assert is_query_cached(tmp_path, "PPWR 标签要求是什么？", False, None, bilingual=True) is False
+    finally:
+        clear_query_cache()
+        reset_runtime_guard_state()
+        settings.vault_dir = orig_vault

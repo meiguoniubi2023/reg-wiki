@@ -30,9 +30,42 @@ function sanitizeInlineHtml(raw: string): string {
   return escapeHtml(protectedText).replace(new RegExp(placeholder, 'g'), '<br/>')
 }
 
+let activeCitationIndexMap: Record<string, number> | null = null
+
+export function normalizeWikiTitleKey(text: string): string {
+  return (text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/【/g, '[')
+    .replace(/】/g, ']')
+    .replace(/\s+/g, '')
+}
+
+function lookupCitationIndex(target: string, label?: string): number | null {
+  if (!activeCitationIndexMap) return null
+  const keys = [normalizeWikiTitleKey(target)]
+  const stem = keys[0].replace(/\([^)]*\)/g, '')
+  if (stem.length >= 4) keys.push(stem)
+  if (label && label !== target) {
+    const lKey = normalizeWikiTitleKey(label)
+    if (lKey) keys.push(lKey)
+  }
+  for (const k of keys) {
+    const num = activeCitationIndexMap[k]
+    if (typeof num === 'number' && num > 0) return num
+  }
+  return null
+}
+
 function renderChip(target: string, label?: string): string {
   const cleanTarget = target.trim()
   const display = (label || target).trim()
+  const citeIdx = lookupCitationIndex(cleanTarget, display)
+  if (citeIdx !== null) {
+    return `<span role="button" tabindex="0" class="wikilink-chip has-cite-idx" data-wikilink="${escapeHtml(cleanTarget)}" data-cite-idx="${citeIdx}"><span class="wikilink-idx">${citeIdx}</span>${escapeHtml(display)}</span>`
+  }
   return `<span role="button" tabindex="0" class="wikilink-chip" data-wikilink="${escapeHtml(cleanTarget)}">${escapeHtml(display)}</span>`
 }
 
@@ -173,8 +206,18 @@ wikiMarked.use({
 
 /**
  * Render Markdown to sanitized HTML with safe native [[Page Title]] clickable chips.
+ * Optionally pass `citationIndexMap` (normalized title -> 1-based right-rail index) to display
+ * inline circular citation number badges matching the right-hand sources panel.
  */
-export function renderWikiMarkdown(md: string): string {
+export function renderWikiMarkdown(
+  md: string,
+  citationIndexMap?: Record<string, number> | null
+): string {
   if (!md) return ''
-  return wikiMarked.parse(md) as string
+  activeCitationIndexMap = citationIndexMap || null
+  try {
+    return wikiMarked.parse(md) as string
+  } finally {
+    activeCitationIndexMap = null
+  }
 }

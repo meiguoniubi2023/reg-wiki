@@ -3,23 +3,24 @@ import { http } from './http'
 export interface StreamQueryCallbacks {
   onStatus?: (data: { stage: string; message: string }) => void
   onMeta?: (data: any) => void
-  onDelta?: (text: string) => void
+  onDelta?: (text: string, lang: 'zh' | 'en') => void
   onDone?: (data: any) => void
   onError?: (message: string) => void
 }
 
 export const queryApi = {
-  queryWiki: (question: string, include_repealed = false) =>
-    http.post('/query', { question, include_repealed }).then((r) => r.data),
+  queryWiki: (question: string, include_repealed = false, bilingual = false) =>
+    http.post('/query', { question, include_repealed, bilingual }).then((r) => r.data),
 
   /**
-   * Native SSE streaming query (POST /api/query/stream) with AbortController support.
+   * Native SSE streaming query (POST /api/query/stream) with AbortController & optional bilingual parallel streaming.
    */
   queryWikiStream: async (
     question: string,
     include_repealed = false,
     callbacks: StreamQueryCallbacks = {},
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    bilingual = false
   ): Promise<void> => {
     const resp = await fetch('/api/query/stream', {
       method: 'POST',
@@ -27,7 +28,7 @@ export const queryApi = {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
-      body: JSON.stringify({ question, include_repealed }),
+      body: JSON.stringify({ question, include_repealed, bilingual }),
       signal,
     })
 
@@ -73,7 +74,8 @@ export const queryApi = {
       } else if (eventName === 'meta') {
         callbacks.onMeta?.(payload)
       } else if (eventName === 'delta') {
-        callbacks.onDelta?.(String(payload?.text || ''))
+        const lang = payload?.lang === 'en' ? 'en' : 'zh'
+        callbacks.onDelta?.(String(payload?.text || ''), lang)
       } else if (eventName === 'done') {
         callbacks.onDone?.(payload)
       } else if (eventName === 'error') {

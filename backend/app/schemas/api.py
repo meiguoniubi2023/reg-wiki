@@ -54,6 +54,7 @@ class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, description="用户口语化合规问题")
     include_repealed: bool = Field(False, description="是否包含已废止法规")
     token_budget: Optional[int] = Field(None, ge=1000, le=64000)
+    bilingual: bool = Field(False, description="是否开启中英文双语同步对照输出")
 
 
 class SaveFileRequest(BaseModel):

@@ -34,6 +34,7 @@ async def api_query(req: QueryRequest, request: Request) -> Dict[str, Any]:
         include_repealed=req.include_repealed,
         token_budget=req.token_budget,
         client_ip=extract_client_ip(request),
+        bilingual=req.bilingual,
     )
 
 
@@ -50,7 +51,7 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
 
     # 命中 10 分钟热点缓存的提问 0 Token 消耗，不扣限流与每日额度；未命中则在流开启前校验以便返回标准 HTTP 429
     acquired_slot = False
-    if not is_query_cached(settings.vault_path, q, req.include_repealed, req.token_budget):
+    if not is_query_cached(settings.vault_path, q, req.include_repealed, req.token_budget, req.bilingual):
         check_daily_budget(settings.vault_path)
         check_and_consume_query_rate_limit(extract_client_ip(request))
         acquire_llm_concurrency_slot()
@@ -63,6 +64,7 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
                 question=q,
                 include_repealed=req.include_repealed,
                 token_budget=req.token_budget,
+                bilingual=req.bilingual,
             ):
                 yield _format_sse(evt_name, data)
         except Exception as exc:

@@ -132,7 +132,7 @@ reg-wiki-Antigravity/
 │       ├── composables/
 │       │   └── useVaultStatus.ts # 全局响应式 Vault 状态共享 Composable
 │       ├── utils/
-│       │   ├── markdown.ts      # marked 原生扩展 + XSS 净化 + 中文紧邻裸 URL 边界修复 + [[Wikilink]] 交互渲染
+│       │   ├── markdown.ts      # marked 原生扩展 + XSS 净化 + 中文裸 URL 修复 + [[Wikilink]] 交互与可选右侧序号徽章渲染
 │       │   └── labels.ts        # 面向终端用户的中文业务术语映射字典（全面去技术化）
 │       ├── App.vue              # 前后台双模式壳层（法务科技蓝前台免登 + 管理后台口令解锁弹窗）
 │       └── views/
@@ -299,8 +299,8 @@ updated: "YYYY-MM-DD"
 | `GET` | `/api/file` | 公开 | 读取任意 Vault 允许范围内的 Markdown/文本文件 |
 | `PUT` | `/api/file` | 管理员 | 在线保存 `SCHEMA.md` 或 `wiki/*.md`（严格拦截写 `raw/` 与 `.index/` 返回 403） |
 | `DELETE` | `/api/wiki/page` | 管理员 | 删除五类标准目录下的单篇 Wiki 页面（控制文件受 403 保护） |
-| `POST` | `/api/query` | 公开 + 4层限流 | Step 5：同步版口语化双层检索问答（含 10 分钟热点缓存与三路召回诊断） |
-| `POST` | `/api/query/stream` | 公开 + 4层限流 | Step 5：原生 SSE 流式智能问答（`status → meta → delta → done`），首字 2~3 秒实时输出 |
+| `POST` | `/api/query` | 公开 + 4层限流 | Step 5：同步版口语化双层检索问答（支持 `bilingual=true` 并发输出 `answer` + `answer_en`，含 10 分钟隔离缓存） |
+| `POST` | `/api/query/stream` | 公开 + 4层限流 | Step 5：原生 SSE 流式问答（`status → meta → delta(lang: zh\|en) → done`），支持单语或中英双路并发实时输出 |
 
 ---
 
@@ -312,5 +312,5 @@ updated: "YYYY-MM-DD"
   * `install_service.ps1` / `uninstall_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、自动提升密钥变量至系统级并放行防火墙端口；
   * `backup_vault.ps1` + `install_backup_task.ps1` / `uninstall_backup_task.ps1`：每日 02:00 自动压缩备份 `vault/` 与非敏感配置，默认滚动保留 14 天。
 * **自动化测试与构建门禁**：
-  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（23 项回归用例，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断、CORS/PNA、文档版本替代归档、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚以及 200 原件 / 800 百科真实性能压测）。
+  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（24 项回归用例，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断、CORS/PNA、文档版本替代归档、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、中英双语并发流式问答以及 200 原件 / 800 百科真实性能压测）。
   * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错）。

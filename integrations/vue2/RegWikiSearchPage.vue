@@ -7,7 +7,7 @@
       </div>
     </transition>
 
-    <div class="rw-portal-page" :class="{ 'rw-has-result': hasResult }">
+    <div class="rw-portal-page" :class="{ 'rw-has-result': hasResult, 'rw-is-bilingual': isBilingualResult }">
       <!-- Hero Heading (Collapses cleanly once search starts) -->
       <div v-if="!hasResult" class="rw-hero-head">
         <div class="rw-hero-eyebrow">
@@ -58,14 +58,25 @@
           >
             停止
           </button>
-          <button
-            v-else
-            type="button"
-            class="rw-search-btn"
-            @click="handleSearch()"
-          >
-            智能搜索
-          </button>
+          <div v-else class="rw-search-btn-group">
+            <button
+              type="button"
+              class="rw-search-btn"
+              @click="handleSearch(undefined, false)"
+            >
+              智能搜索
+            </button>
+            <button
+              type="button"
+              class="rw-search-btn-bilingual"
+              :class="{ 'rw-is-active': bilingualMode }"
+              title="同源并行生成中文与英文结论，便于左右对照调试"
+              @click="handleSearch(undefined, true)"
+            >
+              <span class="rw-bi-badge">中/EN</span>
+              <span>双语搜索</span>
+            </button>
+          </div>
         </div>
 
         <!-- Compact Quick Chips shown only in result mode -->
@@ -141,12 +152,32 @@
       >
         <section class="rw-result-area rw-result-main-card">
           <div class="rw-meta-line">
-            <span
-              class="rw-status-dot"
-              :class="{ 'rw-loading-dot': streaming }"
-              :style="streaming ? null : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
-            />
-            <span>{{ metaSummaryText }}</span>
+            <div class="rw-meta-line-left">
+              <span
+                class="rw-status-dot"
+                :class="{ 'rw-loading-dot': streaming }"
+                :style="streaming ? null : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
+              />
+              <span>{{ metaSummaryText }}</span>
+            </div>
+            <div v-if="isBilingualResult" class="rw-bilingual-layout-toggle">
+              <button
+                type="button"
+                class="rw-bi-toggle-btn"
+                :class="{ 'rw-active': bilingualLayout === 'side' }"
+                @click="bilingualLayout = 'side'"
+              >
+                并排对照
+              </button>
+              <button
+                type="button"
+                class="rw-bi-toggle-btn"
+                :class="{ 'rw-active': bilingualLayout === 'stack' }"
+                @click="bilingualLayout = 'stack'"
+              >
+                上下对照
+              </button>
+            </div>
           </div>
 
           <div v-if="errorMsg" class="rw-alert-error" style="margin-bottom: 12px;">
@@ -154,25 +185,103 @@
             <button type="button" class="rw-alert-close" @click="errorMsg = ''">×</button>
           </div>
 
+          <!-- Mode A: Bilingual Side-by-Side / Stacked Comparison -->
           <div
-            v-if="result.answer"
-            ref="proseRef"
-            class="rw-prose rw-markdown-body"
-            :class="{ 'rw-is-streaming': streaming }"
-            v-html="renderMarkdown(result.answer)"
-            @click="handleProseClick"
-          />
-          <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
-            <div class="rw-sk-line rw-sk-w80" />
-            <div class="rw-sk-line rw-sk-w100" />
-            <div class="rw-sk-line rw-sk-w70" />
+            v-if="isBilingualResult"
+            class="rw-bilingual-grid"
+            :class="bilingualLayout === 'side' ? 'rw-is-side' : 'rw-is-stack'"
+          >
+            <div class="rw-bilingual-pane rw-pane-zh">
+              <div class="rw-pane-head">
+                <div class="rw-pane-head-left">
+                  <span class="rw-pane-lang-tag rw-tag-zh">ZH</span>
+                  <span class="rw-pane-lang-title">中文解答</span>
+                </div>
+                <button
+                  v-if="result.answer && !streaming"
+                  type="button"
+                  class="rw-pane-copy-btn"
+                  @click="copyText(result.answer, '已复制中文结论')"
+                >
+                  复制中文
+                </button>
+              </div>
+              <div
+                v-if="result.answer"
+                ref="proseRef"
+                class="rw-prose rw-markdown-body"
+                :class="{ 'rw-is-streaming': streaming }"
+                v-html="renderMarkdown(result.answer, citationIndexMap)"
+                @click="handleProseClick"
+                @mouseover="handleProseMouseOver"
+                @mouseleave="hoveredCiteIdx = null"
+              />
+              <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
+                <div class="rw-sk-line rw-sk-w80" />
+                <div class="rw-sk-line rw-sk-w100" />
+                <div class="rw-sk-line rw-sk-w70" />
+              </div>
+            </div>
+
+            <div class="rw-bilingual-pane rw-pane-en">
+              <div class="rw-pane-head">
+                <div class="rw-pane-head-left">
+                  <span class="rw-pane-lang-tag rw-tag-en">EN</span>
+                  <span class="rw-pane-lang-title">English Answer</span>
+                </div>
+                <button
+                  v-if="result.answer_en && !streaming"
+                  type="button"
+                  class="rw-pane-copy-btn"
+                  @click="copyText(result.answer_en, 'Copied English answer')"
+                >
+                  Copy EN
+                </button>
+              </div>
+              <div
+                v-if="result.answer_en"
+                ref="proseEnRef"
+                class="rw-prose rw-prose-en rw-markdown-body"
+                :class="{ 'rw-is-streaming': streaming }"
+                v-html="renderMarkdown(result.answer_en, citationIndexMap)"
+                @click="handleProseClick"
+                @mouseover="handleProseMouseOver"
+                @mouseleave="hoveredCiteIdx = null"
+              />
+              <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
+                <div class="rw-sk-line rw-sk-w80" />
+                <div class="rw-sk-line rw-sk-w100" />
+                <div class="rw-sk-line rw-sk-w70" />
+              </div>
+            </div>
           </div>
+
+          <!-- Mode B: Standard Single-Language Answer -->
+          <template v-else>
+            <div
+              v-if="result.answer"
+              ref="proseRef"
+              class="rw-prose rw-markdown-body"
+              :class="{ 'rw-is-streaming': streaming }"
+              v-html="renderMarkdown(result.answer, citationIndexMap)"
+              @click="handleProseClick"
+              @mouseover="handleProseMouseOver"
+              @mouseleave="hoveredCiteIdx = null"
+            />
+            <div v-else-if="streaming" class="rw-skeleton" style="margin: 12px 0;">
+              <div class="rw-sk-line rw-sk-w80" />
+              <div class="rw-sk-line rw-sk-w100" />
+              <div class="rw-sk-line rw-sk-w70" />
+            </div>
+          </template>
 
           <!-- Footer Actions -->
           <div v-if="!streaming" class="rw-quiet-actions">
             <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
             <div style="display: flex; gap: 4px;">
-              <button type="button" class="rw-quiet-btn" @click="copyAnswer">复制结论</button>
+              <button type="button" class="rw-quiet-btn" @click="copyAnswer">
+                {{ isBilingualResult ? '复制双语全文' : '复制结论' }}
+              </button>
               <button type="button" class="rw-quiet-btn" @click="resetToHome">清空结果</button>
             </div>
           </div>
@@ -192,7 +301,10 @@
                 :key="pill.key"
                 type="button"
                 class="rw-side-source-item"
+                :class="{ 'rw-is-linked-hover': hoveredCiteIdx === idx + 1 }"
                 @click="openSourceSheet(pill, false)"
+                @mouseenter="hoveredCiteIdx = idx + 1"
+                @mouseleave="hoveredCiteIdx = null"
               >
                 <span class="rw-side-source-idx">{{ idx + 1 }}</span>
                 <div class="rw-side-source-body">
@@ -422,13 +534,52 @@ function trimTrailingUrlPunct(url) {
   return u
 }
 
+function normalizeWikiTitleKey(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/【/g, '[')
+    .replace(/】/g, ']')
+    .replace(/\s+/g, '')
+}
+
+function unescapeBasicEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+}
+
 /**
- * 零依赖安全 Markdown 渲染器（含 XSS 净化、[[Wikilink]] 蓝字胶囊、CJK 安全裸链接、GFM 表格）
+ * 零依赖安全 Markdown 渲染器（含 XSS 净化、[[Wikilink]] 蓝字胶囊与可选右侧序号徽章、CJK 安全裸链接、GFM 表格）
  */
-function renderSafeMarkdown(src) {
+function renderSafeMarkdown(src, citationIndexMap) {
   if (!src) return ''
   const text = String(src).replace(/\r\n/g, '\n')
   const codeBlocks = []
+
+  function lookupCiteIdx(escapedTarget, escapedLabel) {
+    if (!citationIndexMap) return null
+    const rawTarget = unescapeBasicEntities(escapedTarget)
+    const rawLabel = unescapeBasicEntities(escapedLabel)
+    const mainKey = normalizeWikiTitleKey(rawTarget)
+    const keys = [mainKey]
+    const stem = mainKey.replace(/\([^)]*\)/g, '')
+    if (stem.length >= 4) keys.push(stem)
+    if (rawLabel && rawLabel !== rawTarget) {
+      const lKey = normalizeWikiTitleKey(rawLabel)
+      if (lKey) keys.push(lKey)
+    }
+    for (let k = 0; k < keys.length; k++) {
+      const val = citationIndexMap[keys[k]]
+      if (typeof val === 'number' && val > 0) return val
+    }
+    return null
+  }
 
   // 1) 提取 fenced 代码块，防止内部被误解析
   const withoutFences = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_m, lang, code) {
@@ -460,10 +611,24 @@ function renderSafeMarkdown(src) {
     // 全部 HTML 转义（彻底阻断 XSS）
     s = escapeHtml(s)
 
-    // [[RealTitle|Label]] 或 [[Title]] 转为可点击蓝字引用胶囊
+    // [[RealTitle|Label]] 或 [[Title]] 转为可点击蓝字引用胶囊（主回答正文自动附加右侧序号徽章）
     s = s.replace(/\[\[([^\[\]|]+?)(?:\|([^\[\]]+?))?\]\]/g, function (_m, target, label) {
       const t = target.trim()
       const display = (label || target).trim()
+      const citeIdx = lookupCiteIdx(t, display)
+      if (citeIdx !== null) {
+        return stash(
+          '<a href="javascript:void(0)" class="rw-wikilink-chip rw-has-cite-idx" data-wikilink="' +
+            t +
+            '" data-cite-idx="' +
+            citeIdx +
+            '"><span class="rw-wikilink-idx">' +
+            citeIdx +
+            '</span>' +
+            display +
+            '</a>'
+        )
+      }
       return stash(
         '<a href="javascript:void(0)" class="rw-wikilink-chip" data-wikilink="' +
           t +
@@ -690,6 +855,8 @@ export default {
       question: '',
       activeQuery: '',
       inputFocused: false,
+      bilingualMode: false,
+      bilingualLayout: 'side',
       loading: false,
       streaming: false,
       statusText: '正在检索企业内部法规库并核对原件条款...',
@@ -703,6 +870,7 @@ export default {
       drawerWikiBody: '',
       wikiBodyCache: {},
       allWikiPagesCache: null,
+      hoveredCiteIdx: null,
 
       toastMsg: '',
       toastType: 'info',
@@ -720,6 +888,9 @@ export default {
     },
     hasResult() {
       return Boolean(this.loading || this.result || this.errorMsg)
+    },
+    isBilingualResult() {
+      return Boolean(this.result ? this.result.bilingual : this.bilingualMode)
     },
     activePill() {
       return this.drawerStack.length > 0 ? this.drawerStack[this.drawerStack.length - 1] : null
@@ -781,6 +952,7 @@ export default {
             (STATUS_LABELS[p.status] || p.status),
           wikiPath: p.path,
           wikiTitle: p.title,
+          wikiAliases: Array.isArray(p.aliases) ? p.aliases : [],
           resolvedSources: p.resolved_sources || [],
         })
       }
@@ -788,6 +960,25 @@ export default {
     },
     totalEvidenceCount() {
       return this.sourcePills.length
+    },
+    citationIndexMap() {
+      const map = {}
+      const list = this.sourcePills || []
+      for (let i = 0; i < list.length; i++) {
+        const pill = list[i]
+        if (!pill || pill.kind !== 'wiki' || !pill.wikiTitle) continue
+        const num = i + 1
+        const mainKey = normalizeWikiTitleKey(pill.wikiTitle)
+        if (mainKey && !map[mainKey]) map[mainKey] = num
+        const stem = mainKey.replace(/\([^)]*\)/g, '')
+        if (stem.length >= 4 && !map[stem]) map[stem] = num
+        const aliases = pill.wikiAliases || []
+        for (let j = 0; j < aliases.length; j++) {
+          const aKey = normalizeWikiTitleKey(aliases[j])
+          if (aKey && !map[aKey]) map[aKey] = num
+        }
+      }
+      return map
     },
     metaSummaryText() {
       if (!this.result) return ''
@@ -873,6 +1064,25 @@ export default {
       )
     },
   },
+  watch: {
+    hoveredCiteIdx(val) {
+      const roots = [this.$refs.proseRef, this.$refs.proseEnRef]
+      for (let r = 0; r < roots.length; r++) {
+        const root = roots[r]
+        if (!root) continue
+        const chips = root.querySelectorAll('.rw-wikilink-chip[data-cite-idx]')
+        for (let i = 0; i < chips.length; i++) {
+          const node = chips[i]
+          const idxVal = Number(node.getAttribute('data-cite-idx') || 0)
+          if (val !== null && idxVal === val) {
+            node.classList.add('rw-is-cite-active')
+          } else {
+            node.classList.remove('rw-is-cite-active')
+          }
+        }
+      }
+    },
+  },
   mounted() {
     window.addEventListener('keydown', this.handleKeydown)
   },
@@ -888,8 +1098,18 @@ export default {
     rawDownloadUrl(externalPath) {
       return this.apiUrl('/raw-download?path=' + encodeURIComponent(externalPath || ''))
     },
-    renderMarkdown(md) {
-      return renderSafeMarkdown(md)
+    renderMarkdown(md, citationIndexMap) {
+      return renderSafeMarkdown(md, citationIndexMap)
+    },
+    handleProseMouseOver(e) {
+      const target = e && e.target
+      const chip = target && target.closest ? target.closest('.rw-wikilink-chip[data-cite-idx]') : null
+      if (chip) {
+        const num = Number(chip.getAttribute('data-cite-idx') || 0)
+        this.hoveredCiteIdx = num > 0 ? num : null
+      } else if (this.hoveredCiteIdx !== null) {
+        this.hoveredCiteIdx = null
+      }
     },
     scrollToHeading(idx) {
       const root = this.$refs.proseRef
@@ -935,11 +1155,12 @@ export default {
       this.activeQuery = ''
       this.result = null
       this.errorMsg = ''
+      this.hoveredCiteIdx = null
       this.closeDrawer()
     },
     runChip(text) {
       this.question = text
-      this.handleSearch(text)
+      this.handleSearch(text, this.bilingualMode)
     },
     async nativeFetchJson(path) {
       const resp = await window.fetch(this.apiUrl(path), {
@@ -959,12 +1180,15 @@ export default {
       }
       return resp.json()
     },
-    async handleSearch(overrideQuery) {
+    async handleSearch(overrideQuery, overrideBilingual) {
       const q = String(overrideQuery !== undefined ? overrideQuery : this.question).trim()
       if (!q) {
         this.showToast('请输入要查询的法规问题或条款号', 'warning')
         return
       }
+      const useBilingual = overrideBilingual !== undefined ? Boolean(overrideBilingual) : this.bilingualMode
+      this.bilingualMode = useBilingual
+
       this.stopStreaming()
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
       this.activeAbortController = controller
@@ -972,9 +1196,12 @@ export default {
       this.activeQuery = q
       this.loading = true
       this.streaming = true
-      this.statusText = '正在检索企业内部法规库并核对原件条款...'
+      this.statusText = useBilingual
+        ? '正在检索企业内部法规库并并行生成中英文结论...'
+        : '正在检索企业内部法规库并核对原件条款...'
       this.errorMsg = ''
       this.result = null
+      this.hoveredCiteIdx = null
       this.drawerVisible = false
 
       try {
@@ -989,6 +1216,7 @@ export default {
           body: JSON.stringify({
             question: q,
             include_repealed: false,
+            bilingual: useBilingual,
           }),
           signal: controller ? controller.signal : undefined,
         })
@@ -1039,14 +1267,28 @@ export default {
           } else if (eventName === 'meta') {
             this.loading = false
             this.result = Object.assign({}, payload, {
+              bilingual: payload && payload.bilingual !== undefined ? Boolean(payload.bilingual) : useBilingual,
               answer: '',
+              answer_en: '',
               cited_pages: [],
             })
           } else if (eventName === 'delta') {
             if (!this.result) {
-              this.result = { answer: '', retrieved_pages: [], cited_pages: [], raw_drilldown: { hits: [] } }
+              this.result = {
+                bilingual: useBilingual,
+                answer: '',
+                answer_en: '',
+                retrieved_pages: [],
+                cited_pages: [],
+                raw_drilldown: { hits: [] },
+              }
             }
-            this.result.answer += String((payload && payload.text) || '')
+            const chunkText = String((payload && payload.text) || '')
+            if (payload && payload.lang === 'en') {
+              this.result.answer_en = (this.result.answer_en || '') + chunkText
+            } else {
+              this.result.answer = (this.result.answer || '') + chunkText
+            }
           } else if (eventName === 'done') {
             this.result = payload
             this.streaming = false
@@ -1275,12 +1517,12 @@ export default {
     handleDrawerProseClick(e) {
       this.resolveAndOpenWikilink(e, true)
     },
-    async copyAnswer() {
-      if (!this.result || !this.result.answer) return
+    async copyText(text, okMsg) {
+      if (!text) return
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(this.result.answer)
-          this.showToast('已复制回答内容', 'success')
+          await navigator.clipboard.writeText(text)
+          this.showToast(okMsg || '已复制内容', 'success')
           return
         }
       } catch (_e) {
@@ -1288,17 +1530,27 @@ export default {
       }
       try {
         const ta = document.createElement('textarea')
-        ta.value = this.result.answer
+        ta.value = text
         ta.style.position = 'fixed'
         ta.style.opacity = '0'
         document.body.appendChild(ta)
         ta.select()
         document.execCommand('copy')
         document.body.removeChild(ta)
-        this.showToast('已复制回答内容', 'success')
+        this.showToast(okMsg || '已复制内容', 'success')
       } catch (_e) {
         this.showToast('请手动选中正文复制', 'info')
       }
+    },
+    async copyAnswer() {
+      if (!this.result || !this.result.answer) return
+      if (this.isBilingualResult && this.result.answer_en) {
+        const merged =
+          '【中文解答】\n' + this.result.answer + '\n\n---\n\n【English Answer】\n' + this.result.answer_en
+        await this.copyText(merged, '已复制中英文双语结论')
+        return
+      }
+      await this.copyText(this.result.answer, '已复制回答内容')
     },
   },
 }
@@ -1348,6 +1600,9 @@ export default {
 .rw-portal-page.rw-has-result {
   max-width: 1320px;
   padding-top: 18px;
+}
+.rw-portal-page.rw-has-result.rw-is-bilingual {
+  max-width: 1520px;
 }
 
 .rw-hero-head {
@@ -1461,8 +1716,14 @@ export default {
   background: #eff6ff;
   color: #2563eb;
 }
+.rw-search-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .rw-search-btn {
-  padding: 9px 22px;
+  padding: 9px 20px;
   border-radius: 999px;
   border: none;
   background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
@@ -1473,6 +1734,37 @@ export default {
   flex-shrink: 0;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
   transition: transform 0.14s, box-shadow 0.14s;
+}
+.rw-search-btn-bilingual {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid #bfdbfe;
+  background: #f8fbff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.rw-search-btn-bilingual:hover,
+.rw-search-btn-bilingual.rw-is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1e40af;
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.28);
+  transform: translateY(-1px);
+}
+.rw-bi-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
 }
 .rw-search-btn:hover {
   transform: translateY(-1px);
@@ -1721,11 +2013,16 @@ export default {
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.rw-side-source-item:hover {
-  border-color: #93c5fd;
+.rw-side-source-item:hover,
+.rw-side-source-item.rw-is-linked-hover {
+  border-color: #3b82f6;
   background: #eff6ff;
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 4px 14px -4px rgba(37, 99, 235, 0.24);
+}
+.rw-side-source-item.rw-is-linked-hover .rw-side-source-idx {
+  background: #2563eb;
+  color: #ffffff;
 }
 .rw-side-source-idx {
   width: 20px;
@@ -1898,10 +2195,123 @@ export default {
   color: #475569;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding-bottom: 12px;
   margin-bottom: 16px;
   border-bottom: 1px solid #f1f5f9;
+}
+.rw-meta-line-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rw-bilingual-layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  flex-shrink: 0;
+}
+.rw-bi-toggle-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.rw-bi-toggle-btn.rw-active {
+  background: #ffffff;
+  color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+.rw-bilingual-grid {
+  display: grid;
+  gap: 16px;
+}
+.rw-bilingual-grid.rw-is-side {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.rw-bilingual-grid.rw-is-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rw-bilingual-pane {
+  min-width: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 18px 16px;
+  background: #fcfdff;
+}
+.rw-bilingual-pane.rw-pane-en {
+  background: #fafaff;
+  border-color: #e0e7ff;
+}
+.rw-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #eef2f7;
+}
+.rw-pane-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.rw-pane-lang-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.rw-pane-lang-tag.rw-tag-zh {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.rw-pane-lang-tag.rw-tag-en {
+  background: #e0e7ff;
+  color: #4338ca;
+}
+.rw-pane-lang-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.rw-pane-copy-btn {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.rw-pane-copy-btn:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+.rw-prose-en {
+  font-size: 14.5px;
+  line-height: 1.76;
+}
+@media (max-width: 1120px) {
+  .rw-bilingual-grid.rw-is-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .rw-status-dot {
   width: 8px;
@@ -2316,22 +2726,52 @@ export default {
   margin: 14px 0;
 }
 .rw-markdown-body >>> .rw-wikilink-chip {
-  display: inline-block;
-  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
   margin: 0 2px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #eff6ff;
   border: 1px solid #bfdbfe;
   color: #1d4ed8;
   font-size: 0.92em;
   font-weight: 500;
   text-decoration: none;
+  vertical-align: baseline;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: all 0.15s ease;
 }
-.rw-markdown-body >>> .rw-wikilink-chip:hover {
-  background: #dbeafe;
+.rw-markdown-body >>> .rw-wikilink-chip.rw-has-cite-idx {
+  padding-left: 4px;
+}
+.rw-markdown-body >>> .rw-wikilink-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.rw-markdown-body >>> .rw-wikilink-chip:hover,
+.rw-markdown-body >>> .rw-wikilink-chip.rw-is-cite-active {
+  background: #2563eb;
+  color: #ffffff;
   border-color: #2563eb;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
+.rw-markdown-body >>> .rw-wikilink-chip:hover .rw-wikilink-idx,
+.rw-markdown-body >>> .rw-wikilink-chip.rw-is-cite-active .rw-wikilink-idx {
+  background: #ffffff;
+  color: #1d4ed8;
 }
 .rw-markdown-body >>> .rw-ext-link {
   color: #2563eb;
@@ -2352,5 +2792,8 @@ export default {
   .rw-hero-title { font-size: 26px; }
   .rw-scenario-grid { grid-template-columns: 1fr; }
   .rw-result-area { padding: 16px; }
+  .rw-search-btn { padding: 8px 13px; font-size: 12.5px; }
+  .rw-search-btn-bilingual { padding: 7px 10px; font-size: 12px; }
+  .rw-bi-badge { display: none; }
 }
 </style>

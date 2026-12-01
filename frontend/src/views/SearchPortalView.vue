@@ -1,5 +1,5 @@
 <template>
-  <div class="portal-page" :class="{ 'has-result': hasResult }">
+  <div class="portal-page" :class="{ 'has-result': hasResult, 'is-bilingual': isBilingualResult }">
     <!-- Centered Hero Heading (collapses cleanly once search starts) -->
     <div v-if="!hasResult" class="hero-head">
       <div class="hero-eyebrow">
@@ -44,13 +44,23 @@
         >
           停止
         </button>
-        <button
-          v-else
-          class="search-btn"
-          @click="handleSearch()"
-        >
-          智能搜索
-        </button>
+        <div v-else class="search-btn-group">
+          <button
+            class="search-btn"
+            @click="handleSearch(undefined, false)"
+          >
+            智能搜索
+          </button>
+          <button
+            class="search-btn-bilingual"
+            :class="{ 'is-active': bilingualMode }"
+            title="同源并行生成中文与英文结论，便于左右对照调试"
+            @click="handleSearch(undefined, true)"
+          >
+            <span class="bi-badge">中/EN</span>
+            <span>双语搜索</span>
+          </button>
+        </div>
       </div>
 
       <!-- Compact Example Chips shown ONLY in result mode so reading stays uncluttered -->
@@ -122,12 +132,30 @@
     >
       <section class="result-area result-main-card">
         <div class="meta-line">
-          <span
-            class="status-dot"
-            :class="{ 'loading-dot': streaming }"
-            :style="streaming ? undefined : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
-          />
-          <span>{{ metaSummaryText }}</span>
+          <div class="meta-line-left">
+            <span
+              class="status-dot"
+              :class="{ 'loading-dot': streaming }"
+              :style="streaming ? undefined : { background: totalEvidenceCount > 0 ? '#10b981' : '#9ca3af' }"
+            />
+            <span>{{ metaSummaryText }}</span>
+          </div>
+          <div v-if="isBilingualResult" class="bilingual-layout-toggle">
+            <button
+              class="bi-toggle-btn"
+              :class="{ active: bilingualLayout === 'side' }"
+              @click="bilingualLayout = 'side'"
+            >
+              并排对照
+            </button>
+            <button
+              class="bi-toggle-btn"
+              :class="{ active: bilingualLayout === 'stack' }"
+              @click="bilingualLayout = 'stack'"
+            >
+              上下对照
+            </button>
+          </div>
         </div>
 
         <el-alert
@@ -140,22 +168,89 @@
           @close="errorMsg = ''"
         />
 
-        <!-- Clean Markdown Prose (clickable [[Page Title]] inline citations + streaming typewriter) -->
+        <!-- Mode A: Bilingual Side-by-Side / Stacked Comparison -->
         <div
-          v-if="result.answer"
-          ref="proseRef"
-          class="prose markdown-body"
-          :class="{ 'is-streaming': streaming }"
-          v-html="renderWikiMarkdown(result.answer)"
-          @click="handleProseClick"
-        />
-        <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+          v-if="isBilingualResult"
+          class="bilingual-grid"
+          :class="bilingualLayout === 'side' ? 'is-side' : 'is-stack'"
+        >
+          <div class="bilingual-pane pane-zh">
+            <div class="pane-head">
+              <div class="pane-head-left">
+                <span class="pane-lang-tag tag-zh">ZH</span>
+                <span class="pane-lang-title">中文解答</span>
+              </div>
+              <button
+                v-if="result.answer && !streaming"
+                class="pane-copy-btn"
+                @click="copyText(result.answer, '已复制中文结论')"
+              >
+                复制中文
+              </button>
+            </div>
+            <div
+              v-if="result.answer"
+              ref="proseRef"
+              class="prose markdown-body"
+              :class="{ 'is-streaming': streaming }"
+              v-html="renderWikiMarkdown(result.answer, citationIndexMap)"
+              @click="handleProseClick"
+              @mouseover="handleProseMouseOver"
+              @mouseleave="hoveredCiteIdx = null"
+            />
+            <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+          </div>
+
+          <div class="bilingual-pane pane-en">
+            <div class="pane-head">
+              <div class="pane-head-left">
+                <span class="pane-lang-tag tag-en">EN</span>
+                <span class="pane-lang-title">English Answer</span>
+              </div>
+              <button
+                v-if="result.answer_en && !streaming"
+                class="pane-copy-btn"
+                @click="copyText(result.answer_en, 'Copied English answer')"
+              >
+                Copy EN
+              </button>
+            </div>
+            <div
+              v-if="result.answer_en"
+              ref="proseEnRef"
+              class="prose prose-en markdown-body"
+              :class="{ 'is-streaming': streaming }"
+              v-html="renderWikiMarkdown(result.answer_en, citationIndexMap)"
+              @click="handleProseClick"
+              @mouseover="handleProseMouseOver"
+              @mouseleave="hoveredCiteIdx = null"
+            />
+            <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+          </div>
+        </div>
+
+        <!-- Mode B: Standard Single-Language Answer -->
+        <template v-else>
+          <div
+            v-if="result.answer"
+            ref="proseRef"
+            class="prose markdown-body"
+            :class="{ 'is-streaming': streaming }"
+            v-html="renderWikiMarkdown(result.answer, citationIndexMap)"
+            @click="handleProseClick"
+            @mouseover="handleProseMouseOver"
+            @mouseleave="hoveredCiteIdx = null"
+          />
+          <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
+        </template>
 
         <!-- Quiet Footer Actions -->
         <div v-if="!streaming" class="quiet-actions">
           <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
           <div style="display: flex; gap: 4px;">
-            <button class="quiet-btn" @click="copyAnswer">复制结论</button>
+            <button class="quiet-btn" @click="copyAnswer">
+              {{ isBilingualResult ? '复制双语全文' : '复制结论' }}
+            </button>
             <button class="quiet-btn" @click="resetToHome">清空结果</button>
           </div>
         </div>
@@ -174,7 +269,10 @@
               v-for="(pill, idx) in sourcePills"
               :key="pill.key"
               class="side-source-item"
+              :class="{ 'is-linked-hover': hoveredCiteIdx === idx + 1 }"
               @click="openSourceSheet(pill)"
+              @mouseenter="hoveredCiteIdx = idx + 1"
+              @mouseleave="hoveredCiteIdx = null"
             >
               <span class="side-source-idx">{{ idx + 1 }}</span>
               <div class="side-source-body">
@@ -317,11 +415,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
 import { formatCategory, formatStatus } from '../utils/labels'
-import { renderWikiMarkdown } from '../utils/markdown'
+import { normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
 
 interface SourcePill {
   key: string
@@ -333,16 +431,20 @@ interface SourcePill {
   tableMarkdown?: string
   wikiPath?: string
   wikiTitle?: string
+  wikiAliases?: string[]
   resolvedSources?: Array<{ raw_path: string; original_filename: string; external_path: string }>
   scrollTop?: number
 }
 
 const inputRef = ref<HTMLInputElement | null>(null)
 const proseRef = ref<HTMLElement | null>(null)
+const proseEnRef = ref<HTMLElement | null>(null)
 const drawerInnerRef = ref<HTMLElement | null>(null)
 const question = ref('')
 const activeQuery = ref('')
 const inputFocused = ref(false)
+const bilingualMode = ref(false)
+const bilingualLayout = ref<'side' | 'stack'>('side')
 const loading = ref(false)
 const streaming = ref(false)
 const statusText = ref('正在检索企业内部法规库并核对原件条款...')
@@ -389,6 +491,9 @@ const scenarioCards = [
 const quickChips = scenarioCards.map((c) => c.query)
 
 const hasResult = computed(() => Boolean(loading.value || result.value || errorMsg.value))
+const isBilingualResult = computed(() =>
+  Boolean(result.value ? result.value.bilingual : bilingualMode.value)
+)
 
 const sourcePills = computed<SourcePill[]>(() => {
   if (!result.value) return []
@@ -442,6 +547,7 @@ const sourcePills = computed<SourcePill[]>(() => {
       sub: `法规百科 · ${formatCategory(p.category)} · ${formatStatus(p.status)}`,
       wikiPath: p.path,
       wikiTitle: p.title,
+      wikiAliases: Array.isArray(p.aliases) ? p.aliases : [],
       resolvedSources: p.resolved_sources || [],
     })
   }
@@ -449,6 +555,51 @@ const sourcePills = computed<SourcePill[]>(() => {
 })
 
 const totalEvidenceCount = computed(() => sourcePills.value.length)
+
+const citationIndexMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
+  sourcePills.value.forEach((pill, idx) => {
+    if (pill.kind !== 'wiki' || !pill.wikiTitle) return
+    const num = idx + 1
+    const mainKey = normalizeWikiTitleKey(pill.wikiTitle)
+    if (mainKey && !map[mainKey]) map[mainKey] = num
+    const stem = mainKey.replace(/\([^)]*\)/g, '')
+    if (stem.length >= 4 && !map[stem]) map[stem] = num
+    for (const a of pill.wikiAliases || []) {
+      const aKey = normalizeWikiTitleKey(a)
+      if (aKey && !map[aKey]) map[aKey] = num
+    }
+  })
+  return map
+})
+
+const hoveredCiteIdx = ref<number | null>(null)
+
+watch(hoveredCiteIdx, (val) => {
+  for (const root of [proseRef.value, proseEnRef.value]) {
+    if (!root) continue
+    const chips = root.querySelectorAll('.wikilink-chip[data-cite-idx]')
+    chips.forEach((node) => {
+      const idxVal = Number(node.getAttribute('data-cite-idx') || 0)
+      if (val !== null && idxVal === val) {
+        node.classList.add('is-cite-active')
+      } else {
+        node.classList.remove('is-cite-active')
+      }
+    })
+  }
+})
+
+function handleProseMouseOver(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  const chip = target?.closest('.wikilink-chip[data-cite-idx]') as HTMLElement | null
+  if (chip) {
+    const num = Number(chip.getAttribute('data-cite-idx') || 0)
+    hoveredCiteIdx.value = num > 0 ? num : null
+  } else if (hoveredCiteIdx.value !== null) {
+    hoveredCiteIdx.value = null
+  }
+}
 
 const answerHeadings = computed<Array<{ level: number; text: string }>>(() => {
   const md = String(result.value?.answer || '')
@@ -551,20 +702,24 @@ function resetToHome() {
   activeQuery.value = ''
   result.value = null
   errorMsg.value = ''
+  hoveredCiteIdx.value = null
   drawerVisible.value = false
 }
 
 function runChip(text: string) {
   question.value = text
-  handleSearch(text)
+  handleSearch(text, bilingualMode.value)
 }
 
-async function handleSearch(overrideQuery?: string) {
+async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean) {
   const q = (overrideQuery ?? question.value).trim()
   if (!q) {
     ElMessage.warning('请输入要查询的法规问题或条款号')
     return
   }
+  const useBilingual = overrideBilingual !== undefined ? overrideBilingual : bilingualMode.value
+  bilingualMode.value = useBilingual
+
   // 取消前一次尚未结束的流式请求
   stopStreaming()
   const controller = new AbortController()
@@ -573,9 +728,12 @@ async function handleSearch(overrideQuery?: string) {
   activeQuery.value = q
   loading.value = true
   streaming.value = true
-  statusText.value = '正在检索企业内部法规库并核对原件条款...'
+  statusText.value = useBilingual
+    ? '正在检索企业内部法规库并并行生成中英文结论...'
+    : '正在检索企业内部法规库并核对原件条款...'
   errorMsg.value = ''
   result.value = null
+  hoveredCiteIdx.value = null
   drawerVisible.value = false
 
   try {
@@ -590,15 +748,28 @@ async function handleSearch(overrideQuery?: string) {
           loading.value = false
           result.value = {
             ...meta,
+            bilingual: Boolean(meta?.bilingual ?? useBilingual),
             answer: '',
+            answer_en: '',
             cited_pages: [],
           }
         },
-        onDelta: (chunk) => {
+        onDelta: (chunk, lang) => {
           if (!result.value) {
-            result.value = { answer: '', retrieved_pages: [], cited_pages: [], raw_drilldown: { hits: [] } }
+            result.value = {
+              bilingual: useBilingual,
+              answer: '',
+              answer_en: '',
+              retrieved_pages: [],
+              cited_pages: [],
+              raw_drilldown: { hits: [] },
+            }
           }
-          result.value.answer += chunk
+          if (lang === 'en') {
+            result.value.answer_en = (result.value.answer_en || '') + chunk
+          } else {
+            result.value.answer = (result.value.answer || '') + chunk
+          }
         },
         onDone: (finalData) => {
           result.value = finalData
@@ -611,7 +782,8 @@ async function handleSearch(overrideQuery?: string) {
           loading.value = false
         },
       },
-      controller.signal
+      controller.signal,
+      useBilingual
     )
   } catch (err: any) {
     if (err?.name !== 'AbortError') {
@@ -817,14 +989,24 @@ function handleDrawerProseClick(e: MouseEvent) {
   resolveAndOpenWikilink(e, true)
 }
 
-async function copyAnswer() {
-  if (!result.value?.answer) return
+async function copyText(text: string, okMsg: string) {
+  if (!text) return
   try {
-    await navigator.clipboard.writeText(result.value.answer)
-    ElMessage.success('已复制回答内容')
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(okMsg)
   } catch {
     ElMessage.info('请手动选中正文复制')
   }
+}
+
+async function copyAnswer() {
+  if (!result.value?.answer) return
+  if (isBilingualResult.value && result.value?.answer_en) {
+    const merged = `【中文解答】\n${result.value.answer}\n\n---\n\n【English Answer】\n${result.value.answer_en}`
+    await copyText(merged, '已复制中英文双语结论')
+    return
+  }
+  await copyText(result.value.answer, '已复制回答内容')
 }
 
 defineExpose({ resetToHome })
@@ -841,6 +1023,9 @@ defineExpose({ resetToHome })
 .portal-page.has-result {
   max-width: 1320px;
   padding-top: 18px;
+}
+.portal-page.has-result.is-bilingual {
+  max-width: 1520px;
 }
 
 .hero-head {
@@ -954,8 +1139,14 @@ defineExpose({ resetToHome })
   background: #eff6ff;
   color: #2563eb;
 }
+.search-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .search-btn {
-  padding: 9px 22px;
+  padding: 9px 20px;
   border-radius: 999px;
   border: none;
   background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
@@ -966,6 +1157,37 @@ defineExpose({ resetToHome })
   flex-shrink: 0;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
   transition: transform 0.14s, box-shadow 0.14s, opacity 0.14s;
+}
+.search-btn-bilingual {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid #bfdbfe;
+  background: #f8fbff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.search-btn-bilingual:hover,
+.search-btn-bilingual.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1e40af;
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.28);
+  transform: translateY(-1px);
+}
+.bi-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
 }
 .search-btn:hover:not(:disabled) {
   transform: translateY(-1px);
@@ -1091,6 +1313,9 @@ defineExpose({ resetToHome })
 @media (max-width: 640px) {
   .hero-title { font-size: 26px; }
   .scenario-grid { grid-template-columns: 1fr; }
+  .search-btn { padding: 8px 13px; font-size: 12.5px; }
+  .search-btn-bilingual { padding: 7px 10px; font-size: 12px; }
+  .bi-badge { display: none; }
 }
 .prose.is-streaming::after {
   content: '▍';
@@ -1162,10 +1387,125 @@ defineExpose({ resetToHome })
   color: #475569;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding-bottom: 12px;
   margin-bottom: 16px;
   border-bottom: 1px solid #f1f5f9;
+}
+.meta-line-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bilingual-layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  flex-shrink: 0;
+}
+.bi-toggle-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.bi-toggle-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+/* Bilingual Comparison Grid */
+.bilingual-grid {
+  display: grid;
+  gap: 16px;
+}
+.bilingual-grid.is-side {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.bilingual-grid.is-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.bilingual-pane {
+  min-width: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 18px 16px;
+  background: #fcfdff;
+}
+.bilingual-pane.pane-en {
+  background: #fafaff;
+  border-color: #e0e7ff;
+}
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #eef2f7;
+}
+.pane-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.pane-lang-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.pane-lang-tag.tag-zh {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.pane-lang-tag.tag-en {
+  background: #e0e7ff;
+  color: #4338ca;
+}
+.pane-lang-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.pane-copy-btn {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.pane-copy-btn:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+.prose-en {
+  font-size: 14.5px;
+  line-height: 1.76;
+}
+@media (max-width: 1120px) {
+  .bilingual-grid.is-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .status-dot {
   width: 8px;
@@ -1265,11 +1605,16 @@ defineExpose({ resetToHome })
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.side-source-item:hover {
-  border-color: #93c5fd;
+.side-source-item:hover,
+.side-source-item.is-linked-hover {
+  border-color: #3b82f6;
   background: #eff6ff;
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 4px 14px -4px rgba(37, 99, 235, 0.24);
+}
+.side-source-item.is-linked-hover .side-source-idx {
+  background: #2563eb;
+  color: #ffffff;
 }
 .side-source-idx {
   width: 20px;
