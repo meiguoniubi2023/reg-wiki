@@ -192,7 +192,7 @@
               v-if="result.answer"
               ref="proseRef"
               class="prose markdown-body"
-              :class="{ 'is-streaming': streaming }"
+              :class="{ 'is-streaming': streaming && result.phase !== 'translating_en' }"
               v-html="renderWikiMarkdown(result.answer, citationIndexMap)"
               @click="handleProseClick"
               @mouseover="handleProseMouseOver"
@@ -227,7 +227,7 @@
             />
             <div v-else-if="streaming" class="pane-en-waiting">
               <div class="pane-en-wait-note">
-                {{ result.phase === 'translating_en' ? '正在按权威中文 1:1 镜像流式译为英文...' : '等待权威中文定稿后，立即 1:1 镜像英译以保证结构与引用严格对齐...' }}
+                {{ (result.phase === 'streaming_bilingual' || result.phase === 'translating_en') ? '首段中文已就绪，正在 1:1 镜像流式译为英文...' : '中文首段生成中，首段就绪后立即同步镜像英译...' }}
               </div>
               <el-skeleton :rows="4" animated style="margin: 10px 0;" />
             </div>
@@ -738,7 +738,7 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
   loading.value = true
   streaming.value = true
   statusText.value = useBilingual
-    ? '正在检索企业内部法规库并并行生成中英文结论...'
+    ? '正在检索企业内部法规库并准备中英文同步流式解答...'
     : '正在检索企业内部法规库并核对原件条款...'
   errorMsg.value = ''
   result.value = null
@@ -757,12 +757,13 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
           loading.value = false
           const prevAnswer = result.value?.answer || ''
           const prevAnswerEn = result.value?.answer_en || ''
+          const prevCited = Array.isArray(result.value?.cited_pages) ? result.value.cited_pages : []
           result.value = {
             ...meta,
             bilingual: Boolean(meta?.bilingual ?? useBilingual),
             answer: typeof meta?.answer === 'string' ? meta.answer : prevAnswer,
             answer_en: typeof meta?.answer_en === 'string' ? meta.answer_en : prevAnswerEn,
-            cited_pages: Array.isArray(meta?.cited_pages) ? meta.cited_pages : [],
+            cited_pages: Array.isArray(meta?.cited_pages) ? meta.cited_pages : prevCited,
           }
         },
         onDelta: (chunk, lang) => {

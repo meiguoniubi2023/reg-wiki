@@ -80,6 +80,8 @@ def get_admin_config() -> Dict[str, Any]:
         "max_concurrent_llm_queries": settings.max_concurrent_llm_queries,
         "daily_llm_call_limit": settings.daily_llm_call_limit,
         "daily_token_budget": settings.daily_token_budget,
+        "audit_log_enabled": bool(settings.audit_log_enabled),
+        "audit_retention_days": int(settings.audit_retention_days or 0),
         "daily_usage": get_daily_usage_snapshot(settings.vault_path),
     }
 
@@ -109,6 +111,10 @@ def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
         val = getattr(req, field_name, None)
         if val is not None:
             setattr(settings, field_name, int(val))
+    if req.audit_log_enabled is not None:
+        settings.audit_log_enabled = bool(req.audit_log_enabled)
+    if req.audit_retention_days is not None:
+        settings.audit_retention_days = int(req.audit_retention_days)
 
     env_lines = [
         "# 仅存非敏感运行时参数；密钥统一从系统环境变量 ARK_API_KEY 动态读取，严禁明文写入文件",
@@ -132,6 +138,8 @@ def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
         f"MAX_CONCURRENT_LLM_QUERIES={settings.max_concurrent_llm_queries}",
         f"DAILY_LLM_CALL_LIMIT={settings.daily_llm_call_limit}",
         f"DAILY_TOKEN_BUDGET={settings.daily_token_budget}",
+        f"AUDIT_LOG_ENABLED={'true' if settings.audit_log_enabled else 'false'}",
+        f"AUDIT_RETENTION_DAYS={settings.audit_retention_days}",
     ]
     settings.env_file_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
     return {
@@ -147,6 +155,10 @@ def read_vault_file(vault_root: Path, rel_path: str) -> Dict[str, Any]:
     target, norm_rel = resolve_vault_rel(vault_root, rel_path)
     if norm_rel == ".snapshots" or norm_rel.startswith(".snapshots/"):
         raise ForbiddenPathError("系统内部编译快照目录 (.snapshots/) 禁止直接访问。")
+    if norm_rel == ".audit" or norm_rel.startswith(".audit/"):
+        raise ForbiddenPathError("系统使用审计日志目录 (.audit/) 禁止直接访问。")
+    if norm_rel == ".index" or norm_rel.startswith(".index/"):
+        raise ForbiddenPathError("系统内部索引与账本目录 (.index/) 禁止直接访问。")
     if not target.exists() or not target.is_file():
         raise ResourceNotFoundError(f"文件不存在：{rel_path}")
     text = target.read_text(encoding="utf-8")

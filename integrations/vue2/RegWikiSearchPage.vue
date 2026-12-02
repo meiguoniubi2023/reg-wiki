@@ -210,7 +210,7 @@
                 v-if="result.answer"
                 ref="proseRef"
                 class="rw-prose rw-markdown-body"
-                :class="{ 'rw-is-streaming': streaming }"
+                :class="{ 'rw-is-streaming': streaming && result.phase !== 'translating_en' }"
                 v-html="renderMarkdown(result.answer, citationIndexMap)"
                 @click="handleProseClick"
                 @mouseover="handleProseMouseOver"
@@ -250,7 +250,7 @@
               />
               <div v-else-if="streaming" class="rw-pane-en-waiting">
                 <div class="rw-pane-en-wait-note">
-                  {{ result.phase === 'translating_en' ? '正在按权威中文 1:1 镜像流式译为英文...' : '等待权威中文定稿后，立即 1:1 镜像英译以保证结构与引用严格对齐...' }}
+                  {{ (result.phase === 'streaming_bilingual' || result.phase === 'translating_en') ? '首段中文已就绪，正在 1:1 镜像流式译为英文...' : '中文首段生成中，首段就绪后立即同步镜像英译...' }}
                 </div>
                 <div class="rw-skeleton" style="margin: 10px 0;">
                   <div class="rw-sk-line rw-sk-w80" />
@@ -853,6 +853,11 @@ export default {
       type: String,
       default: DEFAULT_API_BASE,
     },
+    // 可选：透传当前登录人姓名/工号/部门给使用审计日志（不传时仅记录客户端 IP，100% 兼容旧接入）
+    userLabel: {
+      type: String,
+      default: '',
+    },
   },
   data() {
     const scenarioCards = [
@@ -1196,6 +1201,16 @@ export default {
       this.question = text
       this.handleSearch(text, this.bilingualMode)
     },
+    buildAuditHeaders(extra) {
+      const headers = Object.assign({}, extra || {}, {
+        'X-RegWiki-Source': 'vue2_embed',
+      })
+      const u = String(this.userLabel || '').trim()
+      if (u) {
+        headers['X-RegWiki-User'] = encodeURIComponent(u.slice(0, 64))
+      }
+      return headers
+    },
     async nativeFetchJson(path) {
       const resp = await window.fetch(this.apiUrl(path), {
         method: 'GET',
@@ -1231,7 +1246,7 @@ export default {
       this.loading = true
       this.streaming = true
       this.statusText = useBilingual
-        ? '正在检索企业内部法规库并并行生成中英文结论...'
+        ? '正在检索企业内部法规库并准备中英文同步流式解答...'
         : '正在检索企业内部法规库并核对原件条款...'
       this.errorMsg = ''
       this.result = null
@@ -1243,10 +1258,10 @@ export default {
           method: 'POST',
           mode: 'cors',
           credentials: 'omit',
-          headers: {
+          headers: this.buildAuditHeaders({
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
-          },
+          }),
           body: JSON.stringify({
             question: q,
             include_repealed: false,
@@ -1302,11 +1317,12 @@ export default {
             this.loading = false
             const prevAns = this.result && this.result.answer ? this.result.answer : ''
             const prevAnsEn = this.result && this.result.answer_en ? this.result.answer_en : ''
+            const prevCited = this.result && Array.isArray(this.result.cited_pages) ? this.result.cited_pages : []
             this.result = Object.assign({}, payload, {
               bilingual: payload && payload.bilingual !== undefined ? Boolean(payload.bilingual) : useBilingual,
               answer: payload && typeof payload.answer === 'string' ? payload.answer : prevAns,
               answer_en: payload && typeof payload.answer_en === 'string' ? payload.answer_en : prevAnsEn,
-              cited_pages: payload && Array.isArray(payload.cited_pages) ? payload.cited_pages : [],
+              cited_pages: payload && Array.isArray(payload.cited_pages) ? payload.cited_pages : prevCited,
             })
           } else if (eventName === 'delta') {
             if (!this.result) {

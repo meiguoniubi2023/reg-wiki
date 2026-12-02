@@ -81,7 +81,35 @@ class ConfigUpdateRequest(BaseModel):
     max_concurrent_llm_queries: Optional[int] = Field(None, ge=0, le=200)
     daily_llm_call_limit: Optional[int] = Field(None, ge=0, le=1000000)
     daily_token_budget: Optional[int] = Field(None, ge=0, le=1000000000)
+    audit_log_enabled: Optional[bool] = None
+    audit_retention_days: Optional[int] = Field(None, ge=0, le=3650)
 
 
 class AdminLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, description="管理员口令")
+
+
+class WritebackDraftRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    answer_md: str = Field(..., min_length=1)
+    cited_paths: List[str] = Field(default_factory=list)
+    target_category: str = Field("syntheses", description="syntheses | comparisons")
+    merge_target_path: Optional[str] = None
+
+
+class WritebackCommitRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    category: str = Field("syntheses", description="syntheses | comparisons")
+    body_md: str = Field(..., min_length=1)
+    sources: List[str] = Field(..., min_length=1)
+    aliases: List[str] = Field(default_factory=list)
+    subtype: str = Field("guide", max_length=40)
+    merge_target_path: Optional[str] = None
+    derived_from_pages: List[str] = Field(default_factory=list)
+    question: str = Field("", max_length=500)
+    sync_vectors: bool = True
+
+
+class WritebackAliasRequest(BaseModel):
+    page_path: str = Field(..., min_length=1)
+    aliases: List[str] = Field(..., min_length=1)

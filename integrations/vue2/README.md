@@ -22,9 +22,13 @@ const DEFAULT_API_BASE = '/regwiki-api'
 const DEFAULT_API_BASE = 'http://192.168.0.108:8000'
 ```
 
-也支持在路由/父组件中通过 prop 动态覆盖：
+也支持在路由/父组件中通过 prop 动态覆盖（并可选透传当前业务系统登录人姓名/工号到 RegWiki 使用审计看板）：
 ```html
+<!-- 仅指定地址（默认自动标记来源为 vue2_embed 并记录客户端 IP） -->
 <RegWikiSearchPage api-base="/regwiki-api" />
+
+<!-- 可选：透传当前登录人标识，管理后台「使用监控与审计」即可同屏展示“用户标识 + IP” -->
+<RegWikiSearchPage api-base="/regwiki-api" :user-label="currentUser.name" />
 ```
 
 ### 2. HTTPS 业务系统的 Nginx 透传配置参考（务必关闭缓冲以保留打字机流式效果）

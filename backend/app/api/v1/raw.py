@@ -4,13 +4,18 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from app.core.auth import require_admin
 from app.core.config import settings
 from app.core.exceptions import BadRequestError
 from app.repositories.vault_repo import list_raw_sources
+from app.services.audit_service import (
+    extract_request_audit_context,
+    record_admin_audit,
+    record_download_audit,
+)
 from app.services.ingest_service import ingest_file_bytes
 from app.services.raw_service import (
     delete_raw_source,
@@ -61,14 +66,25 @@ async def api_detect_raw_version(files: List[UploadFile] = File(...)) -> Dict[st
 
 @router.delete("/raw", dependencies=[Depends(require_admin)])
 def api_delete_raw(
+    request: Request,
     path: str = Query(...),
     cleanup_exclusive_wiki: bool = Query(False),
 ) -> Dict[str, Any]:
-    return delete_raw_source(settings.vault_path, path, cleanup_exclusive_wiki=cleanup_exclusive_wiki)
+    res = delete_raw_source(settings.vault_path, path, cleanup_exclusive_wiki=cleanup_exclusive_wiki)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="delete_raw",
+        status="ok",
+        target=path,
+        detail=f"cleanup_exclusive_wiki={cleanup_exclusive_wiki}",
+    )
+    return res
 
 
 @router.post("/ingest", dependencies=[Depends(require_admin)])
 async def api_ingest(
+    request: Request,
     files: List[UploadFile] = File(...),
     replace_map: Optional[str] = Form(default=None),
 ) -> Dict[str, Any]:
@@ -142,10 +158,38 @@ async def api_ingest(
             results.append({"ok": True, **res})
         except Exception as e:
             results.append({"ok": False, "filename": fname, "error": str(e)})
+    ok_names = [str(r.get("original_filename") or r.get("raw_path") or "") for r in results if r.get("ok")]
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="ingest",
+        status="ok" if ok_names else "failed",
+        target=", ".join(ok_names[:5]),
+        detail=f"共上传 {len(results)} 份，成功 {len(ok_names)} 份",
+    )
     return {"results": results}
 
 
 @router.get("/raw-download")
-def api_raw_download(path: str = Query(...)) -> FileResponse:
-    target = resolve_raw_download_file(settings.vault_path, path)
+def api_raw_download(request: Request, path: str = Query(...)) -> FileResponse:
+    ctx = extract_request_audit_context(request)
+    try:
+        target = resolve_raw_download_file(settings.vault_path, path)
+    except Exception as exc:
+        record_download_audit(
+            settings.vault_path,
+            ctx,
+            raw_path=path,
+            filename="",
+            status="error",
+            error_msg=str(exc),
+        )
+        raise
+    record_download_audit(
+        settings.vault_path,
+        ctx,
+        raw_path=path,
+        filename=target.name,
+        status="ok",
+    )
     return FileResponse(path=str(target), filename=target.name)

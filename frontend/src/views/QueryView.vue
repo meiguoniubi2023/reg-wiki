@@ -33,9 +33,20 @@
         <template #header>
           <div class="flex-between">
             <span class="card-title">问答结果（点击正文蓝色引用标签可查看依据与原件）</span>
-            <el-tag size="small" type="info">
-              参考上下文：{{ result.used_tokens }} / {{ result.token_budget }} 词元
-            </el-tag>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <el-tag size="small" type="info">
+                参考上下文：{{ result.used_tokens }} / {{ result.token_budget }} 词元
+              </el-tag>
+              <el-button
+                v-if="canWriteback"
+                size="small"
+                type="success"
+                plain
+                @click="writebackVisible = true"
+              >
+                沉淀为专题百科 ↗
+              </el-button>
+            </div>
           </div>
         </template>
 
@@ -196,16 +207,31 @@
       </el-card>
     </el-col>
   </el-row>
+
+  <!-- White-box Knowledge Write-Back Review Dialog -->
+  <WritebackDialog
+    v-model="writebackVisible"
+    :question="result?.question || question"
+    :answer-md="result?.answer || ''"
+    :cited-paths="writebackCitedPaths"
+    @committed="onWritebackCommitted"
+  />
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api } from '../api'
+import { api, type WritebackCommitResult } from '../api'
+import WritebackDialog from '../components/WritebackDialog.vue'
 import { renderWikiMarkdown } from '../utils/markdown'
 import { formatCategory, formatConfidence, formatStatus } from '../utils/labels'
 
-const emit = defineEmits<{ (e: 'open-wiki', path: string): void }>()
+const props = defineProps<{ initialQuestion?: string }>()
+const emit = defineEmits<{
+  (e: 'open-wiki', path: string): void
+  (e: 'refresh-status'): void
+  (e: 'consumed-initial'): void
+}>()
 
 const question = ref('')
 const includeRepealed = ref(false)
@@ -213,6 +239,41 @@ const loading = ref(false)
 const result = ref<any>(null)
 const inspectedPage = ref<any>(null)
 const inspectedBody = ref('')
+const writebackVisible = ref(false)
+
+const writebackCitedPaths = computed<string[]>(() => {
+  if (!result.value) return []
+  const pages = (result.value.cited_pages?.length ? result.value.cited_pages : result.value.retrieved_pages) || []
+  return pages.map((p: any) => String(p.path || '')).filter(Boolean)
+})
+
+const canWriteback = computed(() => Boolean(result.value?.answer && writebackCitedPaths.value.length > 0))
+
+function onWritebackCommitted(res: WritebackCommitResult) {
+  emit('refresh-status')
+  if (res.path) {
+    emit('open-wiki', res.path)
+  }
+}
+
+function applyInitialQuestion(q?: string) {
+  const clean = (q || '').trim()
+  if (!clean) return
+  question.value = clean
+  emit('consumed-initial')
+  handleQuery()
+}
+
+watch(
+  () => props.initialQuestion,
+  (val) => {
+    if (val) applyInitialQuestion(val)
+  }
+)
+
+onMounted(() => {
+  if (props.initialQuestion) applyInitialQuestion(props.initialQuestion)
+})
 
 async function handleQuery() {
   if (!question.value.trim()) {

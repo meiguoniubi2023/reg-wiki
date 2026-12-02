@@ -55,6 +55,10 @@
           <el-icon><ChatDotRound /></el-icon>
           <span>问答效果测试</span>
         </el-menu-item>
+        <el-menu-item index="audit">
+          <el-icon><DataAnalysis /></el-icon>
+          <span>使用监控与审计</span>
+        </el-menu-item>
         <el-menu-item index="settings">
           <el-icon><Setting /></el-icon>
           <span>系统与模型配置</span>
@@ -115,7 +119,16 @@
         />
         <QueryView
           v-else-if="adminTab === 'query'"
+          :initial-question="queryJumpQuestion"
           @open-wiki="jumpToWikiInAdmin"
+          @refresh-status="loadStatus"
+          @consumed-initial="queryJumpQuestion = ''"
+        />
+        <AuditView
+          v-else-if="adminTab === 'audit'"
+          @jump-query="jumpToQueryInAdmin"
+          @jump-pipeline="adminTab = 'pipeline'"
+          @refresh-status="loadStatus"
         />
         <SettingsView
           v-else
@@ -168,6 +181,7 @@ import PipelineView from './views/PipelineView.vue'
 import RawLibraryView from './views/RawLibraryView.vue'
 import WikiBrowserView from './views/WikiBrowserView.vue'
 import QueryView from './views/QueryView.vue'
+import AuditView from './views/AuditView.vue'
 import SettingsView from './views/SettingsView.vue'
 
 const appMode = ref<'portal' | 'admin'>('portal')
@@ -183,6 +197,7 @@ const passwordInputRef = ref<{ focus?: () => void } | null>(null)
 const { status, refreshStatus: loadStatus } = useVaultStatus()
 const wikiJumpPath = ref('')
 const rawJumpPath = ref('')
+const queryJumpQuestion = ref('')
 const portalSearchRef = ref<InstanceType<typeof SearchPortalView> | null>(null)
 
 const adminHeaderTitle = computed(() => {
@@ -191,6 +206,7 @@ const adminHeaderTitle = computed(() => {
     raw: '原始文件库（查看原件 / 全文精确检索 / 查看关联百科）',
     wiki: '法规百科与质检（分类浏览、在线修改与质量巡检）',
     query: '问答效果测试（管理员召回明细诊断视图）',
+    audit: '使用监控与审计（搜索记录 / 活跃 IP / 知识库盲区 / CSV 导出）',
     settings: '系统与模型配置',
   }
   return map[adminTab.value] || ''
@@ -267,6 +283,7 @@ function backToPortal() {
 }
 
 function onSelectAdminTab(index: string) {
+  queryJumpQuestion.value = ''
   adminTab.value = index
 }
 
@@ -278,6 +295,11 @@ function jumpToWikiInAdmin(path: string) {
 function jumpToRawInAdmin(path: string) {
   rawJumpPath.value = path
   adminTab.value = 'raw'
+}
+
+function jumpToQueryInAdmin(q: string) {
+  queryJumpQuestion.value = q
+  adminTab.value = 'query'
 }
 
 onMounted(() => {

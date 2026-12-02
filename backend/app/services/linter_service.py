@@ -9,6 +9,7 @@ from app.repositories.vault_repo import (
     append_daily_log,
     list_wiki_pages,
     now_timestamp,
+    read_frontmatter_header_only,
 )
 
 REQUIRED_FRONTMATTER_KEYS = ["title", "type", "sources", "updated", "confidence"]
@@ -83,9 +84,12 @@ def run_structural_lint(vault_root: Path) -> Dict[str, Any]:
                 }
             )
 
+        is_writeback = str(meta.get("origin") or "").strip() == "query_writeback"
+        page_updated = str(meta.get("updated") or "").strip()[:10]
         for src in p["sources"]:
             src_clean = src.lstrip("/\\").replace("\\", "/")
-            if not (vault_root / src_clean).exists():
+            src_path = vault_root / src_clean
+            if not src_path.exists():
                 issues.append(
                     {
                         "kind": "missing_raw_source",
@@ -95,6 +99,42 @@ def run_structural_lint(vault_root: Path) -> Dict[str, Any]:
                         "detail": f"悬空原件引用：来源文件 `{src_clean}` 已不存在（可能原件已被删除）",
                     }
                 )
+            elif is_writeback:
+                try:
+                    raw_meta = read_frontmatter_header_only(src_path)
+                    ver_status = str(raw_meta.get("version_status") or "active").strip()
+                    superseded_by = str(raw_meta.get("superseded_by") or "").strip()
+                    supersedes = str(raw_meta.get("supersedes") or "").strip()
+                    ingested_date = str(raw_meta.get("ingested_at") or "").strip()[:10]
+                    if ver_status == "superseded":
+                        issues.append(
+                            {
+                                "kind": "stale_writeback_source",
+                                "severity": "high",
+                                "page": p["path"],
+                                "title": p["title"],
+                                "detail": (
+                                    f"问答回补专题页依赖的原件 `{src_clean}` 已被新版替代"
+                                    + (f"（新版：`{superseded_by}`）" if superseded_by else "")
+                                    + "，请复核并更新本页结论"
+                                ),
+                            }
+                        )
+                    elif supersedes and page_updated and ingested_date and ingested_date > page_updated:
+                        issues.append(
+                            {
+                                "kind": "stale_writeback_source",
+                                "severity": "medium",
+                                "page": p["path"],
+                                "title": p["title"],
+                                "detail": (
+                                    f"问答回补专题页关联的原件 `{src_clean}` 已于 {ingested_date} 发生修订更新"
+                                    f"（晚于专题页更新日期 {page_updated}），建议复核专题页结论"
+                                ),
+                            }
+                        )
+                except Exception:
+                    pass
 
     for p in pages:
         if p["category"] != "summaries" and inbound_counts.get(p["title"], 0) == 0:

@@ -1,7 +1,7 @@
 # RegWiki 企业法规知识库 — 系统设计文档
 
-> **文档状态**：与当前仓库代码 100% 实时同步（v0.9.0 白盒编译规划与质量审计回滚 + 文档版本生命周期 + Vue 2 独立集成 + 4 层防刷熔断版）  
-> **最后更新**：2026-11-29  
+> **文档状态**：与当前仓库代码 100% 实时同步（v0.12.0 企业级可控知识回补 + 多人使用监控与搜索审计 + 双语块级流水线同步流式翻译 + 白盒编译审计回滚版）  
+> **最后更新**：2026-12-02  
 > **配套文档**：[需求规格与变更日志 (REQUIREMENTS.md)](./REQUIREMENTS.md) ｜ [项目分享与宣讲指南 (PRESENTATION.md)](./PRESENTATION.md)
 
 ---
@@ -113,14 +113,17 @@ reg-wiki-Antigravity/
 │   │   │   ├── linter_service.py    # 7 项确定性结构校验（含断源检测）+ 可选 LLM 语义巡检服务
 │   │   │   ├── indexer_service.py   # Step 4: BM25Plus + 2跳图 + 哈希增量向量与 RRF 融合服务
 │   │   │   ├── drilldown_service.py # Layer 1 原始表条款归一化/跨 Sheet 1 跳联查 + PDF 法条按页摘录服务
-│   │   │   ├── query_service.py     # Step 5: 口语路由(大库 Top 35 初筛) + 热点缓存 + SSE 流式 + 死链自愈问答服务
+│   │   │   ├── query_service.py     # Step 5: 口语路由(大库 Top 35 初筛) + 热点缓存 + 双语块级流水线 SSE + 死链自愈问答服务
+│   │   │   ├── writeback_service.py # LLMWiki 可控知识回补：问答沉淀专题/对比页(溯源继承+锚点核验+快照)与 0 Token 别名回补
+│   │   │   ├── audit_service.py     # 多人使用监控与搜索审计服务（vault/.audit/ 按日 JSONL、聚合洞察、防公式注入 CSV 导出）
 │   │   │   └── wiki_service.py      # 脱敏状态、非敏感配置热更新、文件写保护与 Wiki 页面安全删除
 │   │   └── api/v1/              # [薄 HTTP 表现层]（按业务域拆分路由）
 │   │       ├── router.py        # /api 路由汇总挂载
 │   │       ├── system.py        # /status, /auth/*, /init, /config, /test-models
 │   │       ├── raw.py           # /raw, /raw/detail, /raw/search, /raw/detect-version, /ingest, /raw-download, DELETE /raw
 │   │       ├── wiki.py          # /compile, /index, /graph, /lint, /wiki/pages, /wiki/logs, /file, DELETE /wiki/page
-│   │       └── query.py         # /query, /query/stream (SSE + 4 层限流守护)
+│   │       ├── query.py         # /query, /query/stream (SSE + 4 层限流守护 + 审计埋点)
+│   │       └── audit.py         # /audit/summary, /audit/events, /audit/export (管理员鉴权)
 │   └── tests/
 │       ├── test_pipeline.py     # 核心全链路 pytest 自动化测试套件
 │       └── test_qa_regression.py # 越权/横幅Excel/BM25Plus/OCR/CORS/版本替代/200原件800百科压测永久回归门禁
@@ -227,6 +230,10 @@ updated: "YYYY-MM-DD"
      * **Excel 明细跨表联查**：双向归一化中英文条款号（`第十二条`/`第12条` ⇄ `Art.12`/`Art.12a`，精确词边界防误中 `Art.120`）及中英双语关键词（`PFAS`/`DPP` + `jieba`），跨全部 Sheet 提取匹配行并执行 **1 跳跨表关联**（超过 25 行透明提示截断）。
      * **PDF 法条按页下钻**：从纯文本 PDF 精准提取跨页 `Article N` / `第N条` 原文段落及 `[Page N]` 页码。
   5. **防幻觉上下文拼装与原生 SSE 流式输出**：剥离内部 YAML Frontmatter（仅在废止/未生效/口径冲突时注入自然中文警示），按 `token_budget` 优先装入下钻明细 + 完整百科；通过 `POST /api/query/stream` 以 `status → meta → delta → done` 推送（~2 秒先下发依据胶囊，首字 2~3 秒流式打字机呈现），生成后自动归并修复模型改写过的 `[[Wikilink]]` 并剥离死链。
+  6. **双语段落/块级流水线同步流式翻译（`bilingual=true`, v0.10.3）**：
+     * **Markdown 安全分块器（`_MarkdownBlockSplitter`）**：随权威中文流式输出按行切分安全翻译块（标题绑定紧邻正文、整张 GFM 表格与围栏代码块绝不腰斩、超长连续列表在列表项边界安全切分、精确保留块间分隔符）；
+     * **全局单调引用锁定（`_TranslationCitationRegistry`）**：逐块归一化并**只追加、不重排**地合并 `locked_cited_pages`，通过增量 `meta(phase="streaming_bilingual")`（刻意省略 `answer`/`answer_en` 防止覆写实时流）提前向前端推送右侧序号，中文定稿后再下发 `meta(phase="translating_en", answer=fixed_zh_locked)`；英文译文全程以不可变 `[[CITE_N]]` 占位符保护并经尾部回溯缓冲实时还原，前端英文栏统一渲染为纯英文 **`③ Ref.3`**（悬停展示完整原始标题且三方高亮联动）；
+     * **有序并发英译（`asyncio.Semaphore(2)`）**：中文首段完成（约 1.5–2.5 秒）即刻启动英文流式推送，后续块在后台最多 2 路并发预译，由独立的有序发射器严格按 `Block 0 → 1 → 2` 顺序推流至统一 `sse_queue`，实现左右双栏同步打字、100% 结构与表格 1:1 镜像及右侧零跳号；任意块失败自动标记 `had_stream_error` 阻止污染 10 分钟热点缓存。
 
 ### 5.4 安全删除与防误删机制
 * `DELETE /api/raw`：删除 `raw/*.md`、对应 `raw/files/` 二进制原件与 Word 拼接留档图；开启 `cleanup_exclusive_wiki=true` 时，自动删除**仅由该文件独占生成**的 Wiki 页面，多来源共用页面仅摘除该来源引用并自动重算 `confidence`；同步重建 `index.md`、轻量索引与 `error_book.md`（Lint 新增 `missing_raw_source` 断源校验）。
@@ -248,8 +255,18 @@ updated: "YYYY-MM-DD"
   3. 全局并发槽位保护（`MAX_CONCURRENT_LLM_QUERIES=6`）；
   4. 持久化每日账本 `vault/.index/usage_daily.json`（`.tmp` 原子替换 + 跨天懒重置），超 `DAILY_LLM_CALL_LIMIT=800` 或 `DAILY_TOKEN_BUDGET=2000000` 自动触发 HTTP `429` 熔断（已缓存问题与原文浏览不受影响）。
   * 上述限额与上传限额（`MAX_RAW_DOCS=200` / `MAX_UPLOAD_BATCH=20` / `MAX_UPLOAD_FILE_MB=50`）共 9 项均支持 `POST /api/config` **内存热生效 + 同步写回 `backend/.env`**。
-* **管理后台轻量口令锁（`core/auth.py`）**：严格从操作系统环境变量 `ADMIN_PASSWORD` 读取口令（未配置时默认开放），签发 24 小时 HMAC-SHA256 无状态 `X-Admin-Token`，保护全部写操作与 `/api/config`，同时保持员工前台搜索、原文预览与下载免登录。
-* **彻底跨域放行与 Vue 2 独立集成**：`main.py` 配置标准无凭证 `allow_origins=["*"]`、`expose_headers=["Content-Disposition"]` 与 Starlette 原生 `allow_private_network=True`（放行 Chrome PNA 预检）；`integrations/vue2/RegWikiSearchPage.vue` 采用纯 Vue 2 Options API、零外部依赖与原生 `window.fetch` SSE 消费，与主站 `SearchPortalView.vue` 保持严格双端同步。
+* **管理后台轻量口令锁（`core/auth.py`）**：严格从操作系统环境变量 `ADMIN_PASSWORD` 读取口令（未配置时默认开放），签发 24 小时 HMAC-SHA256 无状态 `X-Admin-Token`，保护全部写操作、`/api/config` 与 `/api/audit/*`，同时保持员工前台搜索、原文预览与下载免登录。
+* **多人使用监控与搜索审计（`audit_service.py`, v0.11.0）**：
+  * **零数据库按日轮转存储**：线程安全追加写入 `vault/.audit/events-YYYY-MM-DD.jsonl`（随 `ops/backup_vault.ps1` 自动备份），写盘失败兜底吞咽绝不阻断搜索；按 `AUDIT_RETENTION_DAYS=90`（可在线热改，0=永久）自动清理过期旧日志。
+  * **全链路低噪音埋点**：记录用户搜索（`client_ip`/`remote_ip`、`source`、`user_label`、完整提问、双语/缓存标识、命中状态 `ok/empty_hit/rate_limited/rejected/aborted/error`、命中百科标题、原件下钻数、耗时、预估 Token、前 120 字摘要）、原件下载（`raw_download`）与后台登录/关键写操作（`admin_action`，严禁落盘口令与密钥明文）。
+  * **严格隔离与运营看板**：`read_vault_file` 对 `.audit/` 与 `.index/` 返回 `403`；管理后台新增「使用监控与审计（`AuditView.vue`）」，通过 `/api/audit/summary`、`/api/audit/events` 与 `/api/audit/export`（UTF-8 BOM + 防 Excel 公式注入）展示核心指标、热门搜索 Top 10、知识库未命中盲区 Top 10、活跃 IP 榜及多维明细筛选。
+* **彻底跨域放行与 Vue 2 独立集成**：`main.py` 配置标准无凭证 `allow_origins=["*"]`、`expose_headers=["Content-Disposition"]` 与 Starlette 原生 `allow_private_network=True`（放行 Chrome PNA 预检）；`integrations/vue2/RegWikiSearchPage.vue` 采用纯 Vue 2 Options API、零外部依赖与原生 `window.fetch` SSE 消费，自动附带 `X-RegWiki-Source: vue2_embed` 并支持可选 `userLabel` prop 透传当前登录人至 `X-RegWiki-User`，与主站 `SearchPortalView.vue` 保持严格双端同步。
+
+### 5.7 企业级 LLMWiki 可控知识回补闭环 (`writeback_service.py`, v0.12.0)
+在企业法规严合规场景下，绝不做“无审核自动写回”，而是通过 **人机协同 + 4 道确定性护栏** 补齐标准 LLMWiki 的复利飞轮：
+1. **通道 A（问答沉淀专题/对比页：`POST /api/wiki/writeback/draft` → `/commit`）**：管理员在后台「问答效果测试（`QueryView.vue`）」或从「使用监控与审计（`AuditView.vue`）」热门榜跳转后，一键起草 `wiki/syntheses/` 或 `wiki/comparisons/` 专题页；后端强制向上继承现行 `raw/*.md` 真实来源（无源拒答直接返回 `400` 禁止回补）、推荐相似既有专题支持增量合并与红绿 Diff、复用 `compile_audit_service` 做零成本事实锚点核验；确认入库前自动备份 `vault/.snapshots/` 回滚快照，写盘标记 `origin: query_writeback` 并同步刷新 `index.md`、BM25/2跳图、可选单页增量向量与缓存清空。
+2. **通道 B（零成本口语别名回补：`POST /api/wiki/writeback/alias`）**：管理员在 `AuditView` 热门搜索/未命中盲区榜一键将员工常用俗称/缩写追加至既有百科 `aliases`（0 Token、绝不改正文、零幻觉风险、BM25 即刻享受 3× 权重加成）。
+3. **通道 C（盲区闭环与过期回补巡检）**：`AuditView` 盲区榜支持一键跳「资料导入与生成」补录缺失法规；`linter_service.py` 新增 `stale_writeback_source` 巡检项，当回补页依赖的底层 `raw/` 发生新版替代（`superseded`）或修订时自动标黄/标红提醒管理员复核。
 
 ---
 

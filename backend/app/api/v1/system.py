@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 
 from app.clients.ark_client import embedding_client, llm_client
 from app.core.auth import (
@@ -17,6 +17,7 @@ from app.core.auth import (
 from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
 from app.schemas.api import AdminLoginRequest, ConfigUpdateRequest
+from app.services.audit_service import extract_request_audit_context, record_admin_audit
 from app.services.init_service import init_vault
 from app.services.wiki_service import get_admin_config, get_system_status, update_non_secret_config
 
@@ -38,12 +39,27 @@ def api_auth_status(x_admin_token: Optional[str] = Header(default=None, alias="X
 
 
 @router.post("/auth/login")
-def api_auth_login(req: AdminLoginRequest) -> Dict[str, Any]:
+def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
+    ctx = extract_request_audit_context(request, default_source="admin")
     if not is_admin_auth_enabled():
         return {"ok": True, "auth_enabled": False, "token": "", "expires_in": 0}
     if not verify_admin_password(req.password):
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="failed",
+            detail="管理员口令校验失败",
+        )
         raise UnauthorizedError("管理员口令不正确，请重新输入")
     token = issue_admin_token(get_configured_admin_password())
+    record_admin_audit(
+        settings.vault_path,
+        ctx,
+        action="admin_login",
+        status="ok",
+        detail="管理员登录成功",
+    )
     return {
         "ok": True,
         "auth_enabled": True,
@@ -68,8 +84,18 @@ def api_get_config() -> Dict[str, Any]:
 
 
 @router.post("/config", dependencies=[Depends(require_admin)])
-def api_update_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
-    return update_non_secret_config(req)
+def api_update_config(req: ConfigUpdateRequest, request: Request) -> Dict[str, Any]:
+    res = update_non_secret_config(req)
+    changed_fields = [k for k, v in req.model_dump(exclude_none=True).items()]
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_update",
+        status="ok",
+        target="backend/.env",
+        detail="修改配置项：" + (", ".join(changed_fields) if changed_fields else "无变更"),
+    )
+    return res
 
 
 @router.post("/test-models", dependencies=[Depends(require_admin)])

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.auth import require_admin
 from app.core.config import settings
@@ -14,7 +14,11 @@ from app.schemas.api import (
     IndexRequest,
     LintRequest,
     SaveFileRequest,
+    WritebackAliasRequest,
+    WritebackCommitRequest,
+    WritebackDraftRequest,
 )
+from app.services.audit_service import extract_request_audit_context, record_admin_audit
 from app.services.compile_audit_service import (
     list_compile_snapshots,
     rollback_compile_snapshot,
@@ -27,6 +31,11 @@ from app.services.wiki_service import (
     list_wiki_logs,
     read_vault_file,
     save_vault_file,
+)
+from app.services.writeback_service import (
+    append_page_aliases,
+    commit_query_writeback,
+    draft_query_writeback,
 )
 
 router = APIRouter(tags=["Layer 2 - Wiki & Governance"])
@@ -44,15 +53,24 @@ async def api_compile_plan(req: CompilePlanRequest) -> Dict[str, Any]:
 
 
 @router.post("/compile", dependencies=[Depends(require_admin)])
-async def api_compile(req: CompileRequest) -> Dict[str, Any]:
+async def api_compile(req: CompileRequest, request: Request) -> Dict[str, Any]:
     planned_dicts = [p.model_dump() for p in req.planned_pages] if req.planned_pages is not None else None
-    return await compile_raw_source(
+    res = await compile_raw_source(
         settings.vault_path,
         req.raw_path,
         planned_pages=planned_dicts,
         custom_instruction=req.custom_instruction,
         compile_summary=req.compile_summary,
     )
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="compile",
+        status="ok",
+        target=req.raw_path,
+        detail=f"产出 {len(res.get('written_pages') or [])} 篇百科，失败 {len(res.get('failed_pages') or [])} 篇",
+    )
+    return res
 
 
 @router.get("/compile/snapshots", dependencies=[Depends(require_admin)])
@@ -61,8 +79,17 @@ def api_compile_snapshots() -> Dict[str, Any]:
 
 
 @router.post("/compile/rollback", dependencies=[Depends(require_admin)])
-def api_compile_rollback(req: CompileRollbackRequest) -> Dict[str, Any]:
-    return rollback_compile_snapshot(settings.vault_path, req.compile_id)
+def api_compile_rollback(req: CompileRollbackRequest, request: Request) -> Dict[str, Any]:
+    res = rollback_compile_snapshot(settings.vault_path, req.compile_id)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="rollback",
+        status="ok",
+        target=req.compile_id,
+        detail=f"回滚编译快照 {req.compile_id}",
+    )
+    return res
 
 
 @router.post("/index", dependencies=[Depends(require_admin)])
@@ -88,8 +115,74 @@ def api_wiki_pages() -> Dict[str, Any]:
 
 
 @router.delete("/wiki/page", dependencies=[Depends(require_admin)])
-def api_delete_wiki_page(path: str = Query(...)) -> Dict[str, Any]:
-    return delete_wiki_page(settings.vault_path, path)
+def api_delete_wiki_page(request: Request, path: str = Query(...)) -> Dict[str, Any]:
+    res = delete_wiki_page(settings.vault_path, path)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="delete_wiki",
+        status="ok",
+        target=path,
+        detail="删除百科页面",
+    )
+    return res
+
+
+@router.post("/wiki/writeback/draft", dependencies=[Depends(require_admin)])
+async def api_writeback_draft(req: WritebackDraftRequest) -> Dict[str, Any]:
+    return await draft_query_writeback(
+        settings.vault_path,
+        question=req.question,
+        answer_md=req.answer_md,
+        cited_paths=req.cited_paths,
+        target_category=req.target_category,
+        merge_target_path=req.merge_target_path,
+    )
+
+
+@router.post("/wiki/writeback/commit", dependencies=[Depends(require_admin)])
+async def api_writeback_commit(req: WritebackCommitRequest, request: Request) -> Dict[str, Any]:
+    res = await commit_query_writeback(
+        settings.vault_path,
+        title=req.title,
+        category=req.category,
+        body_md=req.body_md,
+        sources=req.sources,
+        aliases=req.aliases,
+        subtype=req.subtype,
+        merge_target_path=req.merge_target_path,
+        derived_from_pages=req.derived_from_pages,
+        question=req.question,
+        sync_vectors=req.sync_vectors,
+    )
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="writeback",
+        status="ok",
+        target=res["path"],
+        detail=f"{res['action']}：{res['title']}（快照 {res['snapshot_id']}，来源 {len(res['sources'])} 份）",
+    )
+    return res
+
+
+@router.post("/wiki/writeback/alias", dependencies=[Depends(require_admin)])
+def api_writeback_alias(req: WritebackAliasRequest, request: Request) -> Dict[str, Any]:
+    res = append_page_aliases(
+        settings.vault_path,
+        page_path=req.page_path,
+        new_aliases=req.aliases,
+    )
+    if res.get("saved"):
+        record_admin_audit(
+            settings.vault_path,
+            extract_request_audit_context(request, default_source="admin"),
+            action="writeback_alias",
+            status="ok",
+            target=res["path"],
+            detail=f"补充口语别名：{', '.join(res.get('added_aliases') or [])}",
+        )
+    return res
 
 
 @router.get("/wiki/logs")

@@ -9,8 +9,19 @@ export interface StreamQueryCallbacks {
 }
 
 export const queryApi = {
-  queryWiki: (question: string, include_repealed = false, bilingual = false) =>
-    http.post('/query', { question, include_repealed, bilingual }).then((r) => r.data),
+  queryWiki: (
+    question: string,
+    include_repealed = false,
+    bilingual = false,
+    source = 'admin_debug'
+  ) =>
+    http
+      .post(
+        '/query',
+        { question, include_repealed, bilingual },
+        { headers: { 'X-RegWiki-Source': source } }
+      )
+      .then((r) => r.data),
 
   /**
    * Native SSE streaming query (POST /api/query/stream) with AbortController & optional bilingual parallel streaming.
@@ -20,13 +31,15 @@ export const queryApi = {
     include_repealed = false,
     callbacks: StreamQueryCallbacks = {},
     signal?: AbortSignal,
-    bilingual = false
+    bilingual = false,
+    source = 'portal'
   ): Promise<void> => {
     const resp = await fetch('/api/query/stream', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
+        'X-RegWiki-Source': source,
       },
       body: JSON.stringify({ question, include_repealed, bilingual }),
       signal,

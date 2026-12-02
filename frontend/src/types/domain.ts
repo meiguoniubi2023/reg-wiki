@@ -50,7 +50,173 @@ export interface AdminConfigInfo {
   max_concurrent_llm_queries: number
   daily_llm_call_limit: number
   daily_token_budget: number
+  audit_log_enabled?: boolean
+  audit_retention_days?: number
   daily_usage?: DailyUsageInfo
+}
+
+export interface AuditSummaryKpis {
+  total_events: number
+  total_queries: number
+  ok_queries: number
+  empty_hit_queries: number
+  rate_limited_queries: number
+  rejected_queries: number
+  error_queries: number
+  aborted_queries: number
+  cached_queries: number
+  cache_hit_rate: number
+  bilingual_queries: number
+  bilingual_rate: number
+  unique_ips: number
+  avg_total_ms: number
+  total_est_tokens: number
+  total_downloads: number
+  admin_actions: number
+  admin_login_fails: number
+}
+
+export interface AuditDailyTrendItem {
+  date: string
+  queries: number
+  empty_hits: number
+  downloads: number
+  est_tokens: number
+  unique_ips: number
+}
+
+export interface AuditTopQuestionItem {
+  question: string
+  count: number
+  empty_hits: number
+  bilingual_count: number
+  last_ts: string
+}
+
+export interface AuditEmptyQuestionItem {
+  question: string
+  count: number
+  unique_ips: number
+  last_ts: string
+}
+
+export interface AuditTopIpItem {
+  client_ip: string
+  user_labels: string[]
+  queries: number
+  bilingual_queries: number
+  empty_hits: number
+  rate_limited: number
+  downloads: number
+  est_tokens: number
+  last_ts: string
+}
+
+export interface AuditSummaryResponse {
+  date_range: { start_date: string; end_date: string }
+  audit_enabled: boolean
+  retention_days: number
+  kpis: AuditSummaryKpis
+  by_source: Record<string, number>
+  daily_trend: AuditDailyTrendItem[]
+  top_questions: AuditTopQuestionItem[]
+  empty_hit_questions: AuditEmptyQuestionItem[]
+  top_ips: AuditTopIpItem[]
+}
+
+export interface AuditEventItem {
+  ts: string
+  date: string
+  req_id: string
+  event_type: 'query' | 'raw_download' | 'admin_action' | string
+  client_ip: string
+  remote_ip: string
+  source: string
+  user_label: string
+  client_agent: string
+  status: string
+  question?: string
+  bilingual?: boolean
+  include_repealed?: boolean
+  mode?: string
+  cached?: boolean
+  cited_count?: number
+  cited_titles?: string[]
+  raw_hit_count?: number
+  total_ms?: number
+  est_tokens?: number
+  answer_preview?: string
+  error_msg?: string
+  raw_path?: string
+  filename?: string
+  action?: string
+  target?: string
+  detail?: string
+}
+
+export interface AuditEventsResponse {
+  date_range: { start_date: string; end_date: string }
+  total: number
+  page: number
+  page_size: number
+  items: AuditEventItem[]
+}
+
+export interface WritebackGroundingReport {
+  total_anchors: number
+  verified_count: number
+  unverified_count: number
+  unverified_items: Array<{ kind: string; value: string }>
+}
+
+export interface WritebackSimilarPage {
+  path: string
+  title: string
+  category: string
+  aliases: string[]
+  summary: string
+  score: number
+}
+
+export interface WritebackDraftResult {
+  mode: 'create' | 'merge'
+  target_category: 'syntheses' | 'comparisons'
+  target_path: string
+  merge_target_path: string | null
+  title: string
+  subtype: string
+  aliases: string[]
+  sources: string[]
+  derived_from_pages: string[]
+  summary_note: string
+  body_md: string
+  grounding: WritebackGroundingReport
+  diff: { added: number; removed: number; lines: Array<{ kind: string; text: string }> } | null
+  similar_pages: WritebackSimilarPage[]
+}
+
+export interface WritebackCommitResult {
+  saved: boolean
+  action: 'created' | 'updated'
+  path: string
+  title: string
+  category: string
+  sources: string[]
+  aliases: string[]
+  snapshot_id: string
+  grounding: WritebackGroundingReport
+  vector_synced: boolean
+  lint_issue_count: number
+}
+
+export interface WritebackAliasResult {
+  saved: boolean
+  path: string
+  title: string
+  added_aliases: string[]
+  aliases: string[]
+  snapshot_id: string
+  message?: string
 }
 
 export interface RawItem {

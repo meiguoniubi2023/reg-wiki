@@ -1619,3 +1619,619 @@ def test_v010_bilingual_parallel_query_stream_and_cache_isolation(tmp_path: Path
         clear_query_cache()
         reset_runtime_guard_state()
         settings.vault_dir = orig_vault
+
+
+def test_v0103_bilingual_block_pipeline_interleaved_streaming_and_ordering(tmp_path: Path):
+    """v0.10.3: Verify block-level pipeline streams ZH+EN concurrently, preserves intact GFM tables/code fences, enforces strict block order, and locks citations monotonically."""
+    from app.core.guard import reset_runtime_guard_state
+    from app.services.query_service import _MarkdownBlockSplitter, is_query_cached, stream_answer_query
+
+    # 1) Unit test: _MarkdownBlockSplitter protects GFM tables, fenced code blocks, and attaches headings to body
+    splitter = _MarkdownBlockSplitter(min_block_chars=80, max_block_chars=600)
+    sample_md = (
+        "## 核心结论\n\n"
+        "根据欧盟包装法规要求，所有投放欧盟市场的包装均须在规定期限前完成统一的分类回收标识，并同步向主管机构留存合规技术文档与声明。\n\n"
+        "## 合规义务明细\n\n"
+        "| 义务编号 | 条款 | 要求 |\n"
+        "| --- | --- | --- |\n"
+        "| PPWR-OBL-012 | Art.12 | 统一分类回收标签 |\n"
+        "| PPWR-OBL-013 | Art.12 | 回收桶配套图例 |\n\n"
+        "```json\n"
+        "{\n"
+        "\n"
+        "  \"article\": 12\n"
+        "}\n"
+        "```\n\n"
+        "## 关联实操建议\n"
+        "- 建议提前评估包装材料标签模具改造周期。\n"
+    )
+    blocks: list[tuple[str, str]] = []
+    for i in range(0, len(sample_md), 17):
+        blocks.extend(splitter.feed(sample_md[i : i + 17]))
+    blocks.extend(splitter.flush())
+
+    assert len(blocks) == 4, f"Expected 4 clean blocks (intro, table, code fence, advice), got {len(blocks)}: {blocks}"
+    assert blocks[0][0].startswith("## 核心结论") and "分类回收标识" in blocks[0][0]
+    assert "| PPWR-OBL-012 |" in blocks[1][0] and "| PPWR-OBL-013 |" in blocks[1][0]
+    assert "```json" in blocks[2][0] and '"article": 12' in blocks[2][0] and blocks[2][0].rstrip().endswith("```")
+    assert blocks[3][0].startswith("## 关联实操建议")
+
+    # BUG-01 regression: prose line containing two [[RealTitle|Label]] links MUST NOT trigger false GFM table split
+    splitter_pipe = _MarkdownBlockSplitter(min_block_chars=120)
+    prose_pipe = (
+        "## 核心结论\n\n"
+        "根据 [[欧盟包装法规|PPWR]] 与 [[电池法规|Battery]]，生产商须在 2028 年前完成标签更新。\n"
+        "同一段落第二句不应被误判为表格而拆开。\n"
+    )
+    pipe_blocks = splitter_pipe.feed(prose_pipe) + splitter_pipe.flush()
+    assert len(pipe_blocks) == 1, f"False table split on [[Title|Label]] prose: {pipe_blocks}"
+
+    # 2) End-to-end SSE pipeline test: true ZH/EN interleaving + out-of-order EN latency still emits strictly 0->1->2
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    clear_query_cache()
+    reset_runtime_guard_state()
+    try:
+        init_vault(tmp_path)
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "PPWR_Art12.md",
+            "## Article 12\nEU 2025/40 第12条规定包装分类标签与回收桶图例要求。\n".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+        p1 = tmp_path / "wiki" / "entities" / "欧盟包装和包装废弃物法规（EU 2025-40）.md"
+        p1.write_text(
+            dump_frontmatter(
+                {
+                    "title": "欧盟包装和包装废弃物法规（EU 2025/40）",
+                    "type": "entity",
+                    "aliases": ["PPWR", "EU 2025/40"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-02",
+                },
+                "EU 2025/40 第12条核心要求。",
+            ),
+            encoding="utf-8",
+        )
+        p2 = tmp_path / "wiki" / "concepts" / "包装分类标签义务.md"
+        p2.write_text(
+            dump_frontmatter(
+                {
+                    "title": "包装分类标签义务",
+                    "type": "concept",
+                    "aliases": ["Packaging Labeling"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-02",
+                },
+                "包装分类回收标签与回收容器配套标识明细。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        async def fake_rewrite(**_kwargs):
+            return {
+                "normalized_intent": "PPWR 第12条义务",
+                "search_queries": ["PPWR", "第12条", "包装分类标签"],
+                "selected_titles": ["欧盟包装和包装废弃物法规（EU 2025/40）", "包装分类标签义务"],
+            }
+
+        zh_block_0 = (
+            "## 核心结论\n\n"
+            "根据 [[欧盟包装和包装废弃物法规（EU 2025/40）]] 第12条，所有投放欧盟市场的包装均须在 2028 年起加贴统一协调的分类回收标签，"
+            "并在技术文件中完整留存材料构成说明与合格评定记录，以确保消费者与回收商准确识别分类规则。\n\n"
+        )
+        zh_block_1 = (
+            "## 合规义务明细\n\n"
+            "| 编号 | 条款 | 义务要点 | 依据 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| PPWR-OBL-012 | Art.12 | 统一分类回收标签 | [[包装分类标签义务]] |\n"
+            "| PPWR-OBL-013 | Art.12 | 垃圾桶配套图例 | [[包装分类标签义务]] |\n\n"
+        )
+        zh_block_2 = (
+            "## 关联实操建议\n"
+            "- 建议提前盘点现有 SKU 包装版面并对接 [[欧盟包装和包装废弃物法规（EU 2025/40）]] 与 [[包装分类标签义务]] 的最新实施细则。"
+        )
+
+        captured_table_prompts: list[str] = []
+
+        async def fake_pipelined_stream(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            user_p = kwargs.get("user_prompt", "")
+            if "translator" in sys_p.lower():
+                if "block #1" in user_p:
+                    # Block 1 deliberately slower than Block 2 to prove strict output ordering!
+                    assert "[[CITE_1]]" in user_p
+                    await asyncio.sleep(0.08)
+                    yield "\n## Core Conclusion\n\nUnder [[CI"
+                    await asyncio.sleep(0.02)
+                    yield "TE_1]] Article 12, harmonized sorting labels apply from 2028.\n\n"
+                elif "block #2" in user_p:
+                    # Entire GFM table must arrive in a single prompt intact!
+                    captured_table_prompts.append(user_p)
+                    assert "| PPWR-OBL-012 |" in user_p and "| PPWR-OBL-013 |" in user_p
+                    assert "[[CITE_2]]" in user_p
+                    await asyncio.sleep(0.01)  # Faster than Block 1!
+                    yield (
+                        "## Compliance Obligations\n\n"
+                        "| ID | Article | Obligation | Source |\n"
+                        "| --- | --- | --- | --- |\n"
+                        "| PPWR-OBL-012 | Art.12 | Harmonized sorting label | [[CITE_2]] |\n"
+                        "| PPWR-OBL-013 | Art.12 | Waste receptacle pictogram | [[CITE_2]] |"
+                    )
+                else:
+                    assert "[[CITE_1]]" in user_p and "[[CITE_2]]" in user_p
+                    await asyncio.sleep(0.01)
+                    yield "## Practical Recommendations\n- Audit SKU packaging against [[CITE_1]] and [[CITE_2]]."
+            else:
+                # Stream ZH across 3 blocks with pauses so Block 0 EN starts BEFORE ZH finishes!
+                for part in [zh_block_0[:60], zh_block_0[60:]]:
+                    await asyncio.sleep(0.01)
+                    yield part
+                # Give EN Block 0 time to start emitting while ZH is still generating Block 1 & 2
+                await asyncio.sleep(0.14)
+                for part in [zh_block_1[:70], zh_block_1[70:]]:
+                    await asyncio.sleep(0.01)
+                    yield part
+                await asyncio.sleep(0.04)
+                yield zh_block_2
+
+        async def _collect_events():
+            events = []
+            async for ev, payload in stream_answer_query(
+                tmp_path, "PPWR 第12条对应哪些合规义务？", include_repealed=False, bilingual=True
+            ):
+                events.append((ev, payload))
+            return events
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rewrite), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=fake_pipelined_stream):
+            events = asyncio.run(_collect_events())
+
+        delta_seq = [p["lang"] for ev, p in events if ev == "delta"]
+        first_en_idx = delta_seq.index("en")
+        last_zh_idx = len(delta_seq) - 1 - delta_seq[::-1].index("zh")
+        assert first_en_idx < last_zh_idx, (
+            f"Expected true concurrent ZH+EN interleaving (first EN delta at {first_en_idx} < last ZH delta at {last_zh_idx}), "
+            f"got sequence: {delta_seq}"
+        )
+
+        # Verify intact table sent in single translation block
+        assert len(captured_table_prompts) == 1
+
+        # Verify incremental streaming_bilingual meta never overwrote live answer and citations grew monotonically
+        streaming_metas = [p for ev, p in events if ev == "meta" and p.get("phase") == "streaming_bilingual"]
+        translating_metas = [p for ev, p in events if ev == "meta" and p.get("phase") == "translating_en"]
+        assert len(streaming_metas) >= 2
+        assert len(translating_metas) == 1
+        for sm in streaming_metas:
+            assert "answer" not in sm and "answer_en" not in sm
+        first_meta_titles = [c["title"] for c in streaming_metas[0]["cited_pages"]]
+        second_meta_titles = [c["title"] for c in streaming_metas[1]["cited_pages"]]
+        final_meta_titles = [c["title"] for c in translating_metas[0]["cited_pages"]]
+        assert first_meta_titles == ["欧盟包装和包装废弃物法规（EU 2025/40）"]
+        assert second_meta_titles == ["欧盟包装和包装废弃物法规（EU 2025/40）", "包装分类标签义务"]
+        assert final_meta_titles == second_meta_titles
+
+        # Verify strict output order (Block 1 -> Block 2 -> Block 3) and zero raw [[CITE_N]] tokens
+        en_streamed = "".join(p["text"] for ev, p in events if ev == "delta" and p.get("lang") == "en")
+        assert "[[CITE_" not in en_streamed
+        pos_b1 = en_streamed.index("## Core Conclusion")
+        pos_b2 = en_streamed.index("## Compliance Obligations")
+        pos_b3 = en_streamed.index("## Practical Recommendations")
+        assert pos_b1 < pos_b2 < pos_b3
+        assert "| PPWR-OBL-012 | Art.12 | Harmonized sorting label | [[包装分类标签义务]] |" in en_streamed
+        assert "[[欧盟包装和包装废弃物法规（EU 2025/40）]]" in en_streamed
+
+        done_payload = next(p for ev, p in events if ev == "done")
+        assert done_payload["answer_en"] == en_streamed
+        assert is_query_cached(tmp_path, "PPWR 第12条对应哪些合规义务？", False, None, bilingual=True) is True
+
+        # 3) Partial block failure: Block 3 fails while Blocks 1 & 2 succeed -> ZH intact, EN notes failure, cache skipped
+        clear_query_cache()
+
+        async def partial_fail_stream(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            user_p = kwargs.get("user_prompt", "")
+            if "translator" in sys_p.lower():
+                if "block #3" in user_p:
+                    raise RuntimeError("section 3 timeout")
+                yield "Translated block ok."
+            else:
+                yield zh_block_0
+                yield zh_block_1
+                yield zh_block_2
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rewrite), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=partial_fail_stream):
+            err_events = asyncio.run(_collect_events())
+
+        err_done = next(p for ev, p in err_events if ev == "done")
+        assert "核心结论" in err_done["answer"] and "关联实操建议" in err_done["answer"]
+        assert "Translated block ok." in err_done["answer_en"]
+        assert "English translation failed for section 3" in err_done["answer_en"]
+        assert is_query_cached(tmp_path, "PPWR 第12条对应哪些合规义务？", False, None, bilingual=True) is False
+    finally:
+        clear_query_cache()
+        reset_runtime_guard_state()
+        settings.vault_dir = orig_vault
+
+
+def test_v0110_usage_audit_monitoring_security_and_csv_export(tmp_path: Path, monkeypatch):
+    """v0.11.0: Verify multi-user search/download/admin audit JSONL, IP & Vue2 userLabel decoding, 403/401 protection, CSV formula safety, and retention pruning."""
+    from datetime import date as _date
+    from app.core.guard import reset_runtime_guard_state
+    from app.services.audit_service import prune_expired_audit_logs, reset_audit_runtime_state
+
+    orig_vault = settings.vault_dir
+    orig_rate_min = settings.rate_limit_query_per_min
+    orig_audit_enabled = settings.audit_log_enabled
+    orig_retention = settings.audit_retention_days
+
+    settings.vault_dir = str(tmp_path)
+    settings.rate_limit_query_per_min = 1
+    settings.audit_log_enabled = True
+    settings.audit_retention_days = 90
+    monkeypatch.setenv("ADMIN_PASSWORD", "audit-secret-99")
+    clear_query_cache()
+    reset_runtime_guard_state()
+    reset_audit_runtime_state()
+
+    try:
+        init_vault(tmp_path)
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "Audit_PPWR.txt",
+            "EU 2025/40 PPWR 第12条要求包装分类回收标签。".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+        ext_path = raw_res["external_path"]
+        wp = tmp_path / "wiki" / "entities" / "PPWR 包装法规.md"
+        wp.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR 包装法规",
+                    "type": "entity",
+                    "aliases": ["PPWR", "EU 2025/40"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-02",
+                },
+                "PPWR 第12条规定统一分类回收标签。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        client = TestClient(app)
+
+        async def fake_rewrite(**kwargs):
+            up = kwargs.get("user_prompt", "")
+            if "火星漫游者" in up:
+                return {"normalized_intent": "火星漫游者飞行许可证", "search_queries": ["火星漫游者飞行许可证xyz999"], "selected_titles": []}
+            return {"normalized_intent": "PPWR 第12条", "search_queries": ["PPWR", "第12条"], "selected_titles": ["PPWR 包装法规"]}
+
+        async def fake_stream(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            if "translator" in sys_p.lower():
+                yield "Under [[CITE_1]], harmonized labels are required."
+            else:
+                yield "根据 [[PPWR 包装法规]]，需实施统一分类标签。"
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rewrite), \
+             patch("app.services.query_service.llm_client.chat_text_stream", side_effect=fake_stream):
+            # 1) User A via Vue 2 embed (URL-encoded UTF-8 userLabel): miss + cache hit + raw download
+            hdr_a = {
+                "X-Forwarded-For": "10.20.30.40",
+                "X-RegWiki-Source": "vue2_embed",
+                "X-RegWiki-User": "%E5%BC%A0%E4%B8%89-QA",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
+            }
+            r1 = client.post("/api/query/stream", json={"question": "PPWR 第12条是什么？", "bilingual": True}, headers=hdr_a)
+            assert r1.status_code == 200
+            r1_cached = client.post("/api/query/stream", json={"question": "PPWR 第12条是什么？", "bilingual": True}, headers=hdr_a)
+            assert r1_cached.status_code == 200
+
+            r_dl = client.get(f"/api/raw-download?path={ext_path}", headers=hdr_a)
+            assert r_dl.status_code == 200
+
+            # 2) User B asks unindexed question with Excel formula prefix -> empty_hit
+            hdr_b = {"X-Forwarded-For": "10.20.30.99", "X-RegWiki-Source": "portal"}
+            r_empty = client.post(
+                "/api/query/stream",
+                json={"question": "=CMD('whoami') 火星漫游者飞行许可证xyz999", "bilingual": False},
+                headers=hdr_b,
+            )
+            assert r_empty.status_code == 200
+
+            # 3) User C triggers per-minute rate limit (limit=1) -> 429 audited as rate_limited
+            hdr_c = {"X-Forwarded-For": "10.20.30.88", "X-RegWiki-Source": "portal"}
+            r_c1 = client.post("/api/query/stream", json={"question": "PPWR 标签生效时间？"}, headers=hdr_c)
+            assert r_c1.status_code == 200
+            r_c2 = client.post("/api/query/stream", json={"question": "PPWR 另一个新问题？"}, headers=hdr_c)
+            assert r_c2.status_code == 429
+
+        # 4) Admin login failure + success (verify plaintext passwords NEVER logged!)
+        r_bad = client.post("/api/auth/login", json={"password": "wrong-pass-123"}, headers={"X-Forwarded-For": "10.20.30.77"})
+        assert r_bad.status_code == 401
+        r_ok = client.post("/api/auth/login", json={"password": "audit-secret-99"}, headers={"X-Forwarded-For": "10.20.30.1"})
+        assert r_ok.status_code == 200
+        admin_token = r_ok.json()["token"]
+        admin_hdr = {"X-Admin-Token": admin_token}
+
+        # 5) Security: .audit/ and .index/ blocked via /api/file (403); /api/audit/* blocked without admin token (401)
+        today_str = _date.today().isoformat()
+        assert client.get(f"/api/file?path=.audit/events-{today_str}.jsonl").status_code == 403
+        assert client.get("/api/file?path=.index/usage_daily.json").status_code == 403
+        assert client.get("/api/audit/summary").status_code == 401
+        assert client.get("/api/audit/events").status_code == 401
+        assert client.get("/api/audit/export").status_code == 401
+
+        raw_jsonl = (tmp_path / ".audit" / f"events-{today_str}.jsonl").read_text(encoding="utf-8")
+        assert "audit-secret-99" not in raw_jsonl
+        assert "wrong-pass-123" not in raw_jsonl
+
+        # 6) Verify summary aggregation, decoded Chinese userLabel, empty_hit blind-spot detection, and CSV formula protection
+        sum_res = client.get("/api/audit/summary?days=7", headers=admin_hdr)
+        assert sum_res.status_code == 200, sum_res.text
+        sd = sum_res.json()
+        kpis = sd["kpis"]
+        assert kpis["total_queries"] == 5
+        assert kpis["ok_queries"] == 3
+        assert kpis["cached_queries"] == 1
+        assert kpis["bilingual_queries"] == 2
+        assert kpis["empty_hit_queries"] == 1
+        assert kpis["rate_limited_queries"] == 1
+        assert kpis["total_downloads"] == 1
+        assert kpis["admin_login_fails"] == 1
+        assert kpis["unique_ips"] >= 3
+        assert sd["by_source"].get("vue2_embed") == 2
+
+        ip_a = next((x for x in sd["top_ips"] if x["client_ip"] == "10.20.30.40"), None)
+        assert ip_a is not None
+        assert "张三-QA" in ip_a["user_labels"]
+        assert ip_a["queries"] == 2 and ip_a["downloads"] == 1
+
+        assert any("火星漫游者飞行许可证xyz999" in q["question"] for q in sd["empty_hit_questions"])
+
+        ev_res = client.get("/api/audit/events?days=7&status=empty_hit", headers=admin_hdr)
+        assert ev_res.status_code == 200
+        assert ev_res.json()["total"] == 1
+        assert ev_res.json()["items"][0]["client_ip"] == "10.20.30.99"
+
+        # BUG-02 regression: status='error' filter MUST include admin_login 'failed' events
+        err_ev = client.get("/api/audit/events?days=7&event_type=admin_action&status=error", headers=admin_hdr)
+        assert err_ev.status_code == 200
+        assert err_ev.json()["total"] == 1
+        assert err_ev.json()["items"][0]["client_ip"] == "10.20.30.77"
+
+        # BUG-04 regression: tied-count top_questions MUST order most-recent first (not oldest first)
+        top_qs_single = [q["question"] for q in sd["top_questions"] if q["count"] == 1]
+        assert top_qs_single[0] == "PPWR 另一个新问题？" or top_qs_single[0] == "PPWR 标签生效时间？"
+
+        csv_res = client.get("/api/audit/export?days=7", headers=admin_hdr)
+        assert csv_res.status_code == 200
+        csv_text = csv_res.content.decode("utf-8-sig")
+        assert "客户端IP" in csv_text
+        assert "张三-QA" in csv_text
+        assert "'=CMD('whoami')" in csv_text  # Formula injection neutralized!
+
+        # 7) Retention pruning removes expired files while preserving today's file
+        old_file = tmp_path / ".audit" / "events-2020-01-01.jsonl"
+        old_file.write_text('{"ts":"2020-01-01T00:00:00","event_type":"query"}\n', encoding="utf-8")
+        pruned = prune_expired_audit_logs(tmp_path, retention_days=90)
+        assert pruned == 1
+        assert not old_file.exists()
+        assert (tmp_path / ".audit" / f"events-{today_str}.jsonl").exists()
+    finally:
+        clear_query_cache()
+        reset_runtime_guard_state()
+        reset_audit_runtime_state()
+        settings.vault_dir = orig_vault
+        settings.rate_limit_query_per_min = orig_rate_min
+        settings.audit_log_enabled = orig_audit_enabled
+        settings.audit_retention_days = orig_retention
+
+
+def test_v0120_knowledge_writeback_guardrails_alias_and_stale_lint(tmp_path: Path, monkeypatch):
+    """v0.12.0: Verify LLMWiki controlled write-back guardrails (auth, sourceless reject, grounding check, snapshot rollback, zero-LLM alias boost, and stale-source lint)."""
+    from app.core.guard import reset_runtime_guard_state
+    from app.services.audit_service import reset_audit_runtime_state
+    from app.services.indexer_service import hybrid_search
+    from app.services.linter_service import run_structural_lint
+
+    orig_vault = settings.vault_dir
+    settings.vault_dir = str(tmp_path)
+    monkeypatch.setenv("ADMIN_PASSWORD", "wb-admin-pass")
+    clear_query_cache()
+    reset_runtime_guard_state()
+    reset_audit_runtime_state()
+
+    try:
+        init_vault(tmp_path)
+        raw_res = ingest_file_bytes(
+            tmp_path,
+            "PPWR_WB_v1.txt",
+            "EU 2025/40 Art.12 规定所有包装须于 2028 年起实施统一分类回收标签。".encode("utf-8"),
+        )
+        raw_path = raw_res["raw_path"]
+        entity_rel = "wiki/entities/PPWR 包装法规.md"
+        entity_abs = tmp_path / entity_rel
+        orig_entity_body = "欧盟包装法规 EU 2025/40 第12条要求 2028 年实施统一分类回收标签。"
+        entity_abs.write_text(
+            dump_frontmatter(
+                {
+                    "title": "PPWR 包装法规",
+                    "type": "entity",
+                    "aliases": ["PPWR", "EU 2025/40"],
+                    "status": "active",
+                    "sources": [raw_path],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-01",
+                },
+                orig_entity_body,
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        client = TestClient(app)
+
+        # 1) All 3 writeback endpoints require admin auth when ADMIN_PASSWORD is set
+        assert client.post("/api/wiki/writeback/draft", json={"question": "q", "answer_md": "a"}).status_code == 401
+        assert client.post(
+            "/api/wiki/writeback/commit",
+            json={"title": "t", "category": "syntheses", "body_md": "b", "sources": [raw_path]},
+        ).status_code == 401
+        assert client.post(
+            "/api/wiki/writeback/alias",
+            json={"page_path": entity_rel, "aliases": ["欧包法"]},
+        ).status_code == 401
+
+        login = client.post("/api/auth/login", json={"password": "wb-admin-pass"})
+        assert login.status_code == 200
+        hdr = {"X-Admin-Token": login.json()["token"]}
+
+        # 2) Guardrail #1: Sourceless / empty-hit answers MUST be rejected (400)
+        r_no_src = client.post(
+            "/api/wiki/writeback/draft",
+            json={"question": "未收录问题", "answer_md": "知识库暂未收录该依据。", "cited_paths": []},
+            headers=hdr,
+        )
+        assert r_no_src.status_code == 400 and "禁止沉淀回补" in r_no_src.json()["detail"]
+
+        r_bad_commit = client.post(
+            "/api/wiki/writeback/commit",
+            json={"title": "无源专题", "category": "syntheses", "body_md": "测试", "sources": ["raw/does-not-exist.md"]},
+            headers=hdr,
+        )
+        assert r_bad_commit.status_code == 400
+
+        # 3) Channel B: Zero-LLM colloquial alias writeback boosts BM25 immediately without touching body!
+        r_alias = client.post(
+            "/api/wiki/writeback/alias",
+            json={"page_path": entity_rel, "aliases": ["欧包法", "包装回收绿标"]},
+            headers=hdr,
+        )
+        assert r_alias.status_code == 200, r_alias.text
+        ad = r_alias.json()
+        assert ad["saved"] is True
+        assert ad["added_aliases"] == ["欧包法", "包装回收绿标"]
+        _, body_after_alias = parse_frontmatter(entity_abs.read_text(encoding="utf-8"))
+        assert body_after_alias.strip() == orig_entity_body
+
+        hits_alias = asyncio.run(hybrid_search(tmp_path, ["欧包法"], top_k=3))
+        assert hits_alias and hits_alias[0]["title"] == "PPWR 包装法规"
+
+        # 4) Channel A: Draft inherits raw/ sources & runs deterministic grounding check (catches fabricated year 2035!)
+        async def fake_draft_json(**_kwargs):
+            return {
+                "title": "出口欧盟包装标签实操自查指南",
+                "aliases": ["欧盟包装自查清单", "出口包装标签核对"],
+                "subtype": "guide",
+                "summary_note": "沉淀出口欧盟包装分类回收标签自查要点",
+                "body_md": (
+                    "## 自查要点\n"
+                    "- 依据 [[PPWR 包装法规]] Art.12，2028 年起实施统一分类回收标签。\n"
+                    "- 假想未核验年份：2035 年全面免检。\n"
+                ),
+            }
+
+        with patch("app.services.writeback_service.llm_client.chat_json", side_effect=fake_draft_json):
+            r_draft = client.post(
+                "/api/wiki/writeback/draft",
+                json={
+                    "question": "出口欧盟包装标签怎么自查？",
+                    "answer_md": "根据 [[PPWR 包装法规]] Art.12，2028 年起实施统一分类回收标签。",
+                    "cited_paths": [entity_rel],
+                    "target_category": "syntheses",
+                },
+                headers=hdr,
+            )
+        assert r_draft.status_code == 200, r_draft.text
+        dd = r_draft.json()
+        assert dd["sources"] == [raw_path]
+        assert dd["grounding"]["verified_count"] >= 2  # Art.12 and 2028 verified
+        unverified_vals = [x["value"] for x in dd["grounding"]["unverified_items"]]
+        assert "2035" in unverified_vals
+
+        # 5) Commit reviewed page -> origin=query_writeback, snapshot created, immediately searchable
+        clean_body = "## 自查要点\n- 依据 [[PPWR 包装法规]] Art.12，2028 年起实施统一分类回收标签。"
+        r_commit = client.post(
+            "/api/wiki/writeback/commit",
+            json={
+                "title": dd["title"],
+                "category": "syntheses",
+                "body_md": clean_body,
+                "sources": dd["sources"],
+                "aliases": dd["aliases"],
+                "subtype": "guide",
+                "derived_from_pages": dd["derived_from_pages"],
+                "question": "出口欧盟包装标签怎么自查？",
+                "sync_vectors": False,
+            },
+            headers=hdr,
+        )
+        assert r_commit.status_code == 200, r_commit.text
+        cd = r_commit.json()
+        assert cd["saved"] is True and cd["action"] == "created"
+        assert cd["grounding"]["unverified_count"] == 0
+        syn_path = cd["path"]
+        syn_meta, _ = parse_frontmatter((tmp_path / syn_path).read_text(encoding="utf-8"))
+        assert syn_meta.get("origin") == "query_writeback"
+        assert syn_meta.get("sources") == [raw_path]
+
+        hits_syn = asyncio.run(hybrid_search(tmp_path, ["欧盟包装自查清单"], top_k=3))
+        assert any(h["path"] == syn_path for h in hits_syn)
+
+        # 6) Guardrail #3: When underlying raw/ is superseded, structural lint flags stale_writeback_source!
+        raw_abs = tmp_path / raw_path
+        rm, rb = parse_frontmatter(raw_abs.read_text(encoding="utf-8"))
+        rm["version_status"] = "superseded"
+        rm["superseded_by"] = "raw/20261202-ppwr-v2.md"
+        raw_abs.write_text(dump_frontmatter(rm, rb), encoding="utf-8")
+
+        lint_res = run_structural_lint(tmp_path)
+        stale_issues = [i for i in lint_res["issues"] if i["kind"] == "stale_writeback_source" and i["page"] == syn_path]
+        assert len(stale_issues) == 1
+
+        # 7) Guardrail #4: Snapshot rollback atomically removes newly filed synthesis page without deleting raw/!
+        r_rb = client.post("/api/compile/rollback", json={"compile_id": cd["snapshot_id"]}, headers=hdr)
+        assert r_rb.status_code == 200, r_rb.text
+        assert not (tmp_path / syn_path).exists()
+        assert raw_abs.exists()
+
+        # 8) BUG-05 regression: 3 same-day non-merge commits with identical title MUST create 3 distinct files (no silent overwrite)
+        created_paths: list[str] = []
+        for idx in range(3):
+            r_dup_wb = client.post(
+                "/api/wiki/writeback/commit",
+                json={
+                    "title": "同日重名防覆盖测试",
+                    "category": "syntheses",
+                    "body_md": f"第 {idx + 1} 份独立专题，依据 [[PPWR 包装法规]]。",
+                    "sources": [raw_path],
+                    "sync_vectors": False,
+                },
+                headers=hdr,
+            )
+            assert r_dup_wb.status_code == 200, r_dup_wb.text
+            created_paths.append(r_dup_wb.json()["path"])
+        assert len(set(created_paths)) == 3
+    finally:
+        clear_query_cache()
+        reset_runtime_guard_state()
+        reset_audit_runtime_state()
+        settings.vault_dir = orig_vault

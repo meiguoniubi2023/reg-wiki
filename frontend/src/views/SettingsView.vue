@@ -164,6 +164,16 @@
           <span class="field-hint">估算值，按日持久化存盘，重启不丢失当日累计</span>
         </el-form-item>
 
+        <el-divider content-position="left">使用监控与搜索审计日志（存 vault/.audit/）</el-divider>
+        <el-form-item label="开启使用审计记录">
+          <el-switch v-model="form.audit_log_enabled" />
+          <span class="field-hint">记录用户搜索提问、IP、命中情况、原件下载与后台操作</span>
+        </el-form-item>
+        <el-form-item label="日志保留天数">
+          <el-input-number v-model="form.audit_retention_days" :min="0" :max="3650" :step="30" />
+          <span class="field-hint">超过天数自动滚动清理旧日志；填 0 表示永久保留</span>
+        </el-form-item>
+
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="handleSave">保存配置并立即生效</el-button>
         </el-form-item>
@@ -212,6 +222,8 @@ const form = reactive({
   max_concurrent_llm_queries: 6,
   daily_llm_call_limit: 800,
   daily_token_budget: 2000000,
+  audit_log_enabled: true,
+  audit_retention_days: 90,
 })
 
 function calcPct(used: number, limit: number): number {
@@ -250,6 +262,8 @@ async function loadConfig() {
     form.max_concurrent_llm_queries = cfg.max_concurrent_llm_queries
     form.daily_llm_call_limit = cfg.daily_llm_call_limit
     form.daily_token_budget = cfg.daily_token_budget
+    form.audit_log_enabled = cfg.audit_log_enabled ?? true
+    form.audit_retention_days = cfg.audit_retention_days ?? 90
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '读取模型配置失败')
   } finally {

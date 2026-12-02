@@ -5,6 +5,9 @@ import type {
   CompileSnapshotItem,
   PlannedPageItem,
   WikiPageMeta,
+  WritebackAliasResult,
+  WritebackCommitResult,
+  WritebackDraftResult,
 } from '../types/domain'
 
 export const wikiApi = {
@@ -48,4 +51,25 @@ export const wikiApi = {
     }).then((r) => r.data),
   saveFile: (path: string, content: string) =>
     http.put('/file', { path, content }).then((r) => r.data),
+  draftWriteback: (payload: {
+    question: string
+    answer_md: string
+    cited_paths: string[]
+    target_category?: 'syntheses' | 'comparisons'
+    merge_target_path?: string | null
+  }) => http.post<WritebackDraftResult>('/wiki/writeback/draft', payload).then((r) => r.data),
+  commitWriteback: (payload: {
+    title: string
+    category: 'syntheses' | 'comparisons'
+    body_md: string
+    sources: string[]
+    aliases: string[]
+    subtype?: string
+    merge_target_path?: string | null
+    derived_from_pages?: string[]
+    question?: string
+    sync_vectors?: boolean
+  }) => http.post<WritebackCommitResult>('/wiki/writeback/commit', payload).then((r) => r.data),
+  appendPageAliases: (page_path: string, aliases: string[]) =>
+    http.post<WritebackAliasResult>('/wiki/writeback/alias', { page_path, aliases }).then((r) => r.data),
 }
