@@ -270,14 +270,42 @@ ImageDraw.Draw(im).text((20, 22), "PPWR 2026-08-12", fill=(0, 0, 0))
 buf = io.BytesIO()
 im.save(buf, format="PNG")
 ocr_res, _ = ocr(buf.getvalue())
-# 验证单端口 prod 模式同时托管前端首页与 /api/status
+# 验证单端口 prod 模式同时托管前端首页与 /api/status + 分发版本与关键路由门禁
+from app.core.config import settings
+openapi_paths = set(app.openapi().get("paths", {}).keys())
+required_routes = (
+    "/api/status",
+    "/api/query",
+    "/api/query/stream",
+    "/api/raw/detect-version",
+    "/api/compile/plan",
+    "/api/compile/rollback",
+    "/api/audit/summary",
+    "/api/audit/events",
+    "/api/audit/export",
+    "/api/wiki/writeback/draft",
+    "/api/wiki/writeback/commit",
+    "/api/wiki/writeback/alias",
+    "/api/config/preview-query",
+    "/api/config/rollback-query-output",
+    "/api/config/reset-query-output",
+)
+missing_routes = [rp for rp in required_routes if rp not in openapi_paths]
+assert not missing_routes, f"Missing critical API routes in portable build: {missing_routes}"
+assert app.version == settings.app_version, f"Version mismatch: {app.version} != {settings.app_version}"
+ver_parts = tuple(int(x) for x in app.version.split(".")[:3])
+assert ver_parts >= (0, 13, 0), f"Stale portable build version detected: {app.version}"
 c = TestClient(app)
 r_home = c.get("/")
 assert r_home.status_code == 200 and '<div id="app">' in r_home.text, f"Frontend SPA check failed: {r_home.status_code}"
 r_api = c.get("/api/status")
 assert r_api.status_code == 200 and "raw_count" in r_api.json(), f"API status check failed: {r_api.status_code}"
+r_audit = c.get("/api/audit/summary")
+assert r_audit.status_code in (200, 401), f"Audit route unexpected status: {r_audit.status_code}"
+r_wb = c.post("/api/wiki/writeback/alias", json={})
+assert r_wb.status_code in (400, 401, 422), f"Writeback route unexpected status: {r_wb.status_code}"
 st = r_api.json()
-print(f"SELF_TEST_OK | Python {sys.version.split()[0]} | Frontend=200 | API=200 | raw={st['raw_count']} wiki={st['wiki_count']} | OCR_lines={len(ocr_res or [])}")
+print(f"SELF_TEST_OK | v{app.version} | Python {sys.version.split()[0]} | Frontend=200 | API=200 | Routes={len(required_routes)}/{len(required_routes)} (total={len(openapi_paths)}) | raw={st['raw_count']} wiki={st['wiki_count']} | OCR_lines={len(ocr_res or [])}")
 '@
     $checkCode | & $PortablePyExe -
     if ($LASTEXITCODE -ne 0) {

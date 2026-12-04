@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
+import json
 import os
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -39,6 +42,34 @@ CATEGORY_LABELS = {
 
 WIKILINK_RE = re.compile(r"\[\[([^\[\]|]+?)(?:\|([^\[\]]+?))?\]\]")
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.DOTALL)
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _yaml_safe_load(raw_yaml: str) -> Any:
+    return yaml.load(raw_yaml, Loader=_YAML_LOADER)
+
+
+def _split_frontmatter_fast(text: str) -> Tuple[str, str]:
+    """Fast O(n) frontmatter splitter avoiding full-string CRLF copy and DOTALL regex backtracking."""
+    if not text.startswith("---"):
+        return "", text
+    nl = text.find("\n")
+    if nl == -1 or text[:nl].strip() != "---":
+        return "", text
+    pos = nl + 1
+    while True:
+        end = text.find("\n---", pos)
+        if end == -1:
+            return "", text
+        after = end + 4
+        if after >= len(text) or text[after] in ("\n", "\r", " ", "\t"):
+            line_end = text.find("\n", after)
+            tail = text[after:] if line_end == -1 else text[after:line_end]
+            if not tail.strip():
+                raw_yaml = text[nl + 1 : end]
+                body = "" if line_end == -1 else text[line_end + 1 :].lstrip("\r\n")
+                return raw_yaml, body
+        pos = end + 4
 
 
 def now_date() -> str:
@@ -83,18 +114,18 @@ def resolve_vault_path(vault_root: Path, rel_path: str) -> Path:
 
 
 def parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
-    text_norm = text.replace("\r\n", "\n")
-    match = FRONTMATTER_RE.match(text_norm)
-    if not match:
-        return {}, text_norm
-    raw_yaml, body = match.group(1), match.group(2)
+    raw_yaml, body = _split_frontmatter_fast(text)
+    if not raw_yaml:
+        return {}, text.replace("\r\n", "\n") if "\r" in text else text
     try:
-        meta = yaml.safe_load(raw_yaml) or {}
+        meta = _yaml_safe_load(raw_yaml) or {}
         if not isinstance(meta, dict):
             meta = {}
     except yaml.YAMLError:
         meta = {}
-    return meta, body.lstrip("\n")
+    if "\r" in body:
+        body = body.replace("\r\n", "\n")
+    return meta, body
 
 
 def dump_frontmatter(meta: Dict[str, Any], body: str) -> str:
@@ -135,7 +166,91 @@ def estimate_tokens(text: str) -> int:
 
 _META_CACHE_MAX = 4096
 _WIKI_PAGE_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, Any]]" = OrderedDict()
+_WIKI_META_ONLY_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, Any]]" = OrderedDict()
 _RAW_META_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, Any]]" = OrderedDict()
+_DISK_CACHE_LOCK = threading.Lock()
+_DISK_META_SNAPSHOTS: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+
+
+def clear_vault_meta_caches() -> None:
+    """Clear in-memory metadata caches (simulates a brand-new cold process in performance tests)."""
+    with _DISK_CACHE_LOCK:
+        _WIKI_PAGE_CACHE.clear()
+        _WIKI_META_ONLY_CACHE.clear()
+        _RAW_META_CACHE.clear()
+        _DISK_META_SNAPSHOTS.clear()
+
+
+def _meta_cache_file(vault_root: Path) -> Path:
+    return vault_root.resolve() / ".index" / "meta_cache.json"
+
+
+def _compute_embed_hash_fields(title: str, aliases: List[str], category: str, body: str) -> str:
+    payload = f"{title}\n{'、'.join(aliases)}\n{category}\n{(body or '')[:3500]}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_disk_meta_cache(vault_root: Path) -> Dict[str, Dict[str, Any]]:
+    cache_path = _meta_cache_file(vault_root)
+    vkey = str(vault_root.resolve())
+    try:
+        st = cache_path.stat()
+    except OSError:
+        return {"wiki": {}, "raw": {}}
+
+    with _DISK_CACHE_LOCK:
+        prev = _DISK_META_SNAPSHOTS.get(vkey)
+        if prev and prev[0] == st.st_mtime_ns and prev[1] == st.st_size:
+            return prev[2]
+
+    try:
+        raw_obj = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw_obj, dict) and raw_obj.get("version") == 3:
+            data = {
+                "wiki": raw_obj.get("wiki") if isinstance(raw_obj.get("wiki"), dict) else {},
+                "raw": raw_obj.get("raw") if isinstance(raw_obj.get("raw"), dict) else {},
+            }
+            with _DISK_CACHE_LOCK:
+                _DISK_META_SNAPSHOTS[vkey] = (st.st_mtime_ns, st.st_size, data)
+            return data
+    except Exception:
+        pass
+    return {"wiki": {}, "raw": {}}
+
+
+def _save_disk_meta_cache(vault_root: Path, bucket: str, entries: Dict[str, Any]) -> None:
+    cache_path = _meta_cache_file(vault_root)
+    vkey = str(vault_root.resolve())
+    try:
+        with _DISK_CACHE_LOCK:
+            current: Dict[str, Any] = {"wiki": {}, "raw": {}}
+            snap = _DISK_META_SNAPSHOTS.get(vkey)
+            if snap and isinstance(snap[2], dict):
+                current["wiki"] = dict(snap[2].get("wiki") or {})
+                current["raw"] = dict(snap[2].get("raw") or {})
+            elif cache_path.exists():
+                try:
+                    loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict) and loaded.get("version") == 3:
+                        if isinstance(loaded.get("wiki"), dict):
+                            current["wiki"] = loaded["wiki"]
+                        if isinstance(loaded.get("raw"), dict):
+                            current["raw"] = loaded["raw"]
+                except Exception:
+                    pass
+            current[bucket] = entries
+            payload = {"version": 3, "wiki": current["wiki"], "raw": current["raw"]}
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            tmp.replace(cache_path)
+            st = cache_path.stat()
+            _DISK_META_SNAPSHOTS[vkey] = (st.st_mtime_ns, st.st_size, current)
+    except Exception:
+        pass
 
 
 def _cache_put_bounded(cache: OrderedDict, key: Tuple[str, int, int], value: Dict[str, Any]) -> None:
@@ -145,32 +260,66 @@ def _cache_put_bounded(cache: OrderedDict, key: Tuple[str, int, int], value: Dic
         cache.popitem(last=False)
 
 
-def read_frontmatter_header_only(path: Path, max_header_lines: int = 120) -> Dict[str, Any]:
-    """Stream-read ONLY the leading YAML frontmatter block without loading multi-MB bodies."""
+def read_frontmatter_header_only(path: Path | str, max_header_lines: int = 120) -> Dict[str, Any]:
+    """Read ONLY the leading YAML frontmatter block in a single 4KB read without loading multi-MB bodies."""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            first = f.readline()
-            if first.strip() != "---":
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+            if not head.startswith("---"):
                 return {}
-            yaml_lines: List[str] = []
-            for _ in range(max_header_lines):
-                line = f.readline()
-                if not line:
-                    return {}
-                if line.strip() == "---":
-                    meta = yaml.safe_load("".join(yaml_lines)) or {}
-                    return meta if isinstance(meta, dict) else {}
-                yaml_lines.append(line)
+            raw_yaml, _ = _split_frontmatter_fast(head)
+            if not raw_yaml and len(head) == 4096:
+                # Rare oversized frontmatter (>4KB): read a bit more bounded by max_header_lines
+                extra_lines = [head]
+                for _ in range(max_header_lines):
+                    line = f.readline()
+                    if not line:
+                        break
+                    extra_lines.append(line)
+                    if line.strip() == "---":
+                        break
+                raw_yaml, _ = _split_frontmatter_fast("".join(extra_lines))
+            if not raw_yaml:
+                return {}
+            meta = _yaml_safe_load(raw_yaml) or {}
+            return meta if isinstance(meta, dict) else {}
     except Exception:
         return {}
-    return {}
 
 
-def list_wiki_pages(vault_root: Path) -> List[Dict[str, Any]]:
+def _extract_light_wiki_record(full_rec: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "path": full_rec["path"],
+        "category": full_rec["category"],
+        "filename": full_rec["filename"],
+        "title": full_rec["title"],
+        "type": full_rec["type"],
+        "subtype": full_rec["subtype"],
+        "aliases": list(full_rec["aliases"]),
+        "status": full_rec["status"],
+        "stale_source_updated": bool(full_rec.get("stale_source_updated", False)),
+        "stale_replaced_by": str(full_rec.get("stale_replaced_by") or ""),
+        "confidence": full_rec["confidence"],
+        "contested": full_rec["contested"],
+        "sources": list(full_rec["sources"]),
+        "updated": full_rec["updated"],
+        "summary": full_rec["summary"],
+        "links": list(full_rec["links"]),
+        "embed_hash": full_rec.get("embed_hash") or _compute_embed_hash_fields(
+            full_rec["title"], list(full_rec["aliases"]), full_rec["category"], full_rec.get("body") or ""
+        ),
+    }
+
+
+def list_wiki_pages(vault_root: Path, include_body: bool = True) -> List[Dict[str, Any]]:
     wiki_root = vault_root.resolve() / "wiki"
     pages: List[Dict[str, Any]] = []
     if not wiki_root.exists():
         return pages
+
+    disk_wiki = _load_disk_meta_cache(vault_root).get("wiki") or {} if not include_body else {}
+    next_disk_wiki: Dict[str, Any] = {}
+    disk_dirty = False
 
     for cat in STANDARD_CATEGORIES:
         cat_dir = wiki_root / cat
@@ -188,20 +337,91 @@ def list_wiki_pages(vault_root: Path) -> List[Dict[str, Any]]:
                 st = entry.stat()
             except OSError:
                 continue
+            rel_path = f"wiki/{cat}/{entry.name}"
             cache_key = (entry.path, st.st_mtime_ns, st.st_size)
+
+            if not include_body:
+                light = _WIKI_META_ONLY_CACHE.get(cache_key)
+                if light is None:
+                    full_hit = _WIKI_PAGE_CACHE.get(cache_key)
+                    if full_hit is not None:
+                        light = _extract_light_wiki_record(full_hit)
+                        _cache_put_bounded(_WIKI_META_ONLY_CACHE, cache_key, light)
+                    else:
+                        disk_entry = disk_wiki.get(rel_path)
+                        if (
+                            isinstance(disk_entry, dict)
+                            and disk_entry.get("mtime_ns") == st.st_mtime_ns
+                            and disk_entry.get("size") == st.st_size
+                            and isinstance(disk_entry.get("data"), dict)
+                        ):
+                            light = disk_entry["data"]
+                            _cache_put_bounded(_WIKI_META_ONLY_CACHE, cache_key, light)
+                        else:
+                            with open(entry.path, "r", encoding="utf-8", errors="replace") as f:
+                                raw_text = f.read()
+                            meta, body = parse_frontmatter(raw_text)
+                            stem = entry.name[:-3]
+                            title = str(meta.get("title") or stem)
+                            aliases = meta.get("aliases") or []
+                            if isinstance(aliases, str):
+                                aliases = [aliases]
+                            sources = meta.get("sources") or []
+                            if isinstance(sources, str):
+                                sources = [sources]
+                            clean_aliases = [str(a) for a in aliases if a]
+                            light = {
+                                "path": rel_path,
+                                "category": cat,
+                                "filename": entry.name,
+                                "title": title,
+                                "type": str(meta.get("type") or CATEGORY_TO_TYPE[cat]),
+                                "subtype": meta.get("subtype"),
+                                "aliases": clean_aliases,
+                                "status": str(meta.get("status") or "active"),
+                                "stale_source_updated": bool(meta.get("stale_source_updated", False)),
+                                "stale_replaced_by": str(meta.get("stale_replaced_by") or ""),
+                                "confidence": str(meta.get("confidence") or "medium"),
+                                "contested": bool(meta.get("contested", False)),
+                                "sources": [str(s) for s in sources if s],
+                                "updated": str(meta.get("updated") or ""),
+                                "summary": extract_one_line_summary(body),
+                                "links": extract_wikilinks(body),
+                                "embed_hash": _compute_embed_hash_fields(
+                                    title, clean_aliases, cat, body
+                                ),
+                            }
+                            _cache_put_bounded(_WIKI_META_ONLY_CACHE, cache_key, light)
+                            disk_dirty = True
+                else:
+                    _WIKI_META_ONLY_CACHE.move_to_end(cache_key)
+
+                next_disk_wiki[rel_path] = {
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                    "data": light,
+                }
+                item = dict(light)
+                item["aliases"] = list(light.get("aliases") or [])
+                item["sources"] = list(light.get("sources") or [])
+                item["links"] = list(light.get("links") or [])
+                pages.append(item)
+                continue
+
             cached = _WIKI_PAGE_CACHE.get(cache_key)
             if cached is None:
-                md_file = Path(entry.path)
-                raw_text = md_file.read_text(encoding="utf-8")
+                with open(entry.path, "r", encoding="utf-8", errors="replace") as f:
+                    raw_text = f.read()
                 meta, body = parse_frontmatter(raw_text)
-                rel_path = f"wiki/{cat}/{entry.name}"
-                title = str(meta.get("title") or md_file.stem)
+                stem = entry.name[:-3]
+                title = str(meta.get("title") or stem)
                 aliases = meta.get("aliases") or []
                 if isinstance(aliases, str):
                     aliases = [aliases]
                 sources = meta.get("sources") or []
                 if isinstance(sources, str):
                     sources = [sources]
+                clean_aliases = [str(a) for a in aliases if a]
 
                 cached = {
                     "path": rel_path,
@@ -210,19 +430,25 @@ def list_wiki_pages(vault_root: Path) -> List[Dict[str, Any]]:
                     "title": title,
                     "type": str(meta.get("type") or CATEGORY_TO_TYPE[cat]),
                     "subtype": meta.get("subtype"),
-                    "aliases": [str(a) for a in aliases if a],
+                    "aliases": clean_aliases,
                     "status": str(meta.get("status") or "active"),
+                    "stale_source_updated": bool(meta.get("stale_source_updated", False)),
+                    "stale_replaced_by": str(meta.get("stale_replaced_by") or ""),
                     "confidence": str(meta.get("confidence") or "medium"),
                     "contested": bool(meta.get("contested", False)),
                     "sources": [str(s) for s in sources if s],
                     "updated": str(meta.get("updated") or ""),
                     "summary": extract_one_line_summary(body),
                     "links": extract_wikilinks(body),
+                    "embed_hash": _compute_embed_hash_fields(
+                        title, clean_aliases, cat, body
+                    ),
                     "meta": meta,
                     "body": body,
                     "raw_text": raw_text,
                 }
                 _cache_put_bounded(_WIKI_PAGE_CACHE, cache_key, cached)
+                _cache_put_bounded(_WIKI_META_ONLY_CACHE, cache_key, _extract_light_wiki_record(cached))
             else:
                 _WIKI_PAGE_CACHE.move_to_end(cache_key)
 
@@ -232,6 +458,10 @@ def list_wiki_pages(vault_root: Path) -> List[Dict[str, Any]]:
             item["sources"] = list(cached["sources"])
             item["links"] = list(cached["links"])
             pages.append(item)
+
+    if not include_body and (disk_dirty or len(next_disk_wiki) != len(disk_wiki)):
+        _save_disk_meta_cache(vault_root, "wiki", next_disk_wiki)
+
     return pages
 
 
@@ -248,54 +478,80 @@ def list_raw_sources(vault_root: Path, include_superseded: bool = False) -> List
     except OSError:
         return []
 
+    disk_raw = _load_disk_meta_cache(vault_root).get("raw") or {}
+    next_disk_raw: Dict[str, Any] = {}
+    disk_dirty = False
+
     items: List[Dict[str, Any]] = []
     for entry in entries:
         try:
             st = entry.stat()
         except OSError:
             continue
+        rel_path = f"raw/{entry.name}"
         cache_key = (entry.path, st.st_mtime_ns, st.st_size)
         cached = _RAW_META_CACHE.get(cache_key)
         if cached is None:
-            md_file = Path(entry.path)
-            meta = read_frontmatter_header_only(md_file)
-            ver_status = str(meta.get("version_status") or "active")
-            try:
-                ver_no = int(meta.get("version_no") or 1)
-            except (TypeError, ValueError):
-                ver_no = 1
-            cached = {
-                "raw_path": f"raw/{entry.name}",
-                "slug": str(meta.get("slug") or md_file.stem),
-                "title": str(meta.get("title") or md_file.stem),
-                "file_type": str(meta.get("file_type") or "md"),
-                "original_filename": str(meta.get("original_filename") or entry.name),
-                "external_path": str(meta.get("external_path") or ""),
-                "ingested_at": str(meta.get("ingested_at") or ""),
-                "compiled": bool(meta.get("compiled", False)),
-                "version_status": ver_status,
-                "version_no": ver_no,
-                "supersedes": str(meta.get("supersedes") or ""),
-                "superseded_by": str(meta.get("superseded_by") or ""),
-                "superseded_at": str(meta.get("superseded_at") or ""),
-                "char_count": int(st.st_size),
-                "meta": meta,
-            }
-            _cache_put_bounded(_RAW_META_CACHE, cache_key, cached)
+            disk_entry = disk_raw.get(rel_path)
+            if (
+                isinstance(disk_entry, dict)
+                and disk_entry.get("mtime_ns") == st.st_mtime_ns
+                and disk_entry.get("size") == st.st_size
+                and isinstance(disk_entry.get("data"), dict)
+            ):
+                cached = disk_entry["data"]
+                _cache_put_bounded(_RAW_META_CACHE, cache_key, cached)
+            else:
+                stem = entry.name[:-3]
+                meta = read_frontmatter_header_only(entry.path)
+                ver_status = str(meta.get("version_status") or "active")
+                try:
+                    ver_no = int(meta.get("version_no") or 1)
+                except (TypeError, ValueError):
+                    ver_no = 1
+                cached = {
+                    "raw_path": rel_path,
+                    "slug": str(meta.get("slug") or stem),
+                    "title": str(meta.get("title") or stem),
+                    "file_type": str(meta.get("file_type") or "md"),
+                    "original_filename": str(meta.get("original_filename") or entry.name),
+                    "external_path": str(meta.get("external_path") or ""),
+                    "ingested_at": str(meta.get("ingested_at") or ""),
+                    "compiled": bool(meta.get("compiled", False)),
+                    "version_status": ver_status,
+                    "version_no": ver_no,
+                    "supersedes": str(meta.get("supersedes") or ""),
+                    "superseded_by": str(meta.get("superseded_by") or ""),
+                    "superseded_at": str(meta.get("superseded_at") or ""),
+                    "char_count": int(st.st_size),
+                    "meta": meta,
+                }
+                _cache_put_bounded(_RAW_META_CACHE, cache_key, cached)
+                disk_dirty = True
         else:
             _RAW_META_CACHE.move_to_end(cache_key)
+
+        next_disk_raw[rel_path] = {
+            "mtime_ns": st.st_mtime_ns,
+            "size": st.st_size,
+            "data": cached,
+        }
 
         if not include_superseded and cached.get("version_status") == "superseded":
             continue
 
         item = dict(cached)
-        item["meta"] = dict(cached["meta"])
+        item["meta"] = dict(cached.get("meta") or {})
         items.append(item)
+
+    if disk_dirty or len(next_disk_raw) != len(disk_raw):
+        _save_disk_meta_cache(vault_root, "raw", next_disk_raw)
+
     return items
 
 
 def rebuild_index_md(vault_root: Path) -> str:
-    pages = list_wiki_pages(vault_root)
+    pages = list_wiki_pages(vault_root, include_body=False)
     grouped: Dict[str, List[Dict[str, Any]]] = {c: [] for c in STANDARD_CATEGORIES}
     for p in pages:
         grouped[p["category"]].append(p)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any, AsyncIterator, Dict
@@ -10,17 +11,25 @@ from fastapi.responses import StreamingResponse
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, RateLimitError
 from app.core.guard import (
-    acquire_llm_concurrency_slot,
     check_and_consume_query_rate_limit,
     check_daily_budget,
     extract_client_ip,
-    release_llm_concurrency_slot,
     validate_question_length,
 )
 from app.repositories.vault_repo import estimate_tokens
-from app.schemas.api import QueryRequest
-from app.services.audit_service import extract_request_audit_context, record_query_audit
-from app.services.query_service import answer_query, is_query_cached, stream_answer_query
+from app.schemas.api import QueryFeedbackRequest, QueryRequest
+from app.services.audit_service import (
+    extract_request_audit_context,
+    record_feedback_audit,
+    record_query_audit,
+)
+from app.services.query_service import (
+    answer_query,
+    has_inflight_query,
+    is_nonsense_query_blocked,
+    is_query_cached,
+    stream_answer_query,
+)
 
 router = APIRouter(tags=["Query & Retrieval"])
 
@@ -85,7 +94,8 @@ async def api_query(req: QueryRequest, request: Request) -> Dict[str, Any]:
             bilingual=req.bilingual,
         )
     except BadRequestError as exc:
-        record_query_audit(
+        await asyncio.to_thread(
+            record_query_audit,
             settings.vault_path,
             ctx,
             question=q,
@@ -98,7 +108,8 @@ async def api_query(req: QueryRequest, request: Request) -> Dict[str, Any]:
         )
         raise
     except RateLimitError as exc:
-        record_query_audit(
+        await asyncio.to_thread(
+            record_query_audit,
             settings.vault_path,
             ctx,
             question=q,
@@ -111,7 +122,8 @@ async def api_query(req: QueryRequest, request: Request) -> Dict[str, Any]:
         )
         raise
     except Exception as exc:
-        record_query_audit(
+        await asyncio.to_thread(
+            record_query_audit,
             settings.vault_path,
             ctx,
             question=q,
@@ -124,7 +136,7 @@ async def api_query(req: QueryRequest, request: Request) -> Dict[str, Any]:
         )
         raise
 
-    _record_done_query_audit(ctx, req, q, "sync", res, (time.perf_counter() - t0) * 1000)
+    await asyncio.to_thread(_record_done_query_audit, ctx, req, q, "sync", res, (time.perf_counter() - t0) * 1000)
     return res
 
 
@@ -142,7 +154,8 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
     try:
         validate_question_length(q)
     except BadRequestError as exc:
-        record_query_audit(
+        await asyncio.to_thread(
+            record_query_audit,
             settings.vault_path,
             ctx,
             question=q,
@@ -155,16 +168,19 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
         )
         raise
 
-    # 命中 10 分钟热点缓存的提问 0 Token 消耗，不扣限流与每日额度；未命中则在流开启前校验以便返回标准 HTTP 429
-    acquired_slot = False
-    if not is_query_cached(settings.vault_path, q, req.include_repealed, req.token_budget, req.bilingual):
+    # 命中热点缓存、0 Token 无意义拦截或 Single-Flight 同题合并均不扣每日预算与限流额度；
+    # 并发槽位改为在流内柔和 FIFO 排队（排队期间实时下发 status 提示，取消即退队），不再动辄直接 429
+    if (
+        (not is_nonsense_query_blocked(q))
+        and (not is_query_cached(settings.vault_path, q, req.include_repealed, req.token_budget, req.bilingual))
+        and (not has_inflight_query(settings.vault_path, q, req.include_repealed, req.token_budget, req.bilingual))
+    ):
         try:
-            check_daily_budget(settings.vault_path)
+            await asyncio.to_thread(check_daily_budget, settings.vault_path)
             check_and_consume_query_rate_limit(extract_client_ip(request))
-            acquire_llm_concurrency_slot()
-            acquired_slot = True
         except RateLimitError as exc:
-            record_query_audit(
+            await asyncio.to_thread(
+                record_query_audit,
                 settings.vault_path,
                 ctx,
                 question=q,
@@ -180,6 +196,7 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
     async def _gen() -> AsyncIterator[str]:
         done_payload: Dict[str, Any] | None = None
         stream_err = ""
+        rate_limited_err = ""
         try:
             async for evt_name, data in stream_answer_query(
                 vault_root=settings.vault_path,
@@ -187,21 +204,37 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
                 include_repealed=req.include_repealed,
                 token_budget=req.token_budget,
                 bilingual=req.bilingual,
+                manage_concurrency_slot=True,
             ):
                 if evt_name == "done" and isinstance(data, dict):
                     done_payload = data
                 yield _format_sse(evt_name, data)
+        except RateLimitError as exc:
+            rate_limited_err = exc.message
+            yield _format_sse("error", {"detail": exc.message})
         except Exception as exc:
             stream_err = str(exc)
             yield _format_sse("error", {"detail": stream_err})
         finally:
-            if acquired_slot:
-                release_llm_concurrency_slot()
             elapsed_ms = (time.perf_counter() - t0) * 1000
             if done_payload is not None:
-                _record_done_query_audit(ctx, req, q, "stream", done_payload, elapsed_ms)
+                await asyncio.to_thread(_record_done_query_audit, ctx, req, q, "stream", done_payload, elapsed_ms)
+            elif rate_limited_err:
+                await asyncio.to_thread(
+                    record_query_audit,
+                    settings.vault_path,
+                    ctx,
+                    question=q,
+                    bilingual=req.bilingual,
+                    include_repealed=req.include_repealed,
+                    mode="stream",
+                    status="rate_limited",
+                    total_ms=elapsed_ms,
+                    error_msg=rate_limited_err,
+                )
             elif stream_err:
-                record_query_audit(
+                await asyncio.to_thread(
+                    record_query_audit,
                     settings.vault_path,
                     ctx,
                     question=q,
@@ -213,7 +246,8 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
                     error_msg=stream_err,
                 )
             else:
-                record_query_audit(
+                await asyncio.to_thread(
+                    record_query_audit,
                     settings.vault_path,
                     ctx,
                     question=q,
@@ -233,3 +267,29 @@ async def api_query_stream(req: QueryRequest, request: Request) -> StreamingResp
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/query/feedback")
+async def api_query_feedback(req: QueryFeedbackRequest, request: Request) -> Dict[str, Any]:
+    """Public endpoint: record end-user 👍/👎 answer quality feedback & correction notes for admin gap board."""
+    q = req.question.strip()
+    if not q:
+        raise BadRequestError("反馈对应的提问不能为空")
+    ctx = extract_request_audit_context(request)
+    rec = await asyncio.to_thread(
+        record_feedback_audit,
+        settings.vault_path,
+        ctx,
+        rating=req.rating,
+        question=q,
+        answer_preview=req.answer_preview,
+        cited_titles=req.cited_titles,
+        bilingual=req.bilingual,
+        reason_tag=req.reason_tag,
+        comment=req.comment,
+    )
+    return {
+        "ok": True,
+        "feedback_id": str(rec.get("req_id") or "") if rec else "",
+        "rating": req.rating,
+    }

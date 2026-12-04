@@ -1,8 +1,8 @@
 # RegWiki 企业法规知识库 — 需求规格与变更维护文档
 
-> **维护铁律（活文档与双端同步规范）**：
+> **维护铁律（活文档规范）**：
 > 1. 本文档与 [DESIGN.md](./DESIGN.md)、[PRESENTATION.md](./PRESENTATION.md) 为项目长期维护的核心真相文档。**今后任何新增需求、功能修改、接口变更或架构优化，必须在代码修改的同一轮同步更新本文档的「功能状态矩阵」与「需求变更日志」。**
-> 2. **前台首页双端同步铁律**：凡修改主站搜索首页（`frontend/src/views/SearchPortalView.vue` 的视觉样式、场景卡、流式协议、溯源抽屉交互或接口字段），**必须在同一轮同步更新 Vue 2 零依赖外部集成单页 `integrations/vue2/RegWikiSearchPage.vue`**，确保外部业务系统集成版始终与主站一致。
+> 2. 当前阶段聚焦独立主站（Vue 3 `frontend/`）迭代，原 Vue 2 外部嵌入单页已按需求移除归档，后续首页更新无需再维护双端同步。
 
 ---
 
@@ -14,11 +14,10 @@
 3. **核心用户价值**：
    * 智能化、精准搜索，**严格以内部法规知识库为主依据**，禁止凭模型记忆编造内部未收录条款；
    * 识别业务人员**口语化/大白话提问**，并支持**文档版本持续修订迭代**而不出现新旧口径打架；
-   * 回答可点击查看**引用来源**并穿透回溯原始表格行、PDF 法条页码及原始下载文件；
-   * 支持无缝嵌入现有 **Vue 2 外部业务系统**。
+   * 回答可点击查看**引用来源**并穿透回溯原始表格行、PDF 法条页码及原始下载文件。
 4. **架构与技术栈基线**：
    * 严格遵循 **Karpathy 标准 LLMWiki 架构**（`raw/` 只读层 + `wiki/` 五类标准目录 `summaries / entities / concepts / comparisons / syntheses` + `SCHEMA.md` 契约 + `init → ingest → compile → index → query/lint` 流水线）；
-   * 前端主站采用 **Vue 3 + Element Plus**（兼容 Node 16），外部集成提供 **Vue 2 零依赖单文件组件**；后端采用 **Python 3.11 + FastAPI**（零重型数据库，6 层企业解耦架构）；
+   * 前端主站采用 **Vue 3 + Element Plus**（兼容 Node 16）；后端采用 **Python 3.11 + FastAPI**（零重型数据库，6 层企业解耦架构）；
    * 前台员工智搜免登录，管理后台与写接口支持轻量口令锁（`ADMIN_PASSWORD`）与 4 层防刷熔断护栏。
 
 ---
@@ -37,13 +36,13 @@
 | **FR-08** | 运维启停与多机内网单端口部署 | 提供 Windows 一键启停脚本；所有模型与网络参数（`APP_MODE=dev\|prod`、`BIND_HOST`、`BACKEND_PORT`、`FRONTEND_PORT`、`PUBLIC_HOST`）收敛至本地 `backend/.env`，支持自动探测局域网 IP 与 `prod` 单端口直出前端 | ✅ 已上线 | `start.ps1` / `stop.ps1`<br/>`backend/app/main.py`<br/>`SettingsView.vue` |
 | **FR-09** | Raw 原始资料库视角 | 提供独立的 Layer 1 原始资料浏览视角：格式/状态筛选、Sheet/页码章节导航、Top 50 跨原件逐字兜底检索、**Raw → Wiki 血缘反查**及历史归档版本切换 | ✅ 已上线 | `backend/app/services/raw_service.py`<br/>`frontend/src/views/RawLibraryView.vue` |
 | **FR-10** | 跨表明细与 PDF 法条精准下钻 | 支持中英文条款号双向归一化（`第12条`/`第十二条` ⇄ `Art.12`/`Art.12a`，精确词边界防误中 `Art.120`）；Excel 跨 Sheet 多对多 1 跳联查零遗漏；英文/中文 PDF 跨页法条原文与 `[Page N]` 页码精准摘录 | ✅ 已上线 | `backend/app/services/drilldown_service.py`<br/>`backend/app/services/query_service.py` |
-| **FR-11** | 法务科技蓝员工智搜首页与双栏工作区 | 面向最终用户的 AI 智搜首页：未搜索 820px 居中聚焦（4 类业务场景卡），出结果平滑展开为 1320px 宽屏 7:3 双栏（左主结论+宽表格，右吸顶引用依据/回答目录快速定位/相关追问，窄屏自动回退单栏）；原生 SSE 2~3 秒流式输出 + 右侧栈式溯源抽屉 | ✅ 已上线 | `frontend/src/views/SearchPortalView.vue`<br/>`integrations/vue2/RegWikiSearchPage.vue`<br/>`frontend/src/App.vue` |
+| **FR-11** | 法务科技蓝员工智搜首页与双栏工作区 | 面向最终用户的 AI 智搜首页：未搜索 820px 居中聚焦（4 类业务场景卡），出结果平滑展开为 1320px 宽屏 7:3 双栏（左主结论+宽表格，右吸顶引用依据/回答目录快速定位/相关追问，窄屏自动回退单栏）；原生 SSE 2~3 秒流式输出 + 右侧栈式溯源抽屉 + 回答 👍/👎 反馈纠错 | ✅ 已上线 | `frontend/src/views/SearchPortalView.vue`<br/>`frontend/src/App.vue` |
 | **FR-12** | 增强 Word 拼图与纯本地离线 OCR | 支持 Word 中文标题、页眉、文本框与嵌套子表；自动过滤小图标并将里程碑切片图纵向拼回整图留档，懒加载纯本地离线 `RapidOCR` 按坐标聚行分列还原标准 Markdown 表格（零外网零视觉模型费） | ✅ 已上线 | `backend/app/services/ingest_service.py`<br/>`backend/app/services/ocr_service.py` |
 | **FR-13** | 英文长法规 PDF 智能抽纲编译 | 超长英文官方法规 PDF 编译时自动跳过冗长 `Whereas` 序言，精准保留 `CHAPTER/Article/ANNEX` 目录、核心正文与罚则，强制生成简体中文百科并保留英文官方文号别名 | ✅ 已上线 | `backend/app/services/compiler_service.py` |
-| **FR-14** | 搜索性能提速与大库规模化优化 | 启动预热 `jieba`、精确编号快速通道、10 分钟自动失效热点缓存（0 Token）、大库超万字 `index.md` 本地 Top 35 初筛防 Token 爆炸；后端 `os.scandir` + 头部流式读取 + `mtime` 缓存；前端虚拟树、分页与独立滚动 | ✅ 已上线 | `backend/app/repositories/vault_repo.py`<br/>`backend/app/services/query_service.py`<br/>`WikiBrowserView.vue` / `PipelineView.vue` |
+| **FR-14** | 搜索性能提速、前台高并发与大库规模化优化 | 启动预热 `jieba` 与内存检索索引（BM25Plus/图谱/向量矩阵常驻内存 + `mtime` 自动热重载，单查 ~3ms）、同步重计算与审计 I/O 卸载至线程池、全局 `httpx.AsyncClient` 长连接池复用、Single-Flight 同题并发合并、512 条 / 30 分钟热点缓存、柔和 FIFO 排队（满员不直接 429）、大库 Top 35 本地初筛防 Token 爆炸、前端虚拟树与独立滚动 | ✅ 已上线 | `backend/app/services/indexer_service.py`<br/>`backend/app/services/query_service.py`<br/>`backend/app/core/guard.py`<br/>`backend/app/clients/ark_client.py` |
 | **FR-15** | Windows 离线便携打包与高可用运维 | 一键构建约 215 MB 完全离线免安装绿色便携包（含 Embeddable Python 3.11.9、匹配版 VC++ DLL、RapidOCR ONNX 模型与前端 `dist`）；配套原生 PowerShell 开机静默自启、5 秒自愈、日志轮转与每日 02:00 自动定时备份 | ✅ 已上线 | `build_portable.ps1`<br/>`ops/*.ps1` |
 | **FR-16** | 管理后台口令锁、涉密红线与 4 层熔断 | 后台口令锁（`ADMIN_PASSWORD` + HMAC-SHA256 令牌）；上传区涉密红线警示与强制确认勾选；4 层防刷限流与每日预算熔断（字数/IP 滑窗/并发/`usage_daily.json`）及 9 项限额免重启在线热修改 | ✅ 已上线 | `backend/app/core/auth.py`<br/>`backend/app/core/guard.py`<br/>`SettingsView.vue` / `PipelineView.vue` |
-| **FR-17** | Vue 2 零依赖独立集成页与全域跨域 | 提供与主站 1:1 同步的纯 Vue 2 Options API 单文件组件（零 UI 库、零外部依赖、ES2018 语法、原生 `window.fetch` 防网关拦截、去后台入口）；后端全放开无凭证 CORS + Chrome PNA 预检与 `Content-Disposition` 暴露 | ✅ 已上线 | `integrations/vue2/RegWikiSearchPage.vue`<br/>`integrations/vue2/README.md`<br/>`backend/app/main.py` |
+| **FR-17** | 全域跨域放行（外部接入预留） | 后端保留无凭证 CORS + Chrome PNA 预检与 `Content-Disposition` 暴露（原独立 Vue 2 单页组件已按阶段聚焦主站策略移除归档，后续按需恢复） | ⏸ 已精简 | `backend/app/main.py` |
 | **FR-18** | 文档版本生命周期（自动识别与修订归档） | 拖入新版文档零 LLM 自动识别同格式疑似旧版（主干名/Sheet 指纹/法规编号）；一键替代归档旧原件为 `superseded`（不占现行配额）、旧独占摘要标 `repealed`、共用百科 `sources` 原子新换旧；修订编译自动生成 `## 版本修订记录` | ✅ 已上线 | `backend/app/services/version_service.py`<br/>`backend/app/api/v1/raw.py`<br/>`PipelineView.vue` / `RawLibraryView.vue` |
 | **FR-19** | 白盒编译规划、事实审计与一键回滚 | 编译前支持「规划预览与微调」（含可选提取重点提示、本地 Top 35 防建重与模糊/别名归并、保底摘要页）并保留「一键直出」；超长文档按页主题定向抽取原件板块且既有正文上限扩至 10,000 字；写盘前自动留档快照至 `vault/.snapshots/` 支持一键回滚；写盘后零 Token 自动输出板块覆盖率、事实锚点回验、防缩水预警与红绿行级 Diff；单页失败自动重试隔离 | ✅ 已上线 | `backend/app/services/compile_audit_service.py`<br/>`backend/app/services/compiler_service.py`<br/>`backend/app/api/v1/wiki.py`<br/>`PipelineView.vue` |
 | **FR-20** | 批量顺序编译队列与口语评测回归（二期规划） | 支持一键批量排队顺序编译多份 `raw/`（带进度条与断点续跑）、内置口语黄金评测集自动跑分、对接内部平台 API | ⏳ 待规划 | 二期迭代 |
@@ -58,7 +57,7 @@
 * **NFR-02（模型与网络配置唯一真源）**：
   * Git 跟踪代码（`backend/app/core/config.py`）与模板（`backend/.env.example`）严禁硬编码具体商业模型名、供应商地址或本机 `127.0.0.1` 地址；
   * 对话/编译模型、语义向量模型、网络部署参数及 9 项容量/限流阈值全部收敛至本地私有 `backend/.env` 单点配置，支持任意内网机器迁移与在线热调整。
-* **NFR-03（本地与离线运行环境兼容）**：后端兼容 Python 3.11+ 与 Windows Embeddable 免安装运行环境；前端主站锁定 Vite 4.5 + Vue 3.4 + Element Plus 2.7（完整兼容 Node.js v16.20）；Vue 2 外部集成页严格保持 ES2018 语法零依赖兼容。
+* **NFR-03（本地与离线运行环境兼容）**：后端兼容 Python 3.11+ 与 Windows Embeddable 免安装运行环境；前端主站锁定 Vite 4.5 + Vue 3.4 + Element Plus 2.7（完整兼容 Node.js v16.20）。
 * **NFR-04（法规防幻觉底线）**：严禁编造原始资料中不存在的生效日期、条文编号或处罚金额；缺失字段必须如实声明不作推断；正文回答严禁泄露内部 YAML 技术字段。
 * **NFR-05（接口脱敏与权限分离）**：公开状态接口（`/api/status`）严格脱敏，不暴露模型名称、接口域名与服务器本地目录；前台智搜与溯源免登录，所有管理写入与运维配置接口统一受 `require_admin` 鉴权保护。
 * **NFR-06（涉密合规与成本熔断保护）**：上传入口强制展示涉密红线并要求人工确认勾选；4 层成本护栏防止刷量与并发打垮上游网关，触发每日熔断时仍保障已缓存热点问答与原文浏览可用。
@@ -114,3 +113,6 @@
 | 2026-12-02 | v0.10.3 | 双语段落/块级流水线同步流式翻译（左右同步打字 + 100% 镜像对齐） | 彻底消除 v0.10.2 串行等待中文全文完成（6–8s）导致的右侧英文栏长时间空白问题：① 后端 `query_service.py` 新增 `_MarkdownBlockSplitter`（标题绑定正文、GFM 表格与代码块整块保护、超长列表安全切分）与全局单调 `_TranslationCitationRegistry`，在中文流式生成同时逐块归一化、单调追加推送 `meta(phase="streaming_bilingual")` 并通过 `asyncio.Semaphore(2)` 并发预译 + 严格保序发射器交错输出 `delta(lang="zh"\|"en")`，中文首段完成后 ~1.5–2.5s 即刻同步流出英文且全程保持结构/表格 1:1 镜像与右侧零跳号；② 主站 `SearchPortalView.vue` 与 Vue 2 集成页 `RegWikiSearchPage.vue` 1:1 同步双栏独立打字光标、首段等待文案及增量 `meta` 引用保留；③ 后端自动化回归增至 25 项全绿。 |
 | 2026-12-02 | v0.11.0 | 多人使用监控与搜索审计系统（按日 JSONL + 后台可视化看板 + CSV 导出） | 面向测试/生产服务器多人共享场景补齐可观测与运营分析能力：① 新增 `audit_service.py` 与 `/api/audit/summary`、`/api/audit/events`、`/api/audit/export`（全部 `require_admin` 鉴权），按日追加写入 `vault/.audit/events-YYYY-MM-DD.jsonl`（默认保留 90 天自动滚动清理，写盘异常绝不阻断搜索，`read_vault_file` 对 `.audit/` 与 `.index/` 返回 403），覆盖用户搜索（IP、入口来源、可选用户标识、提问、双语/缓存、未命中盲区 `empty_hit`/限流/中断/异常、命中法规、耗时与 Token、120 字摘要）、原件下载与后台登录/写操作安全审计（严禁落盘口令明文）；② 管理后台新增「使用监控与审计（`AuditView.vue`）」与设置页热开关（KPI 卡片、热门搜索/未命中盲区/活跃 IP 三榜、多维分页明细与 UTF-8 BOM 防公式注入 CSV 导出）；③ 主站与 Vue 2 集成页同步附带 `X-RegWiki-Source`，Vue 2 页新增可选 `userLabel` prop 透传当前用户；后端回归增至 26 项全绿。 |
 | 2026-12-02 | v0.12.0 | 企业级 LLMWiki 可控知识回补闭环（问答沉淀专题页 + 0 Token 别名回补 + 过期巡检） | 在严控合规幻觉风险的前提下落地标准 LLMWiki 知识复利闭环：① 新增 `writeback_service.py` 与 3 个管理员鉴权接口（`/api/wiki/writeback/draft`、`/commit`、`/alias`），内置 4 道防污染护栏：强制沿引用页向上继承真实 `raw/*.md`（无源/空命中拒绝回补）、零成本事实锚点核验、相似专题防建重与合并 Diff、入库前自动备份 `.snapshots/` 支持一键回滚，并支持单页增量向量同步；② `linter_service.py` 新增 `stale_writeback_source` 巡检，底层原件发生版本替代/修订时自动提醒复核 `origin: query_writeback` 专题页；③ 新增白盒审阅弹窗 `WritebackDialog.vue`，打通 `QueryView`「沉淀为专题百科」与 `AuditView` 热门/盲区榜「补别名 / 去沉淀 / 去导入」完整闭环；后端回归增至 27 项全绿。 |
+| 2026-12-03 | v0.12.1 | 外部深度扫描 8 项加固（4 P1 + 4 P2）与侧栏图标/多档缩放修复 | 全面修复外部扫描工具实测的 8 项问题及前端缩放缺陷：① **P1 版本替代防旧数泄漏**：共用百科自动打标 `stale_source_updated: true` 并清缓存，重编窗口期问答保留路由桥接但跳过过时百科正文直注新版 `raw/*.md` 原文，后台百科目录/总览/详情页同步显式标为「待重编（原件已更新）」并展示提示横幅，重编后清除标记；② **P1 上传涉密零字节闸门**：`PipelineView` 未勾选涉密确认前严格不发 `/api/raw/detect-version`，选文件/换文件/取消 0 字节外传；③ **P1 自定义 `VAULT_DIR` 备份校验**：`ops/backup_vault.ps1` 优先调用后端同一套 `Settings().vault_path` 解析真实目录（并保留支持 `${VAR}` 插值、引号空格路径与行尾 `#` 注释的 PowerShell 兜底），全脚本改用 `-LiteralPath` 与 `Directory.CreateDirectory` 兼容 `法规库[2026]` 等含方括号路径，并生成含源路径与逐文件 SHA256 的 `backup-manifest.json`；④ **P1 便携包分发门禁**：`build_portable.ps1` 新增版本号 + 12 条关键 API 路由（含审计/回补）+ SPA/API 实测门禁并重建 `v0.12.1` 便携包；⑤ **P2 原地 `.env` 更新**：`POST /api/config` 仅更新变更键并原子替换，完整保留 `FRONTEND_DIST_DIR` 等自定义部署参数；⑥ **P2 下划线版本正则修复**：`version_service.py` 改用非字母数字边界准确匹配 `_v1`/`_v2` 并防同 Sheet 异法规误匹配；⑦ **P2 390px 窄屏与多档缩放修复**：全局 `box-sizing: border-box` 消除 390px 视口撑宽至 438px（Vue 3 & Vue 2 双端同步），替换 `App.vue` 畸形弧 `<Setting />` 图标为标准 24×24 描边齿轮并关闭 `<el-menu>` 折叠 Transition 样式剥离；⑧ **P2 冷启动 `< 250ms` 双层加速**：`vault_repo.py` 切换 PyYAML `CSafeLoader`（8.1× 提速）+ 4KB 单次读头 + 持久化 `vault/.index/meta_cache.json` + Lifespan 启动预热，200 原件 / 800 百科无索引冷扫描 `< 250ms`、有索引冷扫描 `14–27ms`；⑨ **模型切换体验加固**：`vectors_meta.json` 记录 `embedding_model` 实现换向量模型后自动识别并全量重算（兼容旧索引、防维度冲突），修改模型配置自动清空问答缓存，后台配置页补充 `/chat/completions` 与 `/embeddings` 协议结尾提示；⑩ **后台双页全宽 UI 重构**：解除 `AuditView`（`1380px`）与 `SettingsView`（`860px`）固定窄宽限制改为 100% 铺满主内容区，消除三列榜单中屏 2+1 右下空洞，配置页升级为全宽顶部用量条 + 左右平衡双栏分组卡片；后端回归增至 29 项全绿。 |
+| 2026-12-04 | v0.13.0 | 回答输出可控化、0 Token 无义拦截与防乱改秒级恢复闭环 | 落地「程序守底线 + 后台安全可配表达」架构：① 新增 `query_output_policy.py`，将核心合规铁律（内部库唯一依据、禁止编造、`[[资料标题]]` 溯源格式、禁输出工程字段）永久锁死在代码中，同时提供 **5 套内置企业场景预设**（标准合规解答 / 极简要点速查 / 严格结构化表格 / 深度法条解读 / 管理层决策摘要）与静态输出样例预览；② 新增 **0 Token 无意义/乱码输入前置拦截**（精准拦截 `666666`、`???`、`aaaaaa`、`123456` 等且自动放行 `PPWR`、`PFAS`、`第12条`、`2025/40` 等短合规词，0 LLM 调用、不扣每日预算、0 无关引用）与可配向量相关性门槛（`0.25~0.65`）；③ 开放有界安全参数（`temperature` 硬限 `0.0~0.5`、`max_output_tokens` `1024~8192`、自定义拒答话术 `≤200` 字、低优先级补充表达要求 `≤500` 字）；④ 新增 3 道防乱改保险：`POST /api/config/preview-query` **保存前沙箱试问预览**（0 影响在线员工）、保存前自动留档最近 10 版快照至 `vault/.index/output_config_history.json` 并提供 `POST /api/config/rollback-query-output` **撤销至上一版**、以及 `POST /api/config/reset-query-output` **一键恢复系统默认**；便携包分发门禁扩展至 15 条核心路由，同步新增全功能用户操作手册 `docs/USER_MANUAL.md`。 |
+| 2026-12-04 | v0.13.0+ | 设置页 4 分栏重构、前台高并发专项优化、👍/👎 纠错看板与聚焦 Vue 3 主站 | ① **设置页 UI 重构**：`SettingsView.vue` 重构为「顶部吸顶指挥栏（1 行健康态 + 未保存计数 + 放弃修改 + 唯一全局保存）+ 4 大高内聚分栏 Tab（AI 模型与接入 / 回答风格与防乱答 / 容量限流与熔断 / 审计与存储安全）」；② **首页搜索中回车竞态根治**：`SearchPortalView.vue` 与 `api/query.ts` 引入单调递增请求代际编号 `activeSearchSeq`、输入法 `isComposing` 过滤、同题在途防误停及 `reader.cancel()` 显式释流，彻底修复正在搜索时回车误清「停止」按钮与卡顿问题；③ **前台高并发专项优化（方案 A，保留完整改写路由零降智）**：`indexer_service.py` 实现 BM25Plus/图谱/向量矩阵内存常驻 + `mtime` 自动热重载 + 查询向量 LRU 缓存；同步检索、原件下钻、上下文打包与审计写盘全面卸载至 `asyncio.to_thread`；`guard.py` 新增动态异步 FIFO 柔和排队（默认并发扩至 12，排队上限 15s，SSE 实时提示排位、取消即退队）；`ark_client.py` 复用全局 `httpx.AsyncClient` 长连接池；`query_service.py` 升级 512 条/30 分钟热点缓存与 **Single-Flight 同题并发合并**（30 并发本地检索实测 P50=24.3ms）；④ **回答 👍/👎 反馈与后台纠错缺口看板**：新增公开接口 `POST /api/query/feedback`，前台结果底部支持点赞与内联纠错卡片（4 类原因 + 补充说明），`AuditView.vue` 新增第 5 张满意度 KPI 与「👎 用户纠错与回答质量缺口看板」（一键去复现/沉淀、补别名、去导入）及 CSV 导出；⑤ **聚焦独立主站**：按阶段策略移除 `integrations/vue2/` 减轻双端同步维护成本，后端自动化回归增至 **37 项全绿**（含 `test_concurrency_perf.py` 与 `test_feedback_and_followup.py`）。 |

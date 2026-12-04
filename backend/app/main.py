@@ -10,17 +10,26 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import api_router
+from app.clients.ark_client import close_shared_http_clients
 from app.core.config import settings
 from app.core.exceptions import RegWikiError
 from app.core.logging import logger
+from app.repositories.vault_repo import list_raw_sources, list_wiki_pages
+from app.services.indexer_service import warm_index_cache
 from app.services.init_service import init_vault
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_vault(settings.vault_path)
-    # 启动预热 jieba 分词词典，避免首次用户检索承担 ~360ms 冷启动延迟
+    # 启动预热 jieba 分词词典、轻量元数据缓存与内存检索索引，避免首个用户/管理请求承担冷启动扫描延迟
     jieba.initialize()
+    try:
+        list_raw_sources(settings.vault_path, include_superseded=True)
+        list_wiki_pages(settings.vault_path, include_body=False)
+        warm_index_cache(settings.vault_path)
+    except Exception:
+        pass
     logger.info(
         "RegWiki started | mode=%s | bind=%s:%s | vault=%s",
         settings.app_mode,
@@ -28,7 +37,10 @@ async def lifespan(_app: FastAPI):
         settings.backend_port,
         settings.vault_path,
     )
-    yield
+    try:
+        yield
+    finally:
+        await close_shared_http_clients()
 
 
 app = FastAPI(

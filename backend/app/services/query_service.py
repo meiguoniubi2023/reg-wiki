@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -11,11 +12,14 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from app.clients.ark_client import llm_client
 from app.core.config import settings
 from app.core.guard import (
-    acquire_llm_concurrency_slot,
+    DEFAULT_CONCURRENCY_QUEUE_TIMEOUT_SEC,
+    acquire_llm_concurrency_slot_async,
     check_and_consume_query_rate_limit,
     check_daily_budget,
     record_llm_usage,
     release_llm_concurrency_slot,
+    reserve_llm_concurrency_slot,
+    wait_for_llm_concurrency_slot,
 )
 from app.repositories.vault_repo import (
     WIKILINK_RE,
@@ -32,6 +36,12 @@ from app.services.drilldown_service import (
     extract_code_ids,
 )
 from app.services.indexer_service import hybrid_search
+from app.services.query_output_policy import (
+    build_answer_system_prompt,
+    detect_nonsense_query,
+    get_effective_refusal_message,
+    resolve_output_config,
+)
 
 REWRITE_SYSTEM_PROMPT = """你是企业法规知识库的口语化检索路由助手。
 你会看到用户的口语化/业务场景提问，以及当前知识库的主索引 `wiki/index.md`（含页面标题与别名）。
@@ -76,11 +86,17 @@ CRITICAL RULES (MUST OBEY 100%):
 """
 
 # ---------------------------------------------------------------------------
-# 热点问题短期内存缓存（TTL=10分钟，随知识库索引文件修改时间自动失效）
+# 热点问题内存缓存（TTL=30分钟，容量 512 条，随知识库索引文件修改时间自动失效）
+# + 同题并发合并（Single-Flight，防宣贯/稽核高峰同一问题同时击穿上游模型）
 # ---------------------------------------------------------------------------
-_QUERY_CACHE_TTL_SEC = 600.0
-_QUERY_CACHE_MAX = 128
+_QUERY_CACHE_TTL_SEC = 1800.0
+_QUERY_CACHE_MAX = 512
+_QUERY_CACHE_LOCK = threading.Lock()
 _QUERY_CACHE: "OrderedDict[Tuple[str, str, bool, int, bool, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_INFLIGHT_QUERIES: Dict[
+    Tuple[str, str, bool, int, bool, str],
+    Tuple[asyncio.AbstractEventLoop, asyncio.Future],
+] = {}
 
 
 def _vault_cache_version(vault_root: Path) -> str:
@@ -100,10 +116,10 @@ def _norm_question_cache_key(q: str) -> str:
     return re.sub(r"\s+", " ", q.strip().lower())
 
 
-def _cache_get(
+def _build_query_cache_key(
     vault_root: Path, question: str, include_repealed: bool, budget: int, bilingual: bool = False
-) -> Dict[str, Any] | None:
-    key = (
+) -> Tuple[str, str, bool, int, bool, str]:
+    return (
         str(vault_root.resolve()),
         _norm_question_cache_key(question),
         include_repealed,
@@ -111,15 +127,22 @@ def _cache_get(
         bool(bilingual),
         _vault_cache_version(vault_root),
     )
-    entry = _QUERY_CACHE.get(key)
-    if not entry:
-        return None
-    ts, payload = entry
-    if time.monotonic() - ts > _QUERY_CACHE_TTL_SEC:
-        _QUERY_CACHE.pop(key, None)
-        return None
-    _QUERY_CACHE.move_to_end(key)
-    out = copy.deepcopy(payload)
+
+
+def _cache_get(
+    vault_root: Path, question: str, include_repealed: bool, budget: int, bilingual: bool = False
+) -> Dict[str, Any] | None:
+    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    with _QUERY_CACHE_LOCK:
+        entry = _QUERY_CACHE.get(key)
+        if not entry:
+            return None
+        ts, payload = entry
+        if time.monotonic() - ts > _QUERY_CACHE_TTL_SEC:
+            _QUERY_CACHE.pop(key, None)
+            return None
+        _QUERY_CACHE.move_to_end(key)
+        out = copy.deepcopy(payload)
     out["cached"] = True
     return out
 
@@ -132,24 +155,80 @@ def _cache_put(
     payload: Dict[str, Any],
     bilingual: bool = False,
 ) -> None:
-    key = (
-        str(vault_root.resolve()),
-        _norm_question_cache_key(question),
-        include_repealed,
-        budget,
-        bool(bilingual),
-        _vault_cache_version(vault_root),
-    )
+    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
     stored = copy.deepcopy(payload)
     stored["cached"] = False
-    _QUERY_CACHE[key] = (time.monotonic(), stored)
-    _QUERY_CACHE.move_to_end(key)
-    while len(_QUERY_CACHE) > _QUERY_CACHE_MAX:
-        _QUERY_CACHE.popitem(last=False)
+    with _QUERY_CACHE_LOCK:
+        _QUERY_CACHE[key] = (time.monotonic(), stored)
+        _QUERY_CACHE.move_to_end(key)
+        while len(_QUERY_CACHE) > _QUERY_CACHE_MAX:
+            _QUERY_CACHE.popitem(last=False)
+
+
+def _try_claim_or_join_inflight(
+    key: Tuple[str, str, bool, int, bool, str],
+) -> Tuple[bool, asyncio.Future]:
+    """Single-Flight: claim leadership for an uncached query or join an existing in-flight leader."""
+    cur_loop = asyncio.get_running_loop()
+    existing = _INFLIGHT_QUERIES.get(key)
+    if existing is not None:
+        lp, fut = existing
+        if lp is cur_loop and not fut.done():
+            return False, fut
+        _INFLIGHT_QUERIES.pop(key, None)
+    fut: asyncio.Future = cur_loop.create_future()
+    _INFLIGHT_QUERIES[key] = (cur_loop, fut)
+    return True, fut
+
+
+def _finish_inflight(
+    key: Tuple[str, str, bool, int, bool, str],
+    fut: asyncio.Future,
+    payload: Optional[Dict[str, Any]],
+) -> None:
+    """Resolve leader Future and wake all followers cleanly without unhandled future warnings."""
+    existing = _INFLIGHT_QUERIES.get(key)
+    if existing is not None and existing[1] is fut:
+        _INFLIGHT_QUERIES.pop(key, None)
+    if not fut.done():
+        if payload is not None:
+            fut.set_result(("ok", copy.deepcopy(payload)))
+        else:
+            fut.set_result(("fallback", None))
+
+
+def has_inflight_query(
+    vault_root: Path,
+    question: str,
+    include_repealed: bool = False,
+    token_budget: int | None = None,
+    bilingual: bool = False,
+) -> bool:
+    budget = token_budget or settings.token_budget
+    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    existing = _INFLIGHT_QUERIES.get(key)
+    if existing is None:
+        return False
+    lp, fut = existing
+    try:
+        cur_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return lp is cur_loop and not fut.done()
 
 
 def clear_query_cache() -> None:
-    _QUERY_CACHE.clear()
+    with _QUERY_CACHE_LOCK:
+        _QUERY_CACHE.clear()
+    # Also detach any stale inflight references from previous runs/tests
+    stale_items = list(_INFLIGHT_QUERIES.items())
+    _INFLIGHT_QUERIES.clear()
+    for _k, (lp, fut) in stale_items:
+        try:
+            if not lp.is_closed() and not fut.done():
+                lp.call_soon_threadsafe(lambda f=fut: (not f.done()) and f.set_result(("fallback", None)))
+        except Exception:
+            pass
 
 
 def is_query_cached(
@@ -512,7 +591,10 @@ async def _build_compact_routing_index(
         top_k=max_candidates,
         include_repealed=include_repealed,
     )
-    pages_by_path = {p["path"]: p for p in list_wiki_pages(vault_root)}
+    pages_by_path = {
+        p["path"]: p
+        for p in await asyncio.to_thread(list_wiki_pages, vault_root, False)
+    }
     picked: List[Dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -550,77 +632,58 @@ async def _build_compact_routing_index(
     return "\n".join(lines)[:max_direct_chars]
 
 
-async def _prepare_query_context(
-    vault_root: Path,
+def is_nonsense_query_blocked(question: str, override: Optional[Dict[str, Any]] = None) -> bool:
+    """Fast 0-Token check: returns True when nonsense pre-filter is enabled and input is gibberish/meaningless."""
+    cfg = resolve_output_config(override)
+    if not cfg["query_nonsense_guard_enabled"]:
+        return False
+    blocked, _ = detect_nonsense_query(question)
+    return blocked
+
+
+def _build_guard_short_circuit_response(
     question: str,
-    include_repealed: bool,
     budget: int,
+    *,
+    bilingual: bool,
+    reason: str,
+    total_ms: float,
+    rewrite: Optional[Dict[str, Any]] = None,
+    anchors: Optional[Dict[str, Any]] = None,
+    timings: Optional[Dict[str, Any]] = None,
+    override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Shared retrieval + raw drill-down + context packing pipeline for both sync & SSE query."""
-    t_prep_start = time.perf_counter()
-    index_path = vault_root / "wiki" / "index.md"
-    index_text = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
-
-    code_ids_in_q = extract_code_ids(question)
-    clauses_in_q = extract_clause_numbers(question)
-
-    rewrite_info: Dict[str, Any] = {
-        "normalized_intent": question,
-        "search_queries": [question],
-        "selected_titles": [],
-        "fast_path": False,
+    ans_zh, ans_en = get_effective_refusal_message(reason=reason, bilingual=bilingual, override=override)
+    base_timings = dict(timings or {"rewrite_ms": 0.0, "search_ms": 0.0, "drilldown_ms": 0.0, "retrieve_total_ms": 0.0})
+    base_timings["total_ms"] = round(total_ms, 1)
+    return {
+        "question": question,
+        "rewrite": rewrite or {"normalized_intent": question, "search_queries": [], "selected_titles": [], "fast_path": True},
+        "bilingual": bool(bilingual),
+        "answer": ans_zh,
+        "answer_en": ans_en,
+        "cited_pages": [],
+        "retrieved_pages": [],
+        "raw_drilldown": {"anchors": anchors or {"clauses": [], "code_ids": []}, "hits": []},
+        "used_tokens": 0,
+        "token_budget": budget,
+        "timings": base_timings,
+        "cached": False,
+        "guard_reason": reason,
     }
 
-    t_rw = time.perf_counter()
-    # 精确编号快速通道（如直接查询 PPWR-OBL-012）：跳过 2.1s LLM 改写，直接精准定位与跨表联查
-    if code_ids_in_q and len(question) <= 45:
-        rewrite_info["fast_path"] = True
-        rewrite_info["normalized_intent"] = f"精确编号查询：{', '.join(code_ids_in_q)}（{question}）"
-    else:
-        try:
-            routing_index = await _build_compact_routing_index(
-                vault_root=vault_root,
-                question=question,
-                include_repealed=include_repealed,
-                full_index_text=index_text,
-            )
-            rw = await llm_client.chat_json(
-                system_prompt=REWRITE_SYSTEM_PROMPT,
-                user_prompt=f"用户提问：{question}\n\n当前候选 wiki/index.md：\n{routing_index}",
-                temperature=0.0,
-                max_tokens=512,
-            )
-            if isinstance(rw, dict):
-                rewrite_info["normalized_intent"] = str(rw.get("normalized_intent") or question)
-                qs = rw.get("search_queries") or []
-                rewrite_info["search_queries"] = [question] + [
-                    str(x) for x in qs if x and str(x) != question
-                ]
-                rewrite_info["selected_titles"] = [
-                    str(x) for x in (rw.get("selected_titles") or []) if x
-                ]
-        except Exception:
-            pass
-    rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 1)
 
-    for c_num in clauses_in_q:
-        for variant in (f"Art.{c_num}", f"第{c_num}条"):
-            if variant not in rewrite_info["search_queries"]:
-                rewrite_info["search_queries"].append(variant)
-    for cid in code_ids_in_q:
-        if cid not in rewrite_info["search_queries"]:
-            rewrite_info["search_queries"].append(cid)
-
-    t_search = time.perf_counter()
-    candidates = await hybrid_search(
-        vault_root=vault_root,
-        queries=rewrite_info["search_queries"],
-        index_routed_titles=rewrite_info["selected_titles"],
-        top_k=10,
-        include_repealed=include_repealed,
-    )
-    search_ms = round((time.perf_counter() - t_search) * 1000, 1)
-
+def _drilldown_and_pack_context_sync(
+    vault_root: Path,
+    question: str,
+    rewrite_info: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+    budget: int,
+    t_prep_start: float,
+    rewrite_ms: float,
+    search_ms: float,
+) -> Dict[str, Any]:
+    """Thread-pool worker: raw-source drilldown + wiki page disk reads + context packing."""
     t_dd = time.perf_counter()
     linked_raw_paths: List[str] = []
     for item in candidates[:6]:
@@ -657,6 +720,7 @@ async def _prepare_query_context(
 
     packed_blocks: List[str] = []
     packed_pages: List[Dict[str, Any]] = []
+    injected_stale_raws: set[str] = set()
     used_tokens = 0
 
     for raw_block in drilldown["evidence_blocks"]:
@@ -672,6 +736,57 @@ async def _prepare_query_context(
         raw_md = page_file.read_text(encoding="utf-8")
         meta, body = parse_frontmatter(raw_md)
         clean_body = (body or raw_md).strip()
+
+        # P1-1: 若该百科所绑原件已升级为新版但尚未重新编译，保留其路由桥接权但严禁把过期旧百科正文喂给模型；
+        # 改为直接注入新版原件原文，并在右侧溯源卡补齐新版原件入口，确保重编空窗期 100% 按新版数据作答！
+        if bool(meta.get("stale_source_updated")):
+            cand_raws: List[str] = []
+            rep_by = str(meta.get("stale_replaced_by") or "").strip()
+            if rep_by:
+                cand_raws.append(rep_by)
+            for src in item.get("sources") or []:
+                if src not in cand_raws:
+                    cand_raws.append(src)
+            for raw_rel in cand_raws:
+                if raw_rel in injected_stale_raws:
+                    continue
+                try:
+                    rf = resolve_vault_path(vault_root, raw_rel)
+                    if not rf.exists() or not rf.is_file():
+                        continue
+                    r_meta, r_body = parse_frontmatter(rf.read_text(encoding="utf-8"))
+                    if str(r_meta.get("version_status") or "active") == "superseded":
+                        continue
+                    injected_stale_raws.add(raw_rel)
+                    orig_fname = str(r_meta.get("original_filename") or rf.name)
+                    excerpt = (r_body or "").strip()[:5000]
+                    if not excerpt:
+                        continue
+                    fresh_block = (
+                        f"=== 最新现行原件原文（关联百科尚待重编，请严格以本新版原件最新数据为准）：{orig_fname} ===\n"
+                        f"{excerpt}"
+                    )
+                    ftok = estimate_tokens(fresh_block)
+                    if not packed_blocks or used_tokens + ftok <= budget:
+                        packed_blocks.append(fresh_block)
+                        used_tokens += ftok
+                    # 若精准下钻未命中任何条款行，补充一条新版原件直达卡片，便于前端右侧溯源展示与下载
+                    already_in_hits = any(h.get("raw_path") == raw_rel for h in drilldown["hits"])
+                    if not already_in_hits:
+                        drilldown["hits"].append(
+                            {
+                                "kind": "passage",
+                                "raw_path": raw_rel,
+                                "original_filename": orig_fname,
+                                "external_path": str(r_meta.get("external_path") or ""),
+                                "section": "最新现行原件（百科待重编）",
+                                "content": excerpt[:2200],
+                                "truncated": len(r_body or "") > 2200,
+                            }
+                        )
+                except Exception:
+                    continue
+            continue
 
         alerts: List[str] = []
         page_status = str(meta.get("status") or item.get("status") or "active").lower()
@@ -732,6 +847,95 @@ async def _prepare_query_context(
     }
 
 
+async def _prepare_query_context(
+    vault_root: Path,
+    question: str,
+    include_repealed: bool,
+    budget: int,
+    *,
+    min_vector_sim: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Shared retrieval + raw drill-down + context packing pipeline for both sync & SSE query."""
+    t_prep_start = time.perf_counter()
+    index_path = vault_root / "wiki" / "index.md"
+    index_text = await asyncio.to_thread(
+        lambda: index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+    )
+
+    code_ids_in_q = extract_code_ids(question)
+    clauses_in_q = extract_clause_numbers(question)
+
+    rewrite_info: Dict[str, Any] = {
+        "normalized_intent": question,
+        "search_queries": [question],
+        "selected_titles": [],
+        "fast_path": False,
+    }
+
+    t_rw = time.perf_counter()
+    # 精确编号快速通道（如直接查询 PPWR-OBL-012）：跳过 2.1s LLM 改写，直接精准定位与跨表联查
+    if code_ids_in_q and len(question) <= 45:
+        rewrite_info["fast_path"] = True
+        rewrite_info["normalized_intent"] = f"精确编号查询：{', '.join(code_ids_in_q)}（{question}）"
+    else:
+        try:
+            routing_index = await _build_compact_routing_index(
+                vault_root=vault_root,
+                question=question,
+                include_repealed=include_repealed,
+                full_index_text=index_text,
+            )
+            rw = await llm_client.chat_json(
+                system_prompt=REWRITE_SYSTEM_PROMPT,
+                user_prompt=f"用户提问：{question}\n\n当前候选 wiki/index.md：\n{routing_index}",
+                temperature=0.0,
+                max_tokens=512,
+            )
+            if isinstance(rw, dict):
+                rewrite_info["normalized_intent"] = str(rw.get("normalized_intent") or question)
+                qs = rw.get("search_queries") or []
+                rewrite_info["search_queries"] = [question] + [
+                    str(x) for x in qs if x and str(x) != question
+                ]
+                rewrite_info["selected_titles"] = [
+                    str(x) for x in (rw.get("selected_titles") or []) if x
+                ]
+        except Exception:
+            pass
+    rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 1)
+
+    for c_num in clauses_in_q:
+        for variant in (f"Art.{c_num}", f"第{c_num}条"):
+            if variant not in rewrite_info["search_queries"]:
+                rewrite_info["search_queries"].append(variant)
+    for cid in code_ids_in_q:
+        if cid not in rewrite_info["search_queries"]:
+            rewrite_info["search_queries"].append(cid)
+
+    t_search = time.perf_counter()
+    candidates = await hybrid_search(
+        vault_root=vault_root,
+        queries=rewrite_info["search_queries"],
+        index_routed_titles=rewrite_info["selected_titles"],
+        top_k=10,
+        include_repealed=include_repealed,
+        min_vector_sim=min_vector_sim,
+    )
+    search_ms = round((time.perf_counter() - t_search) * 1000, 1)
+
+    return await asyncio.to_thread(
+        _drilldown_and_pack_context_sync,
+        vault_root,
+        question,
+        rewrite_info,
+        candidates,
+        budget,
+        t_prep_start,
+        rewrite_ms,
+        search_ms,
+    )
+
+
 def _finalize_query_result(
     vault_root: Path,
     question: str,
@@ -742,7 +946,7 @@ def _finalize_query_result(
     answer_en_md: str = "",
     bilingual: bool = False,
 ) -> Dict[str, Any]:
-    all_vault_pages = list_wiki_pages(vault_root)
+    all_vault_pages = list_wiki_pages(vault_root, include_body=False)
     fixed_answer, resolved_cited_zh = _normalize_answer_wikilinks(
         answer_md, prep["packed_pages"], all_vault_pages
     )
@@ -798,83 +1002,201 @@ async def answer_query(
     client_ip: str = "local",
     bilingual: bool = False,
 ) -> Dict[str, Any]:
-    """Step 5 (Sync): Dual-layer Query with auto-invalidating TTL cache, bilingual support, and 4-layer cost guard."""
+    """Step 5 (Sync): Dual-layer Query with 0-Token nonsense guard, Single-Flight coalescing, TTL cache, bilingual support, and queued concurrency guard."""
     budget = token_budget or settings.token_budget
+    t_entry = time.perf_counter()
+    out_cfg = resolve_output_config()
+
+    # 代码硬底线 1：无意义/乱码输入（如 666666 / ??? / aaaaaa）0 Token 前置短路拦截，不扣每日额度、右侧 0 引用
+    if is_nonsense_query_blocked(question, out_cfg):
+        return _build_guard_short_circuit_response(
+            question,
+            budget,
+            bilingual=bilingual,
+            reason="nonsense_input",
+            total_ms=(time.perf_counter() - t_entry) * 1000,
+            override=out_cfg,
+        )
+
     cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
     if cached is not None:
         return cached
 
-    check_daily_budget(vault_root)
-    check_and_consume_query_rate_limit(client_ip)
-    acquire_llm_concurrency_slot()
-    try:
-        t0 = time.perf_counter()
-        prep = await _prepare_query_context(vault_root, question, include_repealed, budget)
-        if prep["empty"]:
-            return {
-                "question": question,
-                "rewrite": prep["rewrite"],
-                "bilingual": bool(bilingual),
-                "answer": "当前企业内部法规知识库暂未收录与该问题直接相关的资料。请联系合规管理员上传相关法规文件，或进一步咨询法务/合规部门。",
-                "answer_en": (
-                    "The current internal regulatory knowledge base does not contain direct evidence for this question. "
-                    "Please contact the compliance administrator to upload relevant regulatory documents or consult the Legal / Compliance team."
-                    if bilingual
-                    else ""
-                ),
-                "cited_pages": [],
-                "retrieved_pages": [],
-                "raw_drilldown": {"anchors": prep["drilldown"]["anchors"], "hits": []},
-                "used_tokens": 0,
-                "token_budget": budget,
-                "timings": {**prep["timings"], "total_ms": round((time.perf_counter() - t0) * 1000, 1)},
-                "cached": False,
-            }
+    cache_key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
 
-        answer_md = await llm_client.chat_text(
-            system_prompt=ANSWER_SYSTEM_PROMPT,
-            user_prompt=prep["user_prompt"],
-            temperature=0.1,
-            max_tokens=2048,
-        )
-        answer_en_md = ""
-        if bilingual:
-            all_vault_pages = list_wiki_pages(vault_root)
-            fixed_zh_pre, _ = _normalize_answer_wikilinks(answer_md, prep["packed_pages"], all_vault_pages)
-            encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_pre)
-            en_raw = await llm_client.chat_text(
-                system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
-                user_prompt=(
-                    f"Original user question: {question}\n\n"
-                    f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
-                    f"{encoded_zh}"
-                ),
-                temperature=0.0,
-                max_tokens=2048,
+    for _attempt in range(2):
+        is_leader, inflight_fut = _try_claim_or_join_inflight(cache_key)
+        if not is_leader:
+            status, shared = await asyncio.shield(inflight_fut)
+            if status == "ok" and isinstance(shared, dict):
+                out = copy.deepcopy(shared)
+                out["cached"] = True
+                out["timings"] = {
+                    **(out.get("timings") or {}),
+                    "total_ms": round((time.perf_counter() - t_entry) * 1000, 1),
+                }
+                return out
+            cached_retry = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            if cached_retry is not None:
+                return cached_retry
+            continue
+
+        leader_payload: Optional[Dict[str, Any]] = None
+        acquired_slot = False
+        try:
+            await asyncio.to_thread(check_daily_budget, vault_root)
+            check_and_consume_query_rate_limit(client_ip)
+            await acquire_llm_concurrency_slot_async()
+            acquired_slot = True
+
+            # 排队放行后再查一次缓存（避免等待期间同题已入缓存）
+            cached_after_wait = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            if cached_after_wait is not None:
+                leader_payload = cached_after_wait
+                return cached_after_wait
+
+            t0 = time.perf_counter()
+            prep = await _prepare_query_context(
+                vault_root,
+                question,
+                include_repealed,
+                budget,
+                min_vector_sim=out_cfg["query_min_vector_sim"],
             )
-            answer_en_md = _decode_translation_wikilinks(en_raw, tok_map)
+            if prep["empty"]:
+                empty_res = _build_guard_short_circuit_response(
+                    question,
+                    budget,
+                    bilingual=bilingual,
+                    reason="empty_hit",
+                    total_ms=(time.perf_counter() - t0) * 1000,
+                    rewrite=prep["rewrite"],
+                    anchors=prep["drilldown"]["anchors"],
+                    timings=prep["timings"],
+                    override=out_cfg,
+                )
+                leader_payload = empty_res
+                return empty_res
 
-        res = _finalize_query_result(
-            vault_root,
+            answer_md = await llm_client.chat_text(
+                system_prompt=build_answer_system_prompt(out_cfg),
+                user_prompt=prep["user_prompt"],
+                temperature=out_cfg["query_temperature"],
+                max_tokens=out_cfg["query_max_output_tokens"],
+            )
+            answer_en_md = ""
+            if bilingual:
+                all_vault_pages = await asyncio.to_thread(list_wiki_pages, vault_root, False)
+                fixed_zh_pre, _ = _normalize_answer_wikilinks(answer_md, prep["packed_pages"], all_vault_pages)
+                encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_pre)
+                en_raw = await llm_client.chat_text(
+                    system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
+                    user_prompt=(
+                        f"Original user question: {question}\n\n"
+                        f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
+                        f"{encoded_zh}"
+                    ),
+                    temperature=0.0,
+                    max_tokens=2048,
+                )
+                answer_en_md = _decode_translation_wikilinks(en_raw, tok_map)
+
+            res = await asyncio.to_thread(
+                _finalize_query_result,
+                vault_root,
+                question,
+                budget,
+                prep,
+                answer_md,
+                (time.perf_counter() - t0) * 1000,
+                answer_en_md,
+                bilingual,
+            )
+            est_total = (
+                int(prep.get("used_tokens", 0))
+                + estimate_tokens(answer_md)
+                + (estimate_tokens(answer_md) + estimate_tokens(answer_en_md) if bilingual else 0)
+                + (900 if bilingual else 600)
+            )
+            await asyncio.to_thread(record_llm_usage, vault_root, est_total, "query")
+            _cache_put(vault_root, question, include_repealed, budget, res, bilingual=bilingual)
+            leader_payload = res
+            return res
+        finally:
+            _finish_inflight(cache_key, inflight_fut, leader_payload)
+            if acquired_slot:
+                release_llm_concurrency_slot()
+
+    raise RuntimeError("Single-Flight 查询重试未能获取执行权")
+
+
+async def preview_query_with_output_override(
+    vault_root: Path,
+    question: str,
+    override_cfg: Dict[str, Any],
+    *,
+    include_repealed: bool = False,
+    token_budget: int | None = None,
+) -> Dict[str, Any]:
+    """Admin sandbox preview: runs query with unsaved draft output settings without mutating global settings or cache."""
+    budget = token_budget or settings.token_budget
+    t0 = time.perf_counter()
+    eff_cfg = resolve_output_config(override_cfg)
+
+    if is_nonsense_query_blocked(question, eff_cfg):
+        res = _build_guard_short_circuit_response(
             question,
             budget,
-            prep,
-            answer_md,
-            (time.perf_counter() - t0) * 1000,
-            answer_en_md=answer_en_md,
-            bilingual=bilingual,
+            bilingual=False,
+            reason="nonsense_input",
+            total_ms=(time.perf_counter() - t0) * 1000,
+            override=eff_cfg,
         )
-        est_total = (
-            int(prep.get("used_tokens", 0))
-            + estimate_tokens(answer_md)
-            + (estimate_tokens(answer_md) + estimate_tokens(answer_en_md) if bilingual else 0)
-            + (900 if bilingual else 600)
-        )
-        record_llm_usage(vault_root, est_total, category="query")
-        _cache_put(vault_root, question, include_repealed, budget, res, bilingual=bilingual)
+        res["effective_output_config"] = eff_cfg
+        res["preview_mode"] = True
         return res
-    finally:
-        release_llm_concurrency_slot()
+
+    prep = await _prepare_query_context(
+        vault_root,
+        question,
+        include_repealed,
+        budget,
+        min_vector_sim=eff_cfg["query_min_vector_sim"],
+    )
+    if prep["empty"]:
+        res = _build_guard_short_circuit_response(
+            question,
+            budget,
+            bilingual=False,
+            reason="empty_hit",
+            total_ms=(time.perf_counter() - t0) * 1000,
+            rewrite=prep["rewrite"],
+            anchors=prep["drilldown"]["anchors"],
+            timings=prep["timings"],
+            override=eff_cfg,
+        )
+        res["effective_output_config"] = eff_cfg
+        res["preview_mode"] = True
+        return res
+
+    answer_md = await llm_client.chat_text(
+        system_prompt=build_answer_system_prompt(eff_cfg),
+        user_prompt=prep["user_prompt"],
+        temperature=eff_cfg["query_temperature"],
+        max_tokens=eff_cfg["query_max_output_tokens"],
+    )
+    res = _finalize_query_result(
+        vault_root,
+        question,
+        budget,
+        prep,
+        answer_md,
+        (time.perf_counter() - t0) * 1000,
+        bilingual=False,
+    )
+    res["effective_output_config"] = eff_cfg
+    res["preview_mode"] = True
+    return res
 
 
 def _build_stream_meta(
@@ -910,38 +1232,43 @@ def _build_stream_meta(
     return payload
 
 
-async def stream_answer_query(
+def _build_cached_stream_events(
+    cached: Dict[str, Any],
+    *,
+    bilingual: bool,
+    elapsed_ms: float,
+) -> Tuple[Tuple[str, Dict[str, Any]], Tuple[str, Dict[str, Any]]]:
+    payload = copy.deepcopy(cached)
+    payload["cached"] = True
+    payload["timings"] = {**(payload.get("timings") or {}), "total_ms": round(elapsed_ms, 1)}
+    meta_evt = (
+        "meta",
+        {
+            "question": payload["question"],
+            "rewrite": payload["rewrite"],
+            "bilingual": bool(payload.get("bilingual", bilingual)),
+            "retrieved_pages": payload["retrieved_pages"],
+            "raw_drilldown": payload["raw_drilldown"],
+            "used_tokens": payload["used_tokens"],
+            "token_budget": payload["token_budget"],
+            "timings": payload["timings"],
+            "cached": True,
+        },
+    )
+    return meta_evt, ("done", payload)
+
+
+async def _stream_execute_leader(
     vault_root: Path,
     question: str,
-    include_repealed: bool = False,
-    token_budget: int | None = None,
-    bilingual: bool = False,
+    include_repealed: bool,
+    budget: int,
+    bilingual: bool,
+    out_cfg: Dict[str, Any],
+    t0: float,
+    result_sink: Dict[str, Any],
 ) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
-    """Step 5 (SSE Stream): Immediate retrieval meta + real-time streaming tokens (ZH or block-pipelined ZH+EN) + final payload."""
-    budget = token_budget or settings.token_budget
-    t0 = time.perf_counter()
-
-    # 热点缓存命中：毫秒级直接返回（0 API 调用）
-    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
-    if cached is not None:
-        cached["timings"] = {**(cached.get("timings") or {}), "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
-        yield (
-            "meta",
-            {
-                "question": cached["question"],
-                "rewrite": cached["rewrite"],
-                "bilingual": bool(cached.get("bilingual", bilingual)),
-                "retrieved_pages": cached["retrieved_pages"],
-                "raw_drilldown": cached["raw_drilldown"],
-                "used_tokens": cached["used_tokens"],
-                "token_budget": cached["token_budget"],
-                "timings": cached["timings"],
-                "cached": True,
-            },
-        )
-        yield ("done", cached)
-        return
-
+    """Leader execution body for SSE streaming (retrieval -> stream -> finalize -> cache)."""
     yield (
         "status",
         {
@@ -949,28 +1276,27 @@ async def stream_answer_query(
             "message": "正在检索企业法规库并核对原件条款（中英文同步流式模式）..." if bilingual else "正在检索企业法规库并核对原件条款...",
         },
     )
-    prep = await _prepare_query_context(vault_root, question, include_repealed, budget)
+    prep = await _prepare_query_context(
+        vault_root,
+        question,
+        include_repealed,
+        budget,
+        min_vector_sim=out_cfg["query_min_vector_sim"],
+    )
 
     if prep["empty"]:
-        empty_res = {
-            "question": question,
-            "rewrite": prep["rewrite"],
-            "bilingual": bool(bilingual),
-            "answer": "当前企业内部法规知识库暂未收录与该问题直接相关的资料。请联系合规管理员上传相关法规文件，或进一步咨询法务/合规部门。",
-            "answer_en": (
-                "The current internal regulatory knowledge base does not contain direct evidence for this question. "
-                "Please contact the compliance administrator to upload relevant regulatory documents or consult the Legal / Compliance team."
-                if bilingual
-                else ""
-            ),
-            "cited_pages": [],
-            "retrieved_pages": [],
-            "raw_drilldown": {"anchors": prep["drilldown"]["anchors"], "hits": []},
-            "used_tokens": 0,
-            "token_budget": budget,
-            "timings": {**prep["timings"], "total_ms": round((time.perf_counter() - t0) * 1000, 1)},
-            "cached": False,
-        }
+        empty_res = _build_guard_short_circuit_response(
+            question,
+            budget,
+            bilingual=bilingual,
+            reason="empty_hit",
+            total_ms=(time.perf_counter() - t0) * 1000,
+            rewrite=prep["rewrite"],
+            anchors=prep["drilldown"]["anchors"],
+            timings=prep["timings"],
+            override=out_cfg,
+        )
+        result_sink["payload"] = empty_res
         yield ("meta", empty_res)
         yield ("done", empty_res)
         return
@@ -981,21 +1307,24 @@ async def stream_answer_query(
     chunks_zh: List[str] = []
     chunks_en: List[str] = []
     had_stream_error = False
+    answer_sys_prompt = build_answer_system_prompt(out_cfg)
+    answer_temp = out_cfg["query_temperature"]
+    answer_max_toks = out_cfg["query_max_output_tokens"]
 
     if not bilingual:
         # 单语快速通道：零额外开销直接流式输出权威中文
         async for delta in llm_client.chat_text_stream(
-            system_prompt=ANSWER_SYSTEM_PROMPT,
+            system_prompt=answer_sys_prompt,
             user_prompt=prep["user_prompt"],
-            temperature=0.1,
-            max_tokens=2048,
+            temperature=answer_temp,
+            max_tokens=answer_max_toks,
         ):
             chunks_zh.append(delta)
             yield ("delta", {"text": delta, "lang": "zh"})
     else:
         # 双语段落/块级流水线同步翻译（v0.10.3）：
         # 中文边生成边按安全 Markdown 块切分 -> 单调追加锁定引用 -> Semaphore(2) 并发预译 -> 严格按块序实时推流
-        all_vault_pages = list_wiki_pages(vault_root)
+        all_vault_pages = await asyncio.to_thread(list_wiki_pages, vault_root, False)
         splitter = _MarkdownBlockSplitter(min_block_chars=120, max_block_chars=700)
         cite_reg = _TranslationCitationRegistry()
         locked_cited_pages: List[Dict[str, Any]] = []
@@ -1135,10 +1464,10 @@ async def stream_answer_query(
 
             try:
                 async for delta in llm_client.chat_text_stream(
-                    system_prompt=ANSWER_SYSTEM_PROMPT,
+                    system_prompt=answer_sys_prompt,
                     user_prompt=prep["user_prompt"],
-                    temperature=0.1,
-                    max_tokens=2048,
+                    temperature=answer_temp,
+                    max_tokens=answer_max_toks,
                 ):
                     chunks_zh.append(delta)
                     await sse_queue.put(("delta", {"text": delta, "lang": "zh"}))
@@ -1231,15 +1560,16 @@ async def stream_answer_query(
     full_zh = "".join(chunks_zh)
     full_en = "".join(chunks_en)
 
-    final_res = _finalize_query_result(
+    final_res = await asyncio.to_thread(
+        _finalize_query_result,
         vault_root,
         question,
         budget,
         prep,
         full_zh,
         (time.perf_counter() - t0) * 1000,
-        answer_en_md=full_en,
-        bilingual=bilingual,
+        full_en,
+        bilingual,
     )
     est_total = (
         int(prep.get("used_tokens", 0))
@@ -1247,7 +1577,124 @@ async def stream_answer_query(
         + (estimate_tokens(full_zh) + estimate_tokens(full_en) if bilingual else 0)
         + (900 if bilingual else 600)
     )
-    record_llm_usage(vault_root, est_total, category="query")
+    await asyncio.to_thread(record_llm_usage, vault_root, est_total, "query")
     if not had_stream_error:
         _cache_put(vault_root, question, include_repealed, budget, final_res, bilingual=bilingual)
+        result_sink["payload"] = final_res
     yield ("done", final_res)
+
+
+async def stream_answer_query(
+    vault_root: Path,
+    question: str,
+    include_repealed: bool = False,
+    token_budget: int | None = None,
+    bilingual: bool = False,
+    *,
+    manage_concurrency_slot: bool = False,
+    queue_timeout_sec: float = DEFAULT_CONCURRENCY_QUEUE_TIMEOUT_SEC,
+) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+    """Step 5 (SSE Stream): Immediate retrieval meta + real-time streaming tokens + Single-Flight + graceful FIFO queue."""
+    budget = token_budget or settings.token_budget
+    t0 = time.perf_counter()
+    out_cfg = resolve_output_config()
+
+    # 代码硬底线 1：无意义/乱码输入 0 Token 短路拦截
+    if is_nonsense_query_blocked(question, out_cfg):
+        short_res = _build_guard_short_circuit_response(
+            question,
+            budget,
+            bilingual=bilingual,
+            reason="nonsense_input",
+            total_ms=(time.perf_counter() - t0) * 1000,
+            override=out_cfg,
+        )
+        yield ("meta", short_res)
+        yield ("done", short_res)
+        return
+
+    # 热点缓存命中：毫秒级直接返回（0 API 调用、不占并发槽位）
+    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    if cached is not None:
+        meta_evt, done_evt = _build_cached_stream_events(
+            cached, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
+        )
+        yield meta_evt
+        yield done_evt
+        return
+
+    cache_key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+
+    for _attempt in range(2):
+        is_leader, inflight_fut = _try_claim_or_join_inflight(cache_key)
+        if not is_leader:
+            yield (
+                "status",
+                {
+                    "stage": "coalescing",
+                    "message": "已有相同合规问题正在检索中，正在同步权威结果...",
+                },
+            )
+            status, shared = await asyncio.shield(inflight_fut)
+            if status == "ok" and isinstance(shared, dict):
+                meta_evt, done_evt = _build_cached_stream_events(
+                    shared, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
+                )
+                yield meta_evt
+                yield done_evt
+                return
+            cached_retry = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            if cached_retry is not None:
+                meta_evt, done_evt = _build_cached_stream_events(
+                    cached_retry, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
+                )
+                yield meta_evt
+                yield done_evt
+                return
+            continue
+
+        result_sink: Dict[str, Any] = {}
+        acquired_slot = False
+        try:
+            if manage_concurrency_slot:
+                reserved = reserve_llm_concurrency_slot()
+                if reserved is not None:
+                    waiter, qpos = reserved
+                    yield (
+                        "status",
+                        {
+                            "stage": "queued",
+                            "queue_position": qpos,
+                            "message": f"当前同时咨询人数较多，正在为您排队（当前排在第 {qpos} 位）...",
+                        },
+                    )
+                    await wait_for_llm_concurrency_slot(waiter, timeout_sec=queue_timeout_sec)
+                acquired_slot = True
+
+            # 排队放行后再检查一次缓存，防止排队期间已有同题完成写入
+            cached_after_wait = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            if cached_after_wait is not None:
+                result_sink["payload"] = cached_after_wait
+                meta_evt, done_evt = _build_cached_stream_events(
+                    cached_after_wait, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
+                )
+                yield meta_evt
+                yield done_evt
+                return
+
+            async for ev in _stream_execute_leader(
+                vault_root,
+                question,
+                include_repealed,
+                budget,
+                bilingual,
+                out_cfg,
+                t0,
+                result_sink,
+            ):
+                yield ev
+            return
+        finally:
+            _finish_inflight(cache_key, inflight_fut, result_sink.get("payload"))
+            if acquired_slot:
+                release_llm_concurrency_slot()

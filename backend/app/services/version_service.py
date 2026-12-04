@@ -22,12 +22,13 @@ from app.repositories.vault_repo import (
 )
 from app.services.indexer_service import refresh_lightweight_index
 
-# Common date, quarter, and version markers stripped when comparing document stems
+# Common date, quarter, and version markers stripped when comparing document stems.
+# Note: use (?<![A-Za-z0-9]) instead of \b so underscore-delimited suffixes like `_v1`, `_v2`, `_2026Q1` match cleanly!
 _VERSION_STRIP_PATTERNS = [
-    re.compile(r"[\s_\-.]*\b20\d{2}[-_.]?(?:0?[1-9]|1[0-2])(?:[-_.]?(?:0?[1-9]|[12]\d|3[01]))?\b", re.I),
-    re.compile(r"[\s_\-.]*\b20\d{2}[-_.]?q[1-4]\b", re.I),
-    re.compile(r"[\s_\-.]*\bq[1-4]\b", re.I),
-    re.compile(r"[\s_\-.]*\bv\d+(?:\.\d+)*\b", re.I),
+    re.compile(r"[\s_\-.]*(?<![A-Za-z0-9])20\d{2}[-_.]?(?:0?[1-9]|1[0-2])(?:[-_.]?(?:0?[1-9]|[12]\d|3[01]))?(?![A-Za-z0-9])", re.I),
+    re.compile(r"[\s_\-.]*(?<![A-Za-z0-9])20\d{2}[-_.]?q[1-4](?![A-Za-z0-9])", re.I),
+    re.compile(r"[\s_\-.]*(?<![A-Za-z0-9])q[1-4](?![A-Za-z0-9])", re.I),
+    re.compile(r"[\s_\-.]*(?<![A-Za-z0-9])v\d+(?:\.\d+)*(?![A-Za-z0-9])", re.I),
     re.compile(r"[\s_\-.]*第?\s*\d+\s*版"),
     re.compile(r"[\s_\-.]*(?:修订版|更新版|最新版|新版|最终版|定稿|正式版|草稿|副本|copy)", re.I),
     re.compile(r"[\s_\-.]*[（(]\s*\d+\s*[）)]"),
@@ -260,12 +261,20 @@ def apply_raw_supersede(vault_root: Path, new_raw_path: str, old_raw_path: str) 
                 prev_sources.append(old_norm)
             meta["sources"] = new_sources
             meta["previous_sources"] = prev_sources
+            # P1-1: 标记为原件已更新待重编，防止重编空窗期问答把旧百科正文中的过期数值喂给模型
+            meta["stale_source_updated"] = True
+            meta["stale_replaced_by"] = new_norm
             meta["updated"] = now_date()
             page_file.write_text(dump_frontmatter(meta, p["body"]), encoding="utf-8")
             swapped_wiki_pages.append(p["path"])
 
     rebuild_index_md(vault_root)
     refresh_lightweight_index(vault_root, log_event=False)
+    try:
+        from app.services.query_service import clear_query_cache
+        clear_query_cache()
+    except Exception:
+        pass
     append_daily_log(
         vault_root,
         action="supersede",

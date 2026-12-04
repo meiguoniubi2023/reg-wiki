@@ -675,7 +675,16 @@ onMounted(loadRawList)
 .lineage-title { font-size: 13px; font-weight: 600; color: #409eff; }
 .lineage-summary { font-size: 12px; color: #606266; line-height: 1.5; }
 
-@media (max-width: 992px) {
+@media (max-width: 1380px) {
+  .raw-left-pane {
+    width: 248px;
+  }
+  .raw-right-pane {
+    width: 230px;
+  }
+}
+
+@media (max-width: 1200px), (max-height: 620px) {
   .raw-split-workspace {
     flex-direction: column;
     height: auto;
@@ -687,6 +696,9 @@ onMounted(loadRawList)
   }
   .pane-card {
     height: auto;
+  }
+  .raw-left-pane .pane-scroll {
+    max-height: 320px;
   }
   .raw-content-box {
     max-height: 520px;

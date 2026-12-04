@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -57,6 +57,22 @@ class QueryRequest(BaseModel):
     bilingual: bool = Field(False, description="是否开启中英文双语同步对照输出")
 
 
+class QueryFeedbackRequest(BaseModel):
+    """End-user 👍/👎 answer quality feedback & correction report (public endpoint)."""
+
+    rating: Literal["up", "down"] = Field(..., description="up=有帮助 | down=需纠错")
+    question: str = Field(..., min_length=1, max_length=1000)
+    answer_preview: str = Field("", max_length=500)
+    cited_titles: List[str] = Field(default_factory=list, max_length=8)
+    bilingual: bool = Field(False)
+    reason_tag: str = Field(
+        "",
+        max_length=32,
+        description="可选纠错标签：missing_clause | inaccurate | outdated | irrelevant | other",
+    )
+    comment: str = Field("", max_length=500, description="可选纠错补充说明")
+
+
 class SaveFileRequest(BaseModel):
     path: str = Field(..., description="Vault 内相对路径（禁止写 raw/）")
     content: str = Field(..., description="完整文件内容")
@@ -83,6 +99,33 @@ class ConfigUpdateRequest(BaseModel):
     daily_token_budget: Optional[int] = Field(None, ge=0, le=1000000000)
     audit_log_enabled: Optional[bool] = None
     audit_retention_days: Optional[int] = Field(None, ge=0, le=3650)
+
+    # 回答输出风格与防乱答控制（有界安全范围，不可覆盖核心合规铁律）
+    query_style_preset: Optional[str] = Field(None, max_length=32)
+    query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
+    query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
+    query_nonsense_guard_enabled: Optional[bool] = None
+    query_min_vector_sim: Optional[float] = Field(None, ge=0.25, le=0.65)
+    query_refusal_message: Optional[str] = Field(None, max_length=200)
+    query_custom_rules: Optional[str] = Field(None, max_length=500)
+
+
+class QueryOutputPreviewRequest(BaseModel):
+    """Admin sandbox preview using unsaved draft output settings (zero impact on live users)."""
+
+    question: str = Field(..., min_length=1, max_length=1000)
+    include_repealed: bool = False
+    query_style_preset: Optional[str] = Field(None, max_length=32)
+    query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
+    query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
+    query_nonsense_guard_enabled: Optional[bool] = None
+    query_min_vector_sim: Optional[float] = Field(None, ge=0.25, le=0.65)
+    query_refusal_message: Optional[str] = Field(None, max_length=200)
+    query_custom_rules: Optional[str] = Field(None, max_length=500)
+
+
+class ConfigRollbackRequest(BaseModel):
+    snapshot_id: Optional[str] = Field(None, max_length=64, description="留空默认回退至最近一次配置快照")
 
 
 class AdminLoginRequest(BaseModel):

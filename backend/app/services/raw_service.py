@@ -20,7 +20,7 @@ from app.services.linter_service import run_structural_lint
 
 def list_raw_catalog(vault_root: Path, include_superseded: bool = False) -> List[Dict[str, Any]]:
     items = list_raw_sources(vault_root, include_superseded=include_superseded)
-    pages = list_wiki_pages(vault_root)
+    pages = list_wiki_pages(vault_root, include_body=False)
     derived_counts: Dict[str, int] = {}
     for p in pages:
         for s in p["sources"]:

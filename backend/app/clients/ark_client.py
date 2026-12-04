@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any, AsyncIterator, Dict, List, Optional
@@ -8,6 +9,12 @@ import httpx
 
 from app.core.config import settings
 from app.core.exceptions import ModelGatewayError
+
+_HTTP_POOL_LIMITS = httpx.Limits(
+    max_connections=100,
+    max_keepalive_connections=30,
+    keepalive_expiry=60.0,
+)
 
 
 def _extract_json_block(text: str) -> Any:
@@ -85,6 +92,34 @@ class LLMClient:
     also compatible with OpenAI /chat/completions endpoints when configured.
     """
 
+    def __init__(self) -> None:
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        cur_loop = asyncio.get_running_loop()
+        if (
+            self._http_client is not None
+            and not self._http_client.is_closed
+            and self._http_loop is cur_loop
+        ):
+            return self._http_client
+        self._http_client = httpx.AsyncClient(timeout=180.0, limits=_HTTP_POOL_LIMITS)
+        self._http_loop = cur_loop
+        return self._http_client
+
+    async def aclose(self) -> None:
+        client = self._http_client
+        loop = self._http_loop
+        self._http_client = None
+        self._http_loop = None
+        if client is not None and not client.is_closed:
+            try:
+                if loop is None or loop is asyncio.get_running_loop():
+                    await client.aclose()
+            except Exception:
+                pass
+
     def _endpoint_url(self) -> str:
         url = settings.llm_base_url.strip().rstrip("/")
         if not url:
@@ -150,15 +185,15 @@ class LLMClient:
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=False)
 
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        client = self._get_http_client()
+        resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code == 400 and "thinking" in payload:
+            payload.pop("thinking", None)
+            payload["max_output_tokens"] = max(max_tokens, 16384)
             resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code == 400 and "thinking" in payload:
-                payload.pop("thinking", None)
-                payload["max_output_tokens"] = max(max_tokens, 16384)
-                resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code != 200:
-                raise ModelGatewayError(f"HTTP {resp.status_code}: {resp.text[:320]}")
-            data = resp.json()
+        if resp.status_code != 200:
+            raise ModelGatewayError(f"HTTP {resp.status_code}: {resp.text[:320]}")
+        data = resp.json()
 
         text = _extract_responses_text(data)
         if not text:
@@ -185,51 +220,51 @@ class LLMClient:
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=True)
 
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            for attempt in range(2):
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    if resp.status_code == 400 and "thinking" in payload and attempt == 0:
-                        await resp.aread()
-                        payload.pop("thinking", None)
-                        payload["max_output_tokens"] = max(max_tokens, 16384)
+        client = self._get_http_client()
+        for attempt in range(2):
+            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                if resp.status_code == 400 and "thinking" in payload and attempt == 0:
+                    await resp.aread()
+                    payload.pop("thinking", None)
+                    payload["max_output_tokens"] = max(max_tokens, 16384)
+                    continue
+                if resp.status_code != 200:
+                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                    raise ModelGatewayError(f"HTTP {resp.status_code}: {err_body[:320]}")
+
+                emitted = False
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
                         continue
-                    if resp.status_code != 200:
-                        err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                        raise ModelGatewayError(f"HTTP {resp.status_code}: {err_body[:320]}")
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        evt = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
 
-                    emitted = False
-                    async for raw_line in resp.aiter_lines():
-                        line = raw_line.strip()
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if not data_str or data_str == "[DONE]":
-                            continue
-                        try:
-                            evt = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
+                    delta_txt = ""
+                    evt_type = evt.get("type") or ""
+                    # 1) Volcengine Ark / OpenAI Responses API delta
+                    if evt_type == "response.output_text.delta" and isinstance(evt.get("delta"), str):
+                        delta_txt = evt["delta"]
+                    # 2) OpenAI /chat/completions delta
+                    elif isinstance(evt.get("choices"), list) and evt["choices"]:
+                        delta_obj = evt["choices"][0].get("delta") or {}
+                        if isinstance(delta_obj.get("content"), str):
+                            delta_txt = delta_obj["content"]
+                    # 3) Fallback completed event if no deltas were streamed
+                    elif evt_type == "response.completed" and not emitted:
+                        full = _extract_responses_text(evt.get("response") or {})
+                        if full:
+                            delta_txt = full
 
-                        delta_txt = ""
-                        evt_type = evt.get("type") or ""
-                        # 1) Volcengine Ark / OpenAI Responses API delta
-                        if evt_type == "response.output_text.delta" and isinstance(evt.get("delta"), str):
-                            delta_txt = evt["delta"]
-                        # 2) OpenAI /chat/completions delta
-                        elif isinstance(evt.get("choices"), list) and evt["choices"]:
-                            delta_obj = evt["choices"][0].get("delta") or {}
-                            if isinstance(delta_obj.get("content"), str):
-                                delta_txt = delta_obj["content"]
-                        # 3) Fallback completed event if no deltas were streamed
-                        elif evt_type == "response.completed" and not emitted:
-                            full = _extract_responses_text(evt.get("response") or {})
-                            if full:
-                                delta_txt = full
-
-                        if delta_txt:
-                            emitted = True
-                            yield delta_txt
-                    return
+                    if delta_txt:
+                        emitted = True
+                        yield delta_txt
+                return
 
     async def chat_json(
         self,
@@ -281,6 +316,34 @@ class EmbeddingClient:
     https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal
     """
 
+    def __init__(self) -> None:
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        cur_loop = asyncio.get_running_loop()
+        if (
+            self._http_client is not None
+            and not self._http_client.is_closed
+            and self._http_loop is cur_loop
+        ):
+            return self._http_client
+        self._http_client = httpx.AsyncClient(timeout=45.0, limits=_HTTP_POOL_LIMITS)
+        self._http_loop = cur_loop
+        return self._http_client
+
+    async def aclose(self) -> None:
+        client = self._http_client
+        loop = self._http_loop
+        self._http_client = None
+        self._http_loop = None
+        if client is not None and not client.is_closed:
+            try:
+                if loop is None or loop is asyncio.get_running_loop():
+                    await client.aclose()
+            except Exception:
+                pass
+
     def is_configured(self) -> bool:
         return bool(
             settings.resolved_embedding_api_key
@@ -320,13 +383,13 @@ class EmbeddingClient:
                 "input": clipped,
             }
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            r = await client.post(url, headers=headers, json=payload)
-            if r.status_code == 200:
-                vec = self._extract_vector(r.json())
-                if vec:
-                    return vec
-            raise ModelGatewayError(f"HTTP {r.status_code}: {r.text[:260]}")
+        client = self._get_http_client()
+        r = await client.post(url, headers=headers, json=payload)
+        if r.status_code == 200:
+            vec = self._extract_vector(r.json())
+            if vec:
+                return vec
+        raise ModelGatewayError(f"HTTP {r.status_code}: {r.text[:260]}")
 
     @staticmethod
     def _extract_vector(data: Dict[str, Any]) -> Optional[List[float]]:
@@ -365,3 +428,8 @@ class EmbeddingClient:
 
 llm_client = LLMClient()
 embedding_client = EmbeddingClient()
+
+
+async def close_shared_http_clients() -> None:
+    await llm_client.aclose()
+    await embedding_client.aclose()

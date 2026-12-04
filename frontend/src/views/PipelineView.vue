@@ -142,13 +142,17 @@
             </template>
           </el-upload>
 
-          <!-- Automatic Version Detection & 1-Click Supersede Confirmation Panel -->
+          <!-- Automatic Version Detection & 1-Click Supersede Confirmation Panel (Strictly gated behind confidentiality confirm!) -->
           <div v-if="pendingFiles.length > 0" class="version-detect-box" v-loading="detectingVersion">
             <div class="version-detect-head">
               <span>版本关系识别（自动检测是否替代已有旧版 · 避免新旧混查）</span>
-              <span v-if="hasAutoRecommendedVersion" class="version-hit-pill">已自动识别疑似旧版</span>
+              <span v-if="!confidentialConfirmed" class="version-gate-pill">待确认非涉密 · 0 字节外传</span>
+              <span v-else-if="hasAutoRecommendedVersion" class="version-hit-pill">已自动识别疑似旧版</span>
             </div>
-            <div v-for="det in versionDetections" :key="det.filename" class="version-row">
+            <div v-if="!confidentialConfirmed" class="version-gate-hint">
+              为严守涉密红线，当前待传文件仅留存在本机浏览器中（未向服务器发送任何文件内容）。请先勾选下方非涉密确认框，系统再自动识别历史旧版与重复文件。
+            </div>
+            <div v-for="det in versionDetections" v-else :key="det.filename" class="version-row">
               <div class="version-file-line">
                 <strong class="version-fname" :title="det.filename">{{ det.filename }}</strong>
                 <el-tag v-if="det.duplicate_of" size="small" type="info">内容完全一致（自动去重）</el-tag>
@@ -189,13 +193,13 @@
           <div class="upload-confirm-bar">
             <el-checkbox
               v-model="confidentialConfirmed"
-              :disabled="pendingFiles.length === 0 || isUploadBlockedByQuota"
+              :disabled="pendingFiles.length === 0"
             >
               <span class="confirm-label">我已确认待上传文件<strong>不含公司涉密或敏感隐私信息</strong></span>
             </el-checkbox>
             <el-button
               type="primary"
-              :disabled="pendingFiles.length === 0 || !confidentialConfirmed || isUploadBlockedByQuota"
+              :disabled="pendingFiles.length === 0 || !confidentialConfirmed || detectingVersion || isUploadBlockedByQuota"
               :loading="ingestLoading"
               @click="handleIngest"
             >
@@ -1154,16 +1158,21 @@ function getReplaceOptionsFor(det: VersionDetectionItem) {
   return out
 }
 
+let detectSeq = 0
+
 async function runVersionDetection(list: UploadFile[]) {
   const files = list.map((f) => f.raw).filter(Boolean) as File[]
-  if (!files.length) {
+  if (!files.length || !confidentialConfirmed.value) {
     versionDetections.value = []
     replaceSelections.value = {}
+    detectingVersion.value = false
     return
   }
+  const seq = ++detectSeq
   detectingVersion.value = true
   try {
     const dets = await api.detectRawVersion(files)
+    if (seq !== detectSeq || !confidentialConfirmed.value) return
     versionDetections.value = dets
     const nextSel: Record<string, string> = {}
     for (const d of dets) {
@@ -1176,6 +1185,7 @@ async function runVersionDetection(list: UploadFile[]) {
     }
     replaceSelections.value = nextSel
   } catch {
+    if (seq !== detectSeq || !confidentialConfirmed.value) return
     versionDetections.value = files.map((f) => ({
       filename: f.name,
       file_type: (f.name.split('.').pop() || '').toLowerCase(),
@@ -1185,20 +1195,40 @@ async function runVersionDetection(list: UploadFile[]) {
       match_reason: '',
     }))
   } finally {
-    detectingVersion.value = false
+    if (seq === detectSeq) {
+      detectingVersion.value = false
+    }
   }
 }
 
+watch(confidentialConfirmed, (checked) => {
+  if (checked && pendingFiles.value.length > 0) {
+    runVersionDetection(pendingFiles.value)
+  } else {
+    detectSeq++
+    detectingVersion.value = false
+    versionDetections.value = []
+    replaceSelections.value = {}
+  }
+})
+
 function onFileChange(_file: UploadFile, list: UploadFile[]) {
   pendingFiles.value = list
+  // P1-2: 选文件/换文件必须先重置非涉密确认，确认前严禁向后端传输任何文件内容（0 传输）
   confidentialConfirmed.value = false
-  runVersionDetection(list)
+  detectSeq++
+  detectingVersion.value = false
+  versionDetections.value = []
+  replaceSelections.value = {}
 }
 
 function onFileRemove(_file: UploadFile, list: UploadFile[]) {
   pendingFiles.value = list
-  if (list.length === 0) confidentialConfirmed.value = false
-  runVersionDetection(list)
+  confidentialConfirmed.value = false
+  detectSeq++
+  detectingVersion.value = false
+  versionDetections.value = []
+  replaceSelections.value = {}
 }
 
 async function handleInit() {
@@ -1730,6 +1760,23 @@ onMounted(loadRaw)
   font-size: 11.5px;
   border: 1px solid #f59e0b;
 }
+.version-gate-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  border: 1px solid #93c5fd;
+}
+.version-gate-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #475569;
+  background: #ffffff;
+  border: 1px dashed #bfdbfe;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
 .version-row {
   padding: 8px 10px;
   border-radius: 6px;
@@ -1962,7 +2009,7 @@ onMounted(loadRaw)
   font-size: 12px;
 }
 
-@media (max-width: 992px) {
+@media (max-width: 1280px) {
   .pipeline-track {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1970,7 +2017,7 @@ onMounted(loadRaw)
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .pipeline-track {
     grid-template-columns: 1fr;
   }

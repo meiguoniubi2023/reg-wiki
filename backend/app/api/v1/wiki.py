@@ -109,7 +109,7 @@ async def api_lint(req: LintRequest) -> Dict[str, Any]:
 
 @router.get("/wiki/pages")
 def api_wiki_pages() -> Dict[str, Any]:
-    pages = list_wiki_pages(settings.vault_path)
+    pages = list_wiki_pages(settings.vault_path, include_body=False)
     compact = [{k: v for k, v in p.items() if k not in ("body", "raw_text", "meta")} for p in pages]
     return {"pages": compact}
 

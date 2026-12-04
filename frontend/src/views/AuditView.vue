@@ -44,7 +44,7 @@
 
     <!-- 4 KPI Cards -->
     <div v-loading="loading" class="kpi-grid mb-14">
-      <div class="kpi-card">
+      <div class="kpi-card kpi-accent-blue">
         <div class="kpi-label">总搜索次数</div>
         <div class="kpi-value">{{ formatNum(kpis.total_queries) }}</div>
         <div class="kpi-sub">
@@ -52,7 +52,7 @@
         </div>
       </div>
 
-      <div class="kpi-card">
+      <div class="kpi-card kpi-accent-teal">
         <div class="kpi-label">活跃独立 IP 数</div>
         <div class="kpi-value">{{ formatNum(kpis.unique_ips) }}</div>
         <div class="kpi-sub">
@@ -62,7 +62,7 @@
       </div>
 
       <div
-        class="kpi-card is-clickable"
+        class="kpi-card kpi-accent-amber is-clickable"
         :class="{ 'is-warn': kpis.empty_hit_queries > 0 }"
         title="点击立即筛选未命中知识库的盲区提问"
         @click="quickFilterEmptyHits"
@@ -76,7 +76,7 @@
         </div>
       </div>
 
-      <div class="kpi-card">
+      <div class="kpi-card kpi-accent-indigo">
         <div class="kpi-label">平均耗时 / 预估消耗</div>
         <div class="kpi-value">{{ formatDuration(kpis.avg_total_ms) }}</div>
         <div class="kpi-sub">
@@ -90,6 +90,24 @@
           >
             · 后台口令失败 {{ kpis.admin_login_fails }} 次 ↗
           </button>
+        </div>
+      </div>
+
+      <div
+        class="kpi-card kpi-accent-rose is-clickable"
+        :class="{ 'is-warn': (kpis.feedback_down || 0) > 0 }"
+        title="点击立即筛选用户提交的纠错反馈明细"
+        @click="quickFilterFeedbackIssues"
+      >
+        <div class="kpi-label">回答满意度 / 待纠错</div>
+        <div class="kpi-value" :class="{ 'text-warn': (kpis.feedback_down || 0) > 0 }">
+          <template v-if="kpis.feedback_satisfaction_rate !== null && kpis.feedback_satisfaction_rate !== undefined">
+            {{ kpis.feedback_satisfaction_rate }}%
+          </template>
+          <template v-else>暂无反馈</template>
+        </div>
+        <div class="kpi-sub">
+          👍 {{ formatNum(kpis.feedback_up || 0) }} 有帮助 · 👎 {{ formatNum(kpis.feedback_down || 0) }} 需纠错
         </div>
       </div>
     </div>
@@ -187,6 +205,103 @@
       </el-card>
     </div>
 
+    <!-- User Correction & Quality Gap Board -->
+    <el-card shadow="never" class="mb-14 feedback-board-card">
+      <template #header>
+        <div class="feedback-board-head">
+          <div class="feedback-head-left">
+            <span class="card-title">👎 用户纠错与回答质量缺口看板</span>
+            <el-tag size="small" type="success" effect="light">
+              👍 {{ formatNum(kpis.feedback_up || 0) }} 有帮助
+            </el-tag>
+            <el-tag
+              size="small"
+              :type="(kpis.feedback_down || 0) > 0 ? 'warning' : 'info'"
+              effect="light"
+            >
+              👎 {{ formatNum(kpis.feedback_down || 0) }} 条待核查纠错
+            </el-tag>
+          </div>
+          <div class="feedback-reason-summary">
+            <span
+              v-for="(cnt, rtag) in (summary?.feedback_reason_counts || {})"
+              :key="rtag"
+              class="fb-stat-pill"
+            >
+              {{ feedbackReasonLabel(String(rtag)) }}：<strong>{{ cnt }}</strong>
+            </span>
+            <el-button
+              v-if="(kpis.feedback_up || 0) + (kpis.feedback_down || 0) > 0"
+              size="small"
+              link
+              type="primary"
+              @click="quickFilterAllFeedback"
+            >
+              查看全部反馈明细 →
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="summary?.feedback_issues?.length" class="fb-issue-list">
+        <div
+          v-for="item in summary.feedback_issues"
+          :key="item.id || `${item.ts}-${item.question}`"
+          class="fb-issue-row"
+        >
+          <div class="fb-issue-main">
+            <div class="fb-issue-top">
+              <span class="fb-issue-reason">{{ item.reason_label || '待核查' }}</span>
+              <span class="fb-issue-q">{{ item.question }}</span>
+              <el-tag v-if="item.bilingual" size="small" type="primary" effect="plain">双语</el-tag>
+              <span class="fb-issue-time">{{ formatTime(item.ts) }} · {{ item.client_ip }}</span>
+            </div>
+            <div v-if="item.comment" class="fb-issue-comment">
+              用户补充说明：{{ item.comment }}
+            </div>
+            <div v-if="item.cited_titles?.length" class="fb-issue-cites">
+              <span class="fb-cite-label">当时引用：</span>
+              <el-tag
+                v-for="ct in item.cited_titles"
+                :key="ct"
+                size="small"
+                effect="plain"
+                style="margin-right: 4px;"
+              >{{ ct }}</el-tag>
+            </div>
+          </div>
+          <div class="fb-issue-ops">
+            <button
+              class="rank-op-btn op-primary"
+              title="带入问答测试台复现问题并沉淀/修正百科"
+              @click="emit('jump-query', item.question)"
+            >
+              去复现/沉淀
+            </button>
+            <button
+              class="rank-op-btn"
+              title="若为口语叫法未命中，一键补充别名"
+              @click="openAliasDialog(item.question)"
+            >
+              补别名
+            </button>
+            <button
+              class="rank-op-btn op-warn"
+              title="若企业库缺少对应原件，前往上传导入"
+              @click="emit('jump-pipeline')"
+            >
+              去导入
+            </button>
+          </div>
+        </div>
+      </div>
+      <el-empty
+        v-else
+        description="当前统计区间内暂无用户纠错反馈（员工在前台点 👎 提交后将实时汇总至此）"
+        :image-size="48"
+      />
+    </el-card>
+
     <!-- Detailed Audit Log Table -->
     <el-card shadow="never">
       <template #header>
@@ -196,6 +311,7 @@
             <el-select v-model="filters.event_type" size="small" style="width: 126px;" @change="loadEvents(1)">
               <el-option label="全部事件" value="all" />
               <el-option label="用户搜索" value="query" />
+              <el-option label="用户反馈" value="feedback" />
               <el-option label="原件下载" value="raw_download" />
               <el-option label="后台操作" value="admin_action" />
             </el-select>
@@ -203,6 +319,8 @@
             <el-select v-model="filters.status" size="small" style="width: 118px;" @change="loadEvents(1)">
               <el-option label="全部状态" value="all" />
               <el-option label="正常 (ok)" value="ok" />
+              <el-option label="有帮助 (👍)" value="helpful" />
+              <el-option label="需纠错 (👎)" value="needs_fix" />
               <el-option label="未命中盲区" value="empty_hit" />
               <el-option label="触发限流" value="rate_limited" />
               <el-option label="校验拒绝" value="rejected" />
@@ -280,6 +398,24 @@
                   <span class="exp-muted">{{ row.answer_preview }}</span>
                 </div>
               </template>
+              <template v-else-if="row.event_type === 'feedback'">
+                <div class="expand-row">
+                  <span class="exp-k">反馈提问：</span>
+                  <span>{{ row.question }}</span>
+                </div>
+                <div class="expand-row">
+                  <span class="exp-k">评价结论：</span>
+                  <span>{{ row.rating === 'up' ? '👍 有帮助' : `👎 需纠错（${feedbackReasonLabel(row.reason_tag || '')}）` }}</span>
+                </div>
+                <div v-if="row.comment" class="expand-row">
+                  <span class="exp-k">纠错说明：</span>
+                  <span>{{ row.comment }}</span>
+                </div>
+                <div v-if="row.answer_preview" class="expand-row">
+                  <span class="exp-k">当时回答：</span>
+                  <span class="exp-muted">{{ row.answer_preview }}</span>
+                </div>
+              </template>
               <template v-else-if="row.event_type === 'raw_download'">
                 <div class="expand-row">
                   <span class="exp-k">文件路径：</span>
@@ -314,7 +450,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="客户端 IP / 用户" width="170">
+        <el-table-column label="客户端 IP / 用户" min-width="176" width="190">
           <template #default="{ row }">
             <div class="ip-cell">
               <code class="ip-link" @click="quickFilterIp(row.client_ip)">{{ row.client_ip }}</code>
@@ -323,19 +459,29 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="入口" width="96">
+        <el-table-column label="入口" width="102">
           <template #default="{ row }">
             <span class="source-pill">{{ sourceLabel(row.source) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="搜索提问 / 操作内容" min-width="260">
+        <el-table-column label="搜索提问 / 操作内容" min-width="320">
           <template #default="{ row }">
             <div class="content-cell">
               <span v-if="row.event_type === 'query'">
                 {{ row.question }}
                 <el-tag v-if="row.bilingual" size="small" type="primary" effect="plain" style="margin-left: 6px;">双语</el-tag>
                 <el-tag v-if="row.cached" size="small" type="success" effect="plain" style="margin-left: 4px;">缓存</el-tag>
+              </span>
+              <span v-else-if="row.event_type === 'feedback'">
+                {{ row.rating === 'up' ? '👍' : '👎' }} {{ row.question }}
+                <el-tag
+                  v-if="row.reason_tag"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                  style="margin-left: 6px;"
+                >{{ feedbackReasonLabel(row.reason_tag) }}</el-tag>
               </span>
               <span v-else-if="row.event_type === 'raw_download'">
                 📄 下载原件：{{ row.filename || row.raw_path }}
@@ -637,6 +783,31 @@ function quickFilterAdminLoginFails() {
   loadEvents(1)
 }
 
+function quickFilterFeedbackIssues() {
+  filters.event_type = 'feedback'
+  filters.status = 'needs_fix'
+  filters.keyword = ''
+  loadEvents(1)
+}
+
+function quickFilterAllFeedback() {
+  filters.event_type = 'feedback'
+  filters.status = 'all'
+  filters.keyword = ''
+  loadEvents(1)
+}
+
+function feedbackReasonLabel(tag: string): string {
+  const map: Record<string, string> = {
+    missing_clause: '遗漏条款/义务',
+    inaccurate: '解读有偏差',
+    outdated: '法规已过时',
+    irrelevant: '答非所问',
+    other: '其他问题',
+  }
+  return map[tag] || (tag ? tag : '待核查')
+}
+
 async function handleExportCsv() {
   exporting.value = true
   try {
@@ -668,6 +839,7 @@ function formatTime(ts: string): string {
 function eventTypeLabel(t: string): string {
   const map: Record<string, string> = {
     query: '搜索',
+    feedback: '反馈',
     raw_download: '下载',
     admin_action: '后台',
   }
@@ -676,6 +848,7 @@ function eventTypeLabel(t: string): string {
 
 function eventTypeTag(t: string): '' | 'success' | 'warning' | 'info' | 'danger' {
   if (t === 'query') return ''
+  if (t === 'feedback') return 'danger'
   if (t === 'raw_download') return 'success'
   return 'warning'
 }
@@ -683,6 +856,8 @@ function eventTypeTag(t: string): '' | 'success' | 'warning' | 'info' | 'danger'
 function statusLabel(s: string): string {
   const map: Record<string, string> = {
     ok: '正常',
+    helpful: '有帮助',
+    needs_fix: '需纠错',
     empty_hit: '未命中',
     rate_limited: '限流',
     rejected: '拒绝',
@@ -694,8 +869,8 @@ function statusLabel(s: string): string {
 }
 
 function statusTag(s: string): '' | 'success' | 'warning' | 'info' | 'danger' {
-  if (s === 'ok') return 'success'
-  if (s === 'empty_hit' || s === 'rate_limited') return 'warning'
+  if (s === 'ok' || s === 'helpful') return 'success'
+  if (s === 'empty_hit' || s === 'rate_limited' || s === 'needs_fix') return 'warning'
   if (s === 'aborted' || s === 'rejected') return 'info'
   return 'danger'
 }
@@ -715,6 +890,8 @@ function adminActionLabel(a?: string): string {
   const map: Record<string, string> = {
     admin_login: '管理员登录',
     config_update: '修改系统配置',
+    config_rollback: '回退回答配置',
+    config_reset: '复位回答配置',
     ingest: '上传原始文件',
     compile: '编译生成百科',
     rollback: '回滚编译快照',
@@ -739,7 +916,8 @@ onMounted(() => {
 
 <style scoped>
 .audit-wrap {
-  max-width: 1380px;
+  width: 100%;
+  min-width: 0;
 }
 .mb-14 {
   margin-bottom: 14px;
@@ -764,25 +942,137 @@ onMounted(() => {
 }
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+.kpi-accent-rose {
+  border-top-color: #e11d48;
+}
+.feedback-board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+.feedback-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.feedback-reason-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fb-stat-pill {
+  font-size: 12px;
+  color: #6b7280;
+  background: #f3f4f6;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.fb-stat-pill strong {
+  color: #111827;
+}
+.fb-issue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fb-issue-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #fde68a;
+  background: #fffdf5;
+  flex-wrap: wrap;
+}
+.fb-issue-main {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fb-issue-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fb-issue-reason {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  padding: 1px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.fb-issue-q {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #111827;
+}
+.fb-issue-time {
+  font-size: 11.5px;
+  color: #6b7280;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.fb-issue-comment {
+  font-size: 12.5px;
+  color: #78350f;
+  background: #fef9c3;
+  padding: 6px 10px;
+  border-radius: 6px;
+  line-height: 1.5;
+}
+.fb-issue-cites {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fb-cite-label {
+  font-size: 12px;
+  color: #6b7280;
+}
+.fb-issue-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .kpi-card {
   background: #ffffff;
   border: 1px solid #e5e7eb;
+  border-top-width: 3px;
   border-radius: 10px;
-  padding: 14px 16px;
-  transition: border-color 0.16s, box-shadow 0.16s;
+  padding: 15px 18px;
+  transition: border-color 0.16s, box-shadow 0.16s, transform 0.16s;
 }
+.kpi-accent-blue { border-top-color: #2563eb; }
+.kpi-accent-teal { border-top-color: #0d9488; }
+.kpi-accent-amber { border-top-color: #d97706; }
+.kpi-accent-indigo { border-top-color: #4f46e5; }
 .kpi-card.is-clickable {
   cursor: pointer;
 }
 .kpi-card.is-clickable:hover {
   border-color: #93c5fd;
-  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
+  border-top-color: #2563eb;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
 }
 .kpi-card.is-warn {
   border-color: #fcd34d;
+  border-top-color: #d97706;
   background: #fffdf5;
 }
 .kpi-label {
@@ -791,11 +1081,12 @@ onMounted(() => {
   margin-bottom: 6px;
 }
 .kpi-value {
-  font-size: 26px;
+  font-size: 27px;
   font-weight: 700;
   color: #111827;
   line-height: 1.2;
   margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
 }
 .kpi-value.text-warn {
   color: #d97706;
@@ -803,7 +1094,7 @@ onMounted(() => {
 .kpi-sub {
   font-size: 12px;
   color: #6b7280;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .login-fail-pill {
   color: #dc2626;
@@ -820,7 +1111,23 @@ onMounted(() => {
 .insight-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
+  align-items: stretch;
+}
+.insight-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.insight-card :deep(.el-card__body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+.insight-card :deep(.el-empty) {
+  margin: auto 0;
+  padding: 20px 0;
 }
 .card-head {
   display: flex;
@@ -1034,11 +1341,38 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
+  .insight-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .insight-grid .insight-card:last-child {
+    grid-column: 1 / -1;
+  }
+  .insight-grid .insight-card:last-child .rank-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 14px;
+  }
+}
+@media (max-width: 1024px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+@media (max-width: 760px) {
   .insight-grid {
+    grid-template-columns: 1fr;
+  }
+  .insight-grid .insight-card:last-child {
+    grid-column: auto;
+  }
+  .insight-grid .insight-card:last-child .rank-list {
+    display: flex;
+    flex-direction: column;
+  }
+}
+@media (max-width: 520px) {
+  .kpi-grid {
     grid-template-columns: 1fr;
   }
 }

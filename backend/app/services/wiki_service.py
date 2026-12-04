@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+import json
 
 from app.clients.ark_client import embedding_client
 from app.core.config import settings
-from app.core.exceptions import ForbiddenPathError, ResourceNotFoundError
+from app.core.exceptions import BadRequestError, ForbiddenPathError, ResourceNotFoundError
 from app.core.guard import get_daily_usage_snapshot
 from app.repositories.vault_repo import (
     STANDARD_CATEGORIES,
@@ -20,10 +21,19 @@ from app.repositories.vault_repo import (
 from app.schemas.api import ConfigUpdateRequest
 from app.services.indexer_service import get_index_sync_stats, load_graph, refresh_lightweight_index
 from app.services.linter_service import run_structural_lint
+from app.services.query_output_policy import (
+    VALID_PRESET_IDS,
+    find_output_config_snapshot,
+    get_current_output_config,
+    get_default_output_config,
+    list_output_config_history,
+    list_public_presets,
+    record_output_config_snapshot,
+)
 
 
 def get_system_status(vault_root: Path) -> Dict[str, Any]:
-    pages = list_wiki_pages(vault_root)
+    pages = list_wiki_pages(vault_root, include_body=False)
     all_raws = list_raw_sources(vault_root, include_superseded=True)
     raws = [r for r in all_raws if r.get("version_status") != "superseded"]
     superseded_raw_count = len(all_raws) - len(raws)
@@ -61,6 +71,7 @@ def get_system_status(vault_root: Path) -> Dict[str, Any]:
 
 def get_admin_config() -> Dict[str, Any]:
     """运维配置页专属非敏感参数读取（仍严禁返回任何密钥明文）。"""
+    out_cfg = get_current_output_config()
     return {
         "llm_configured": bool(settings.resolved_llm_api_key),
         "llm_key_source": settings.llm_key_source,
@@ -82,73 +93,233 @@ def get_admin_config() -> Dict[str, Any]:
         "daily_token_budget": settings.daily_token_budget,
         "audit_log_enabled": bool(settings.audit_log_enabled),
         "audit_retention_days": int(settings.audit_retention_days or 0),
+        **out_cfg,
+        "query_style_presets": list_public_presets(),
+        "default_output_config": get_default_output_config(),
+        "output_config_history": list_output_config_history(settings.vault_path),
         "daily_usage": get_daily_usage_snapshot(settings.vault_path),
     }
 
 
+def _format_env_value(val: str) -> str:
+    """Safely encode multiline, quoted, hash-containing, or whitespace-padded strings as single-line .env values."""
+    if any(ch in val for ch in ("\n", "\r", '"', "#", " ", "\t")):
+        return json.dumps(val, ensure_ascii=False)
+    return val
+
+
+def _persist_env_updates_in_place(env_path: Path, updates: Dict[str, str]) -> None:
+    """P2-5: Update ONLY changed keys in backend/.env in place, preserving FRONTEND_DIST_DIR and all custom deployment vars."""
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+    else:
+        existing_lines = [
+            "# 仅存非敏感运行时参数；密钥统一从系统环境变量 ARK_API_KEY 动态读取，严禁明文写入文件",
+            f"APP_MODE={settings.app_mode}",
+            f"BIND_HOST={settings.bind_host}",
+            f"BACKEND_PORT={settings.backend_port}",
+            f"FRONTEND_PORT={settings.frontend_port}",
+            f"PUBLIC_HOST={settings.public_host}",
+            f"FRONTEND_DIST_DIR={settings.frontend_dist_dir}",
+            f"VAULT_DIR={settings.vault_dir}",
+        ]
+
+    remaining = {k: _format_env_value(v) for k, v in updates.items()}
+    out_lines: List[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            out_lines.append(line)
+            continue
+        key_part = line.split("=", 1)[0].strip()
+        if key_part in remaining:
+            out_lines.append(f"{key_part}={remaining.pop(key_part)}")
+        else:
+            out_lines.append(line)
+
+    for k, v in remaining.items():
+        out_lines.append(f"{k}={v}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = env_path.with_suffix(".env.tmp")
+    tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    tmp.replace(env_path)
+
+
 def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
+    env_updates: Dict[str, str] = {}
+    model_changed = False
     if req.llm_base_url is not None:
-        settings.llm_base_url = req.llm_base_url.strip()
+        new_val = req.llm_base_url.strip()
+        if new_val != settings.llm_base_url:
+            model_changed = True
+        settings.llm_base_url = new_val
+        env_updates["LLM_BASE_URL"] = settings.llm_base_url
     if req.llm_model is not None:
-        settings.llm_model = req.llm_model.strip()
+        new_val = req.llm_model.strip()
+        if new_val != settings.llm_model:
+            model_changed = True
+        settings.llm_model = new_val
+        env_updates["LLM_MODEL"] = settings.llm_model
     if req.embedding_base_url is not None:
-        settings.embedding_base_url = req.embedding_base_url.strip()
+        new_val = req.embedding_base_url.strip()
+        if new_val != settings.embedding_base_url:
+            model_changed = True
+        settings.embedding_base_url = new_val
+        env_updates["EMBEDDING_BASE_URL"] = settings.embedding_base_url
     if req.embedding_model is not None:
-        settings.embedding_model = req.embedding_model.strip()
+        new_val = req.embedding_model.strip()
+        if new_val != settings.embedding_model:
+            model_changed = True
+        settings.embedding_model = new_val
+        env_updates["EMBEDDING_MODEL"] = settings.embedding_model
     if req.token_budget is not None:
         settings.token_budget = req.token_budget
-    for field_name in (
-        "max_raw_docs",
-        "max_upload_batch",
-        "max_upload_file_mb",
-        "max_question_chars",
-        "rate_limit_query_per_min",
-        "rate_limit_query_per_hour",
-        "max_concurrent_llm_queries",
-        "daily_llm_call_limit",
-        "daily_token_budget",
-    ):
+        env_updates["TOKEN_BUDGET"] = str(settings.token_budget)
+
+    int_field_map = {
+        "max_raw_docs": "MAX_RAW_DOCS",
+        "max_upload_batch": "MAX_UPLOAD_BATCH",
+        "max_upload_file_mb": "MAX_UPLOAD_FILE_MB",
+        "max_question_chars": "MAX_QUESTION_CHARS",
+        "rate_limit_query_per_min": "RATE_LIMIT_QUERY_PER_MIN",
+        "rate_limit_query_per_hour": "RATE_LIMIT_QUERY_PER_HOUR",
+        "max_concurrent_llm_queries": "MAX_CONCURRENT_LLM_QUERIES",
+        "daily_llm_call_limit": "DAILY_LLM_CALL_LIMIT",
+        "daily_token_budget": "DAILY_TOKEN_BUDGET",
+        "audit_retention_days": "AUDIT_RETENTION_DAYS",
+    }
+    for field_name, env_key in int_field_map.items():
         val = getattr(req, field_name, None)
         if val is not None:
             setattr(settings, field_name, int(val))
+            env_updates[env_key] = str(int(val))
+
     if req.audit_log_enabled is not None:
         settings.audit_log_enabled = bool(req.audit_log_enabled)
-    if req.audit_retention_days is not None:
-        settings.audit_retention_days = int(req.audit_retention_days)
+        env_updates["AUDIT_LOG_ENABLED"] = "true" if settings.audit_log_enabled else "false"
 
-    env_lines = [
-        "# 仅存非敏感运行时参数；密钥统一从系统环境变量 ARK_API_KEY 动态读取，严禁明文写入文件",
-        f"APP_MODE={settings.app_mode}",
-        f"BIND_HOST={settings.bind_host}",
-        f"BACKEND_PORT={settings.backend_port}",
-        f"FRONTEND_PORT={settings.frontend_port}",
-        f"PUBLIC_HOST={settings.public_host}",
-        f"LLM_BASE_URL={settings.llm_base_url}",
-        f"LLM_MODEL={settings.llm_model}",
-        f"EMBEDDING_BASE_URL={settings.embedding_base_url}",
-        f"EMBEDDING_MODEL={settings.embedding_model}",
-        f"VAULT_DIR={settings.vault_dir}",
-        f"TOKEN_BUDGET={settings.token_budget}",
-        f"MAX_RAW_DOCS={settings.max_raw_docs}",
-        f"MAX_UPLOAD_BATCH={settings.max_upload_batch}",
-        f"MAX_UPLOAD_FILE_MB={settings.max_upload_file_mb}",
-        f"MAX_QUESTION_CHARS={settings.max_question_chars}",
-        f"RATE_LIMIT_QUERY_PER_MIN={settings.rate_limit_query_per_min}",
-        f"RATE_LIMIT_QUERY_PER_HOUR={settings.rate_limit_query_per_hour}",
-        f"MAX_CONCURRENT_LLM_QUERIES={settings.max_concurrent_llm_queries}",
-        f"DAILY_LLM_CALL_LIMIT={settings.daily_llm_call_limit}",
-        f"DAILY_TOKEN_BUDGET={settings.daily_token_budget}",
-        f"AUDIT_LOG_ENABLED={'true' if settings.audit_log_enabled else 'false'}",
-        f"AUDIT_RETENTION_DAYS={settings.audit_retention_days}",
-    ]
-    settings.env_file_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+    # 回答输出风格与防乱答门禁：变更前先记录快照，支持一键回退上一版并清缓存
+    prev_out_cfg = get_current_output_config()
+    output_changed = False
+    if req.query_style_preset is not None:
+        preset_val = req.query_style_preset.strip()
+        if preset_val not in VALID_PRESET_IDS:
+            raise BadRequestError(f"不支持的回答风格预设：{preset_val}")
+        if preset_val != prev_out_cfg["query_style_preset"]:
+            output_changed = True
+        settings.query_style_preset = preset_val
+        env_updates["QUERY_STYLE_PRESET"] = preset_val
+    if req.query_temperature is not None:
+        temp_val = round(max(0.0, min(0.5, float(req.query_temperature))), 3)
+        if temp_val != prev_out_cfg["query_temperature"]:
+            output_changed = True
+        settings.query_temperature = temp_val
+        env_updates["QUERY_TEMPERATURE"] = str(temp_val)
+    if req.query_max_output_tokens is not None:
+        tok_val = max(1024, min(8192, int(req.query_max_output_tokens)))
+        if tok_val != prev_out_cfg["query_max_output_tokens"]:
+            output_changed = True
+        settings.query_max_output_tokens = tok_val
+        env_updates["QUERY_MAX_OUTPUT_TOKENS"] = str(tok_val)
+    if req.query_nonsense_guard_enabled is not None:
+        ng_val = bool(req.query_nonsense_guard_enabled)
+        if ng_val != prev_out_cfg["query_nonsense_guard_enabled"]:
+            output_changed = True
+        settings.query_nonsense_guard_enabled = ng_val
+        env_updates["QUERY_NONSENSE_GUARD_ENABLED"] = "true" if ng_val else "false"
+    if req.query_min_vector_sim is not None:
+        sim_val = round(max(0.25, min(0.65, float(req.query_min_vector_sim))), 3)
+        if sim_val != prev_out_cfg["query_min_vector_sim"]:
+            output_changed = True
+        settings.query_min_vector_sim = sim_val
+        env_updates["QUERY_MIN_VECTOR_SIM"] = str(sim_val)
+    if req.query_refusal_message is not None:
+        ref_val = req.query_refusal_message.strip()[:200]
+        if ref_val != prev_out_cfg["query_refusal_message"]:
+            output_changed = True
+        settings.query_refusal_message = ref_val
+        env_updates["QUERY_REFUSAL_MESSAGE"] = ref_val
+    if req.query_custom_rules is not None:
+        rule_val = req.query_custom_rules.strip()[:500]
+        if rule_val != prev_out_cfg["query_custom_rules"]:
+            output_changed = True
+        settings.query_custom_rules = rule_val
+        env_updates["QUERY_CUSTOM_RULES"] = rule_val
+
+    if output_changed:
+        record_output_config_snapshot(
+            settings.vault_path,
+            prev_out_cfg,
+            note="保存回答输出配置前自动快照",
+        )
+
+    if env_updates:
+        _persist_env_updates_in_place(settings.env_file_path, env_updates)
+    if model_changed or output_changed:
+        from app.services.query_service import clear_query_cache
+        clear_query_cache()
+
     return {
         "saved": True,
         "llm_configured": bool(settings.resolved_llm_api_key),
         "llm_key_source": settings.llm_key_source,
         "embedding_configured": embedding_client.is_configured(),
         "embedding_key_source": settings.embedding_key_source,
+        "output_config_history": list_output_config_history(settings.vault_path),
     }
+
+
+def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dict[str, Any]:
+    prev_out_cfg = get_current_output_config()
+    if prev_out_cfg != cfg:
+        record_output_config_snapshot(settings.vault_path, prev_out_cfg, note=snapshot_note)
+
+    settings.query_style_preset = str(cfg.get("query_style_preset") or "balanced")
+    settings.query_temperature = round(max(0.0, min(0.5, float(cfg.get("query_temperature", 0.1)))), 3)
+    settings.query_max_output_tokens = max(1024, min(8192, int(cfg.get("query_max_output_tokens", 2048))))
+    settings.query_nonsense_guard_enabled = bool(cfg.get("query_nonsense_guard_enabled", True))
+    settings.query_min_vector_sim = round(max(0.25, min(0.65, float(cfg.get("query_min_vector_sim", 0.32)))), 3)
+    settings.query_refusal_message = str(cfg.get("query_refusal_message") or "").strip()[:200]
+    settings.query_custom_rules = str(cfg.get("query_custom_rules") or "").strip()[:500]
+
+    env_updates = {
+        "QUERY_STYLE_PRESET": settings.query_style_preset,
+        "QUERY_TEMPERATURE": str(settings.query_temperature),
+        "QUERY_MAX_OUTPUT_TOKENS": str(settings.query_max_output_tokens),
+        "QUERY_NONSENSE_GUARD_ENABLED": "true" if settings.query_nonsense_guard_enabled else "false",
+        "QUERY_MIN_VECTOR_SIM": str(settings.query_min_vector_sim),
+        "QUERY_REFUSAL_MESSAGE": settings.query_refusal_message,
+        "QUERY_CUSTOM_RULES": settings.query_custom_rules,
+    }
+    _persist_env_updates_in_place(settings.env_file_path, env_updates)
+    from app.services.query_service import clear_query_cache
+    clear_query_cache()
+    return {
+        "restored": True,
+        **get_current_output_config(),
+        "output_config_history": list_output_config_history(settings.vault_path),
+    }
+
+
+def rollback_query_output_config(snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+    snap = find_output_config_snapshot(settings.vault_path, snapshot_id=snapshot_id)
+    res = _apply_output_config_dict(
+        snap["config"],
+        snapshot_note=f"回退至 {snap['saved_at']} 快照前自动备份",
+    )
+    res["rolled_back_to"] = snap["snapshot_id"]
+    res["rolled_back_summary"] = snap.get("summary") or ""
+    return res
+
+
+def reset_query_output_config() -> Dict[str, Any]:
+    res = _apply_output_config_dict(
+        get_default_output_config(),
+        snapshot_note="恢复系统默认回答配置前自动备份",
+    )
+    res["reset_to_default"] = True
+    return res
 
 
 def read_vault_file(vault_root: Path, rel_path: str) -> Dict[str, Any]:

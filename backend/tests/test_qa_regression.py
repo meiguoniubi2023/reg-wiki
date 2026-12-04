@@ -2235,3 +2235,476 @@ def test_v0120_knowledge_writeback_guardrails_alias_and_stale_lint(tmp_path: Pat
         reset_runtime_guard_state()
         reset_audit_runtime_state()
         settings.vault_dir = orig_vault
+
+
+def test_v0121_external_scan_fixes_supersede_env_regex_and_cold_cache(tmp_path: Path):
+    """v0.12.1: Verify P1-1 stale-wiki bypass on supersede, P2-5 .env preservation, P2-6 _v1/_v2 regex + negative sample, and P2-8 <250ms cold-start scan on 200 raw + 800 wiki."""
+    import io as _io
+    import time as _time
+    import openpyxl as _openpyxl
+    from app.core.guard import reset_runtime_guard_state
+    from app.repositories.vault_repo import clear_vault_meta_caches, list_wiki_pages
+    from app.services.raw_service import list_raw_catalog
+    from app.services.version_service import apply_raw_supersede, detect_supersede_candidates
+    from app.services.wiki_service import _persist_env_updates_in_place
+
+    orig_vault = settings.vault_dir
+    orig_max_q = settings.max_question_chars
+    settings.vault_dir = str(tmp_path)
+    clear_query_cache()
+    clear_vault_meta_caches()
+    reset_runtime_guard_state()
+
+    def _make_xlsx(sheet_name: str, val: str) -> bytes:
+        wb = _openpyxl.Workbook()
+        ws = wb.active
+        ws.title = sheet_name
+        ws.append(["项目", "抽检数量"])
+        ws.append(["包装抽检", val])
+        buf = _io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    try:
+        init_vault(tmp_path)
+
+        # --- 1) P2-6: _v1.xlsx vs _v2.xlsx detection + negative sample (same sheet, different regulation) ---
+        v1_bytes = _make_xlsx("抽检清单", "应抽检 17 件")
+        v2_bytes = _make_xlsx("抽检清单", "应抽检 23 件")
+        raw_v1 = ingest_file_bytes(tmp_path, "包装抽检规程_v1.xlsx", v1_bytes)
+        det_v2 = detect_supersede_candidates(tmp_path, "包装抽检规程_v2.xlsx", v2_bytes)
+        assert det_v2["recommended_replace"] is not None, f"Expected _v1 match for _v2, got: {det_v2}"
+        assert det_v2["recommended_replace"]["raw_path"] == raw_v1["raw_path"]
+
+        # Negative sample: same Excel sheet name '抽检清单', completely different regulation -> MUST NOT false-match!
+        other_bytes = _make_xlsx("抽检清单", "美国 TSCA 化学物质清单")
+        det_other = detect_supersede_candidates(tmp_path, "美国TSCA化学品台账_v1.xlsx", other_bytes)
+        assert det_other["recommended_replace"] is None and len(det_other["candidates"]) == 0
+
+        # --- 2) P1-1: Supersede v1 (17 件) with v2 (23 件); before recompile, query MUST NOT feed stale 17 件 wiki body ---
+        wiki_p = tmp_path / "wiki" / "entities" / "包装抽检规程.md"
+        wiki_p.write_text(
+            dump_frontmatter(
+                {
+                    "title": "包装抽检规程",
+                    "type": "entity",
+                    "aliases": ["抽检规程", "抽检数量"],
+                    "status": "active",
+                    "sources": [raw_v1["raw_path"]],
+                    "confidence": "medium",
+                    "contested": False,
+                    "updated": "2026-12-01",
+                },
+                "根据最新包装抽检规程，每批应抽检 17 件样品。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(tmp_path)
+        asyncio.run(build_index(tmp_path, include_vectors=False))
+
+        raw_v2 = ingest_file_bytes(tmp_path, "包装抽检规程_v2.xlsx", v2_bytes)
+        apply_raw_supersede(tmp_path, raw_v2["raw_path"], raw_v1["raw_path"])
+
+        stale_meta, _ = parse_frontmatter(wiki_p.read_text(encoding="utf-8"))
+        assert stale_meta.get("stale_source_updated") is True
+        light_pages = list_wiki_pages(tmp_path, include_body=False)
+        stale_light = [p for p in light_pages if p["title"] == "包装抽检规程"]
+        assert stale_light and stale_light[0].get("stale_source_updated") is True
+        assert stale_light[0].get("stale_replaced_by") == raw_v2["raw_path"]
+
+        captured_prompts: list[str] = []
+
+        async def fake_rw(**_kwargs):
+            return {
+                "normalized_intent": "按最新资料应抽检几件",
+                "search_queries": ["抽检规程", "抽检数量", "最新资料"],
+                "selected_titles": ["包装抽检规程"],
+            }
+
+        async def fake_ans(**kwargs):
+            captured_prompts.append(kwargs.get("user_prompt", ""))
+            return "按最新现行原件，每批应抽检 23 件。"
+
+        client = TestClient(app)
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=fake_rw), \
+             patch("app.services.query_service.llm_client.chat_text", side_effect=fake_ans):
+            r_q = client.post("/api/query", json={"question": "按最新资料应抽检几件？"})
+            assert r_q.status_code == 200, r_q.text
+            assert captured_prompts
+            assert "23 件" in captured_prompts[0]
+            assert "17 件" not in captured_prompts[0]
+            assert any(h["raw_path"] == raw_v2["raw_path"] for h in r_q.json()["raw_drilldown"]["hits"])
+
+        # --- 3) P2-5: In-place .env update preserves FRONTEND_DIST_DIR & custom lines ---
+        custom_env = tmp_path / "custom.env"
+        custom_env.write_text(
+            "# custom deploy note\n"
+            "APP_MODE=prod\n"
+            "FRONTEND_DIST_DIR=D:/custom/frontend/dist\n"
+            "MAX_QUESTION_CHARS=500\n"
+            "CUSTOM_OPS_FLAG=keep_me\n",
+            encoding="utf-8",
+        )
+        _persist_env_updates_in_place(custom_env, {"MAX_QUESTION_CHARS": "320"})
+        env_after = custom_env.read_text(encoding="utf-8")
+        assert "FRONTEND_DIST_DIR=D:/custom/frontend/dist" in env_after
+        assert "CUSTOM_OPS_FLAG=keep_me" in env_after
+        assert "# custom deploy note" in env_after
+        assert "MAX_QUESTION_CHARS=320" in env_after
+
+        # --- 4) P2-8: Cold-start (cleared in-memory cache) catalog scan on 200 raw + 800 wiki < 250ms ---
+        scale_vault = tmp_path / "scale_cold"
+        init_vault(scale_vault)
+        for i in range(200):
+            (scale_vault / "raw" / f"20261203-reg-{i:03d}.md").write_text(
+                dump_frontmatter(
+                    {
+                        "slug": f"20261203-reg-{i:03d}",
+                        "title": f"法规原件 {i:03d}",
+                        "file_type": "pdf",
+                        "original_filename": f"reg-{i:03d}.pdf",
+                        "external_path": f"raw/files/reg-{i:03d}.pdf",
+                        "ingested_at": "2026-12-03 10:00:00",
+                        "compiled": True,
+                    },
+                    f"第 {i} 份原件正文内容。",
+                ),
+                encoding="utf-8",
+            )
+        cats = ["summaries", "entities", "concepts", "comparisons", "syntheses"]
+        for j in range(800):
+            cat = cats[j % len(cats)]
+            (scale_vault / "wiki" / cat / f"p_{j:03d}.md").write_text(
+                dump_frontmatter(
+                    {
+                        "title": f"条目_{j:03d}",
+                        "type": cat[:-1] if cat != "summaries" else "summary",
+                        "aliases": [f"别名_{j:03d}"],
+                        "status": "active",
+                        "sources": [f"raw/20261203-reg-{j % 200:03d}.md"],
+                        "confidence": "medium",
+                        "contested": False,
+                        "updated": "2026-12-03",
+                    },
+                    f"百科正文 {j}。",
+                ),
+                encoding="utf-8",
+            )
+
+        # Warm OS filesystem dentry once (simulates an existing vault on disk rather than files created 1ms ago)
+        for _md in scale_vault.rglob("*.md"):
+            _md.read_bytes()
+
+        # Prime check 1: ZERO-index cold scan (no meta_cache.json on disk at all!) must ALSO be < 250ms!
+        meta_cache_path = scale_vault / ".index" / "meta_cache.json"
+        zero_cache_times_ms: list[float] = []
+        for _ in range(3):
+            clear_vault_meta_caches()
+            meta_cache_path.unlink(missing_ok=True)
+            t0 = _time.perf_counter()
+            cat_res = list_raw_catalog(scale_vault)
+            wiki_res = list_wiki_pages(scale_vault, include_body=False)
+            dt = (_time.perf_counter() - t0) * 1000
+            assert len(cat_res) == 200 and len(wiki_res) == 800
+            zero_cache_times_ms.append(dt)
+        assert min(zero_cache_times_ms) < 250.0 and sorted(zero_cache_times_ms)[1] < 280.0, (
+            f"Zero-cache cold-start scan exceeded budget: {zero_cache_times_ms}"
+        )
+        assert meta_cache_path.exists()
+
+        # Prime check 2: Warm-index cold-process scan (meta_cache.json present, in-memory wiped) must be < 100ms!
+        cold_times_ms: list[float] = []
+        for _ in range(3):
+            clear_vault_meta_caches()
+            t0 = _time.perf_counter()
+            cat_res = list_raw_catalog(scale_vault)
+            wiki_res = list_wiki_pages(scale_vault, include_body=False)
+            dt = (_time.perf_counter() - t0) * 1000
+            assert len(cat_res) == 200 and len(wiki_res) == 800
+            cold_times_ms.append(dt)
+        assert max(cold_times_ms) < 100.0, f"Warm-index cold-start scan exceeded 100ms: {cold_times_ms}"
+
+        # Verify file modification invalidates disk meta_cache cleanly (zero stale read!)
+        mod_file = scale_vault / "wiki" / "entities" / "p_001.md"
+        mod_file.write_text(
+            mod_file.read_text(encoding="utf-8").replace("条目_001", "已更新冷缓存条目_001"),
+            encoding="utf-8",
+        )
+        clear_vault_meta_caches()
+        refreshed = {p["title"] for p in list_wiki_pages(scale_vault, include_body=False)}
+        assert "已更新冷缓存条目_001" in refreshed
+    finally:
+        clear_query_cache()
+        clear_vault_meta_caches()
+        reset_runtime_guard_state()
+        settings.vault_dir = orig_vault
+        settings.max_question_chars = orig_max_q
+
+
+def test_v0121_model_switch_vector_rebuild_and_query_cache_clear(tmp_path: Path, monkeypatch):
+    """Verify switching embedding_model triggers clean vector invalidation/rebuild and changing llm_model clears query cache."""
+    import json as _json
+    import numpy as _np
+    from app.clients.ark_client import embedding_client
+    from app.schemas.api import ConfigUpdateRequest
+    from app.services.indexer_service import build_index, get_index_sync_stats, hybrid_search
+    from app.services.query_service import _QUERY_CACHE, clear_query_cache
+    from app.services.wiki_service import update_non_secret_config
+    from app.repositories.vault_repo import dump_frontmatter, list_wiki_pages, rebuild_index_md
+
+    orig_vault = settings.vault_dir
+    orig_llm_model = settings.llm_model
+    orig_emb_model = settings.embedding_model
+    orig_emb_url = settings.embedding_base_url
+
+    vault_dir = tmp_path / "model_switch_vault"
+    init_vault(vault_dir)
+    settings.vault_dir = str(vault_dir)
+
+    # Isolate .env writes to tmp_path so workspace backend/.env is never touched
+    fake_env = tmp_path / "test.env"
+    fake_env.write_text("APP_MODE=prod\nLLM_MODEL=old-llm\nEMBEDDING_MODEL=emb-model-a\n", encoding="utf-8")
+    monkeypatch.setattr(type(settings), "env_file_path", property(lambda self: fake_env))
+
+    try:
+        for i in range(2):
+            (vault_dir / "wiki" / "entities" / f"doc_{i}.md").write_text(
+                dump_frontmatter(
+                    {
+                        "title": f"法规条目{i}",
+                        "type": "entity",
+                        "aliases": [f"别名{i}"],
+                        "status": "active",
+                        "sources": [],
+                        "confidence": "medium",
+                        "contested": False,
+                        "updated": "2026-12-03",
+                    },
+                    f"这是法规条目 {i} 的详细合规说明。",
+                ),
+                encoding="utf-8",
+            )
+        rebuild_index_md(vault_dir)
+
+        call_log: list[str] = []
+        monkeypatch.setattr(embedding_client, "is_configured", lambda: True)
+
+        async def fake_embed(text: str):
+            m = settings.embedding_model
+            call_log.append(m)
+            if m == "emb-model-a":
+                return [1.0, 0.0, 0.0, 0.0]
+            # Different model with DIFFERENT vector dimension (6 vs 4)
+            return [0.0, 1.0, 0.0, 0.0, 0.5, 0.2]
+
+        monkeypatch.setattr(embedding_client, "embed_text", fake_embed)
+
+        # 1. Initial build with emb-model-a (dim=4)
+        settings.embedding_model = "emb-model-a"
+        settings.embedding_base_url = "https://example.invalid/v1/embeddings"
+        r1 = asyncio.run(build_index(vault_dir, include_vectors=True))
+        assert r1["vector_count"] == 2
+        assert len(call_log) == 2
+        vmeta = _json.loads((vault_dir / ".index" / "vectors_meta.json").read_text(encoding="utf-8"))
+        assert vmeta["embedding_model"] == "emb-model-a"
+
+        # 2. Same model rebuild must reuse cache (0 new calls)
+        r2 = asyncio.run(build_index(vault_dir, include_vectors=True))
+        assert len(call_log) == 2
+        assert "直接复用" in r2["vector_note"]
+
+        # 3. Switch to emb-model-b via update_non_secret_config -> clears query cache & marks vectors pending
+        _QUERY_CACHE["dummy_key"] = (9999999999.0, {"answer": "stale"})
+        update_non_secret_config(ConfigUpdateRequest(embedding_model="emb-model-b", llm_model="new-llm"))
+        assert len(_QUERY_CACHE) == 0
+
+        pages = list_wiki_pages(vault_dir, include_body=False)
+        sync_stats = get_index_sync_stats(vault_dir, pages)
+        assert sync_stats["vector_indexed_count"] == 0
+        assert sync_stats["vector_pending_count"] == 2
+
+        # 4. Before rebuild, hybrid_search must NOT crash or pollute scores with old 4-dim vectors
+        hits_before = asyncio.run(hybrid_search(vault_dir, ["法规条目0"]))
+        assert hits_before and all(h["diagnostics"]["vector_rank"] is None for h in hits_before)
+
+        # 5. Rebuild index must auto-detect model switch and recompute all 2 pages with dim=6
+        calls_before_rebuild = len(call_log)
+        r3 = asyncio.run(build_index(vault_dir, include_vectors=True))
+        assert len(call_log) - calls_before_rebuild == 2
+        assert "emb-model-a -> emb-model-b" in r3["vector_note"]
+        assert "dim=6" in r3["vector_note"]
+        vmeta2 = _json.loads((vault_dir / ".index" / "vectors_meta.json").read_text(encoding="utf-8"))
+        assert vmeta2["embedding_model"] == "emb-model-b"
+        mat2 = _np.load(vault_dir / ".index" / "vectors.npz")["embeddings"]
+        assert mat2.shape == (2, 6)
+
+        # 6. Legacy vectors_meta.json (without embedding_model) stays backward-compatible
+        vmeta2.pop("embedding_model", None)
+        (vault_dir / ".index" / "vectors_meta.json").write_text(_json.dumps(vmeta2), encoding="utf-8")
+        legacy_stats = get_index_sync_stats(vault_dir, pages)
+        assert legacy_stats["vector_indexed_count"] == 2
+        assert legacy_stats["vector_pending_count"] == 0
+    finally:
+        clear_query_cache()
+        settings.vault_dir = orig_vault
+        settings.llm_model = orig_llm_model
+        settings.embedding_model = orig_emb_model
+        settings.embedding_base_url = orig_emb_url
+
+
+def test_v0130_query_output_policy_nonsense_guard_presets_and_rollback(tmp_path: Path, monkeypatch):
+    """v0.13.0: Verify 0-Token nonsense guard, immutable core guardrails, bounded config validation, sandbox preview, snapshot rollback & reset."""
+    from app.core.guard import get_daily_usage_snapshot, reset_runtime_guard_state
+    from app.repositories.vault_repo import dump_frontmatter, rebuild_index_md
+    from app.services.indexer_service import build_index
+    from app.services.query_output_policy import (
+        ANSWER_CORE_GUARDRAILS_PROMPT,
+        build_answer_system_prompt,
+        detect_nonsense_query,
+        get_default_output_config,
+    )
+    from app.services.query_service import clear_query_cache
+
+    orig_vault = settings.vault_dir
+    orig_out = {
+        "query_style_preset": settings.query_style_preset,
+        "query_temperature": settings.query_temperature,
+        "query_max_output_tokens": settings.query_max_output_tokens,
+        "query_nonsense_guard_enabled": settings.query_nonsense_guard_enabled,
+        "query_min_vector_sim": settings.query_min_vector_sim,
+        "query_refusal_message": settings.query_refusal_message,
+        "query_custom_rules": settings.query_custom_rules,
+    }
+    vault_dir = tmp_path / "out_policy_vault"
+    init_vault(vault_dir)
+    settings.vault_dir = str(vault_dir)
+    clear_query_cache()
+    reset_runtime_guard_state()
+
+    fake_env = tmp_path / "policy.env"
+    fake_env.write_text("APP_MODE=prod\nFRONTEND_DIST_DIR=D:/keep/dist\n", encoding="utf-8")
+    monkeypatch.setattr(type(settings), "env_file_path", property(lambda self: fake_env))
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+
+    try:
+        # 1) Deterministic 0-Token nonsense detector: positive & anti-false-positive checks
+        for bad_q in ("666666", "123456", "???", "aaaaaa", "哈哈哈哈哈", "a", "。。。", "asdfasdf"):
+            blocked, _ = detect_nonsense_query(bad_q)
+            assert blocked is True, f"Expected nonsense block for {bad_q!r}"
+
+        for valid_q in ("PPWR", "PFAS", "RoHS", "REACH", "第12条", "Art.7", "2025/40", "GB 4806", "包装法", "回收标签何时生效"):
+            blocked, _ = detect_nonsense_query(valid_q)
+            assert blocked is False, f"False-positive nonsense block on valid query {valid_q!r}"
+
+        # Seed a wiki page
+        (vault_dir / "wiki" / "entities" / "ppwr.md").write_text(
+            dump_frontmatter(
+                {
+                    "title": "欧盟包装法",
+                    "type": "entity",
+                    "aliases": ["PPWR", "包装法"],
+                    "status": "active",
+                    "sources": [],
+                    "confidence": "high",
+                    "contested": False,
+                    "updated": "2026-12-04",
+                },
+                "欧盟包装法要求 2028-08-12 起执行统一分类回收标签。",
+            ),
+            encoding="utf-8",
+        )
+        rebuild_index_md(vault_dir)
+        asyncio.run(build_index(vault_dir, include_vectors=False))
+
+        client = TestClient(app)
+
+        # 2) 666666 must short-circuit with 0 LLM calls, 0 citations, and 0 daily usage calls
+        llm_calls: list[dict] = []
+
+        async def mock_rw(**kwargs):
+            llm_calls.append({"kind": "rw", **kwargs})
+            return {"normalized_intent": "欧盟包装法", "search_queries": ["欧盟包装法", "PPWR"], "selected_titles": ["欧盟包装法"]}
+
+        async def mock_ans(**kwargs):
+            llm_calls.append({"kind": "ans", **kwargs})
+            return "核心结论：自 **2028-08-12** 起执行统一分类标签 [[欧盟包装法]]。"
+
+        with patch("app.services.query_service.llm_client.chat_json", side_effect=mock_rw), \
+             patch("app.services.query_service.llm_client.chat_text", side_effect=mock_ans):
+            r_ns = client.post("/api/query", json={"question": "666666"})
+            assert r_ns.status_code == 200
+            body_ns = r_ns.json()
+            assert body_ns.get("guard_reason") == "nonsense_input"
+            assert body_ns["cited_pages"] == [] and body_ns["retrieved_pages"] == []
+            assert len(llm_calls) == 0
+            assert get_daily_usage_snapshot(vault_dir)["calls"] == 0
+
+            # 3) Sandbox preview uses draft settings WITHOUT mutating live settings or .env
+            r_prev = client.post(
+                "/api/config/preview-query",
+                json={
+                    "question": "PPWR 标签何时生效？",
+                    "query_style_preset": "strict_table",
+                    "query_temperature": 0.0,
+                    "query_max_output_tokens": 3072,
+                    "query_custom_rules": "第一条：所有日期加粗\n第二条：禁止寒暄",
+                },
+            )
+            assert r_prev.status_code == 200, r_prev.text
+            prev_data = r_prev.json()
+            assert prev_data["preview_mode"] is True
+            assert prev_data["effective_output_config"]["query_style_preset"] == "strict_table"
+            ans_call = [c for c in llm_calls if c["kind"] == "ans"][-1]
+            assert ans_call["temperature"] == 0.0
+            assert ans_call["max_tokens"] == 3072
+            assert ANSWER_CORE_GUARDRAILS_PROMPT[:60] in ans_call["system_prompt"]
+            assert "严格结构化表格" in ans_call["system_prompt"]
+            assert "所有日期加粗" in ans_call["system_prompt"]
+            # Live settings MUST remain untouched after preview
+            assert settings.query_style_preset == "balanced"
+            assert settings.query_temperature == 0.1
+
+        # 4) Out-of-range temperature (>0.5) rejected with HTTP 422
+        r_bad = client.post("/api/config", json={"query_temperature": 1.5})
+        assert r_bad.status_code == 422
+
+        # 5) Save valid config -> snapshots previous config, preserves FRONTEND_DIST_DIR, quotes multiline safely
+        r_save = client.post(
+            "/api/config",
+            json={
+                "query_style_preset": "concise",
+                "query_temperature": 0.0,
+                "query_max_output_tokens": 1200,
+                "query_min_vector_sim": 0.42,
+                "query_refusal_message": "自定义拒答：请咨询合规部 #1",
+                "query_custom_rules": "规则1：关键日期加粗\n规则2：不寒暄",
+            },
+        )
+        assert r_save.status_code == 200, r_save.text
+        env_txt = fake_env.read_text(encoding="utf-8")
+        assert "FRONTEND_DIST_DIR=D:/keep/dist" in env_txt
+        assert "QUERY_STYLE_PRESET=concise" in env_txt
+        assert len(r_save.json()["output_config_history"]) >= 1
+
+        # 6) Rollback restores previous config cleanly
+        r_rb = client.post("/api/config/rollback-query-output", json={})
+        assert r_rb.status_code == 200, r_rb.text
+        assert settings.query_style_preset == "balanced"
+        assert settings.query_temperature == 0.1
+
+        # 7) Reset to factory defaults restores default baseline even after another change
+        client.post("/api/config", json={"query_style_preset": "executive", "query_temperature": 0.25})
+        assert settings.query_style_preset == "executive"
+        r_rst = client.post("/api/config/reset-query-output")
+        assert r_rst.status_code == 200, r_rst.text
+        defaults = get_default_output_config()
+        assert settings.query_style_preset == defaults["query_style_preset"]
+        assert settings.query_temperature == defaults["query_temperature"]
+        assert settings.query_max_output_tokens == defaults["query_max_output_tokens"]
+        assert settings.query_custom_rules == ""
+    finally:
+        clear_query_cache()
+        reset_runtime_guard_state()
+        settings.vault_dir = orig_vault
+        for k, v in orig_out.items():
+            setattr(settings, k, v)

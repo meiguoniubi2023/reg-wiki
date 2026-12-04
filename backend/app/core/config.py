@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RegWiki — Enterprise Standard LLMWiki Engine"
-    app_version: str = "0.12.0"
+    app_version: str = "0.13.0"
 
     # 部署模式与网络监听（统一通过 backend/.env 或环境变量配置，迁移新机器无需改代码）
     app_mode: str = "dev"          # dev | prod (prod 单端口直出 frontend/dist)
@@ -50,13 +50,22 @@ class Settings(BaseSettings):
     max_question_chars: int = 500
     rate_limit_query_per_min: int = 12
     rate_limit_query_per_hour: int = 100
-    max_concurrent_llm_queries: int = 6
+    max_concurrent_llm_queries: int = 12
     daily_llm_call_limit: int = 800
     daily_token_budget: int = 2000000
 
     # 使用监控与审计日志配置（vault/.audit/ 按日 JSONL，支持在线热修改）
     audit_log_enabled: bool = True
     audit_retention_days: int = 90
+
+    # 回答输出风格与防乱答门禁（程序守底线 + 参数/表达层热可配 + 历史快照一键回退）
+    query_style_preset: str = "balanced"
+    query_temperature: float = 0.1
+    query_max_output_tokens: int = 2048
+    query_nonsense_guard_enabled: bool = True
+    query_min_vector_sim: float = 0.32
+    query_refusal_message: str = ""
+    query_custom_rules: str = ""
 
     @property
     def env_file_path(self) -> Path:

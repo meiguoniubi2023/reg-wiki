@@ -33,6 +33,14 @@
               @click="statusFilter = 'all'"
             >全部 ({{ pages.length }})</el-tag>
             <el-tag
+              v-if="staleCount > 0"
+              size="small"
+              type="warning"
+              :effect="statusFilter === 'stale' ? 'dark' : 'plain'"
+              style="cursor: pointer;"
+              @click="statusFilter = 'stale'"
+            >待重编 ({{ staleCount }})</el-tag>
+            <el-tag
               size="small"
               type="danger"
               :effect="statusFilter === 'contested' ? 'dark' : 'plain'"
@@ -65,7 +73,8 @@
             <template #default="{ node }">
               <div class="tree-node-row">
                 <span class="tree-label" :title="node.data.label">{{ node.data.label }}</span>
-                <el-tag v-if="node.data.contested" type="danger" size="small">矛盾</el-tag>
+                <el-tag v-if="node.data.stale_source_updated" type="warning" size="small">待重编</el-tag>
+                <el-tag v-else-if="node.data.contested" type="danger" size="small">矛盾</el-tag>
                 <el-tag v-else-if="node.data.status === 'repealed'" type="info" size="small">废止</el-tag>
               </div>
             </template>
@@ -168,7 +177,8 @@
                 <span class="overview-card-title">{{ p.title }}</span>
                 <div style="display: flex; gap: 4px; flex-wrap: wrap;">
                   <el-tag size="small" type="info">{{ formatType(p.type || p.category) }}</el-tag>
-                  <el-tag v-if="p.contested" size="small" type="danger">口径差异</el-tag>
+                  <el-tag v-if="p.stale_source_updated" size="small" type="warning" effect="dark">待重编（原件已更新）</el-tag>
+                  <el-tag v-else-if="p.contested" size="small" type="danger">口径差异</el-tag>
                   <el-tag v-else-if="p.status !== 'active'" size="small" type="warning">{{ formatStatus(p.status) }}</el-tag>
                   <el-tag size="small" type="success" effect="plain">{{ p.sources.length }} 份原件</el-tag>
                 </div>
@@ -199,7 +209,13 @@
           <div v-if="Object.keys(currentMeta).length" class="meta-bar">
             <el-tag v-if="currentMeta.type" size="small" type="primary">分类：{{ formatType(currentMeta.type) }}</el-tag>
             <el-tag
-              v-if="currentMeta.status"
+              v-if="currentMeta.stale_source_updated"
+              size="small"
+              type="warning"
+              effect="dark"
+            >状态：待重编（原件已更新）</el-tag>
+            <el-tag
+              v-else-if="currentMeta.status"
               size="small"
               :type="currentMeta.status === 'active' ? 'success' : 'danger'"
             >状态：{{ formatStatus(currentMeta.status) }}</el-tag>
@@ -236,6 +252,22 @@
               </el-button>
             </div>
           </div>
+
+          <!-- Stale Source Warning Banner (when raw file superseded but wiki not yet recompiled) -->
+          <el-alert
+            v-if="currentMeta.stale_source_updated"
+            type="warning"
+            show-icon
+            :closable="false"
+            style="margin-bottom: 14px;"
+          >
+            <template #title>
+              关联原件已更新为新版（{{ currentMeta.stale_replaced_by || '最新现行版' }}），当前百科正文尚未重编
+            </template>
+            <div style="font-size: 12px; line-height: 1.6;">
+              下方正文仍为旧版原件编译内容（可能保留旧数据）。重编完成前，员工前台与后台问答已自动跳过本页旧正文并直读新版原件；建议前往「资料导入与生成」重新编译新版原件以同步本页正文。
+            </div>
+          </el-alert>
 
           <!-- Rendered Markdown with Clickable [[Wikilink]] -->
           <div
@@ -275,6 +307,7 @@ interface WikiTreeNode {
   isFile: boolean
   status?: string
   contested?: boolean
+  stale_source_updated?: boolean
   children?: WikiTreeNode[]
 }
 
@@ -298,7 +331,7 @@ const treeProps = {
 }
 
 const treeFilter = ref('')
-const statusFilter = ref<'all' | 'contested' | 'repealed'>('all')
+const statusFilter = ref<'all' | 'stale' | 'contested' | 'repealed'>('all')
 const pages = ref<WikiPageMeta[]>([])
 const logs = ref<Array<{ name: string; path: string; content: string }>>([])
 
@@ -336,6 +369,7 @@ const isOverviewActive = computed(
   () => currentPath.value === 'wiki/index.md' && !editMode.value && !showRawIndexMd.value
 )
 
+const staleCount = computed(() => pages.value.filter((p) => p.stale_source_updated).length)
 const contestedCount = computed(() => pages.value.filter((p) => p.contested).length)
 const repealedCount = computed(() => pages.value.filter((p) => p.status === 'repealed').length)
 
@@ -381,6 +415,7 @@ const filteredTreeData = computed<WikiTreeNode[]>(() => {
     const children: WikiTreeNode[] = pages.value
       .filter((p) => {
         if (p.category !== cat) return false
+        if (st === 'stale' && !p.stale_source_updated) return false
         if (st === 'contested' && !p.contested) return false
         if (st === 'repealed' && p.status !== 'repealed') return false
         if (kw) {
@@ -395,6 +430,7 @@ const filteredTreeData = computed<WikiTreeNode[]>(() => {
         isFile: true,
         status: p.status,
         contested: p.contested,
+        stale_source_updated: p.stale_source_updated,
       }))
     if (hasActiveTreeFilter.value && children.length === 0) continue
     catNodes.push({
@@ -741,7 +777,7 @@ onUnmounted(() => {
 .full-height-editor {
   flex: 1;
   width: 100%;
-  min-height: 360px;
+  min-height: 240px;
   resize: none;
   padding: 12px 14px;
   border: 1px solid #dcdfe6;
@@ -782,7 +818,13 @@ onUnmounted(() => {
 }
 .meta-subrow { width: 100%; font-size: 12px; color: #606266; margin-top: 4px; }
 
-@media (max-width: 992px) {
+@media (max-width: 1320px) {
+  .wiki-left-pane {
+    width: 268px;
+  }
+}
+
+@media (max-width: 1100px), (max-height: 620px) {
   .wiki-split-workspace {
     flex-direction: column;
     height: auto;
@@ -795,7 +837,10 @@ onUnmounted(() => {
     height: auto;
   }
   .tree-scroll {
-    height: 360px;
+    height: 340px;
+  }
+  .full-height-editor {
+    min-height: 360px;
   }
 }
 </style>

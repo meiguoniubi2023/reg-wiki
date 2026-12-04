@@ -256,6 +256,49 @@ def record_download_audit(
     )
 
 
+FEEDBACK_REASON_LABELS: Dict[str, str] = {
+    "missing_clause": "遗漏条款/义务",
+    "inaccurate": "解读有偏差",
+    "outdated": "法规已过时",
+    "irrelevant": "答非所问",
+    "other": "其他问题",
+}
+
+
+def record_feedback_audit(
+    vault_root: Path,
+    ctx: Dict[str, str],
+    *,
+    rating: str,
+    question: str,
+    answer_preview: str = "",
+    cited_titles: Optional[List[str]] = None,
+    bilingual: bool = False,
+    reason_tag: str = "",
+    comment: str = "",
+) -> Optional[Dict[str, Any]]:
+    norm_rating = "up" if str(rating).strip().lower() == "up" else "down"
+    norm_reason = str(reason_tag or "").strip().lower()
+    if norm_reason and norm_reason not in FEEDBACK_REASON_LABELS:
+        norm_reason = "other"
+    titles = [str(t).strip() for t in (cited_titles or []) if str(t).strip()][:8]
+    clean_comment = re.sub(r"[\r\n]+", " ", (comment or "")).strip()[:500]
+    return record_audit_event(
+        vault_root,
+        "feedback",
+        ctx,
+        rating=norm_rating,
+        status="helpful" if norm_rating == "up" else "needs_fix",
+        question=(question or "").strip()[:1000],
+        bilingual=bool(bilingual),
+        cited_count=len(titles),
+        cited_titles=titles,
+        reason_tag=norm_reason if norm_rating == "down" else "",
+        comment=clean_comment if norm_rating == "down" else "",
+        answer_preview=_clean_answer_preview(answer_preview, 220),
+    )
+
+
 def record_admin_audit(
     vault_root: Path,
     ctx: Dict[str, str],
@@ -378,6 +421,8 @@ def _matches_filters(
                     str(ev.get("action") or ""),
                     str(ev.get("target") or ""),
                     str(ev.get("detail") or ""),
+                    str(ev.get("comment") or ""),
+                    str(ev.get("reason_tag") or ""),
                     str(ev.get("error_msg") or ""),
                     str(ev.get("user_label") or ""),
                     " ".join(ev.get("cited_titles") or []),
@@ -413,6 +458,10 @@ def get_audit_summary(
     total_downloads = 0
     admin_actions = 0
     admin_login_fails = 0
+    feedback_up = 0
+    feedback_down = 0
+    feedback_reason_counts: Counter[str] = Counter()
+    feedback_issues: List[Dict[str, Any]] = []
 
     unique_ips: set[str] = set()
     by_source: Counter[str] = Counter()
@@ -552,6 +601,32 @@ def get_audit_summary(
             if ev.get("action") == "admin_login" and st != "ok":
                 admin_login_fails += 1
 
+        elif etype == "feedback":
+            rating = str(ev.get("rating") or "").lower()
+            if rating == "up":
+                feedback_up += 1
+            else:
+                feedback_down += 1
+                rtag = str(ev.get("reason_tag") or "").strip().lower()
+                if rtag:
+                    feedback_reason_counts[rtag] += 1
+                if len(feedback_issues) < 20:
+                    feedback_issues.append(
+                        {
+                            "id": str(ev.get("req_id") or ev.get("id") or ""),
+                            "ts": ts,
+                            "question": str(ev.get("question") or ""),
+                            "reason_tag": rtag,
+                            "reason_label": FEEDBACK_REASON_LABELS.get(rtag, "待核查") if rtag else "未分类",
+                            "comment": str(ev.get("comment") or ""),
+                            "cited_titles": list(ev.get("cited_titles") or [])[:8],
+                            "answer_preview": str(ev.get("answer_preview") or ""),
+                            "bilingual": bool(ev.get("bilingual")),
+                            "client_ip": ip,
+                            "source": src,
+                        }
+                    )
+
     for ds, bucket in daily_map.items():
         bucket["unique_ips"] = len(daily_ips.get(ds, set()))
 
@@ -592,6 +667,11 @@ def get_audit_summary(
         if (item["queries"] > 0 or item["downloads"] > 0)
     ][:10]
 
+    feedback_total = feedback_up + feedback_down
+    feedback_satisfaction_rate = (
+        round(feedback_up / feedback_total * 100, 1) if feedback_total > 0 else None
+    )
+
     return {
         "date_range": {"start_date": start_d.isoformat(), "end_date": end_d.isoformat()},
         "audit_enabled": bool(settings.audit_log_enabled),
@@ -615,12 +695,17 @@ def get_audit_summary(
             "total_downloads": total_downloads,
             "admin_actions": admin_actions,
             "admin_login_fails": admin_login_fails,
+            "feedback_up": feedback_up,
+            "feedback_down": feedback_down,
+            "feedback_satisfaction_rate": feedback_satisfaction_rate,
         },
         "by_source": dict(by_source),
         "daily_trend": [daily_map[k] for k in sorted(daily_map.keys())],
         "top_questions": top_questions,
         "empty_hit_questions": empty_hit_questions,
         "top_ips": top_ips,
+        "feedback_reason_counts": dict(feedback_reason_counts),
+        "feedback_issues": feedback_issues,
     }
 
 
@@ -731,6 +816,17 @@ def export_audit_csv(
         if etype == "query":
             main_text = ev.get("question") or ""
             detail_text = ev.get("answer_preview") or ""
+        elif etype == "feedback":
+            main_text = ev.get("question") or ""
+            rtag = str(ev.get("reason_tag") or "")
+            rlabel = FEEDBACK_REASON_LABELS.get(rtag, rtag) if rtag else ""
+            rating_txt = "有帮助(👍)" if ev.get("rating") == "up" else "需纠错(👎)"
+            parts = [rating_txt]
+            if rlabel:
+                parts.append(f"原因:{rlabel}")
+            if ev.get("comment"):
+                parts.append(f"说明:{ev.get('comment')}")
+            detail_text = " | ".join(parts)
         elif etype == "raw_download":
             main_text = ev.get("filename") or ev.get("raw_path") or ""
             detail_text = ev.get("raw_path") or ""

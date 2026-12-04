@@ -16,10 +16,22 @@ from app.core.auth import (
 )
 from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
-from app.schemas.api import AdminLoginRequest, ConfigUpdateRequest
+from app.schemas.api import (
+    AdminLoginRequest,
+    ConfigRollbackRequest,
+    ConfigUpdateRequest,
+    QueryOutputPreviewRequest,
+)
 from app.services.audit_service import extract_request_audit_context, record_admin_audit
 from app.services.init_service import init_vault
-from app.services.wiki_service import get_admin_config, get_system_status, update_non_secret_config
+from app.services.query_service import preview_query_with_output_override
+from app.services.wiki_service import (
+    get_admin_config,
+    get_system_status,
+    reset_query_output_config,
+    rollback_query_output_config,
+    update_non_secret_config,
+)
 
 router = APIRouter(tags=["System"])
 
@@ -103,3 +115,42 @@ async def api_test_models() -> Dict[str, Any]:
     llm_res = await llm_client.test_connection()
     emb_res = await embedding_client.test_connection()
     return {"llm": llm_res, "embedding": emb_res}
+
+
+@router.post("/config/preview-query", dependencies=[Depends(require_admin)])
+async def api_preview_query_output(req: QueryOutputPreviewRequest) -> Dict[str, Any]:
+    override = req.model_dump(exclude={"question", "include_repealed"}, exclude_none=True)
+    return await preview_query_with_output_override(
+        settings.vault_path,
+        req.question.strip(),
+        override,
+        include_repealed=req.include_repealed,
+    )
+
+
+@router.post("/config/rollback-query-output", dependencies=[Depends(require_admin)])
+def api_rollback_query_output(req: ConfigRollbackRequest, request: Request) -> Dict[str, Any]:
+    res = rollback_query_output_config(snapshot_id=req.snapshot_id)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_rollback",
+        status="ok",
+        target="backend/.env",
+        detail=f"回退回答输出配置至快照 {res.get('rolled_back_to')} ({res.get('rolled_back_summary')})",
+    )
+    return res
+
+
+@router.post("/config/reset-query-output", dependencies=[Depends(require_admin)])
+def api_reset_query_output(request: Request) -> Dict[str, Any]:
+    res = reset_query_output_config()
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_reset",
+        status="ok",
+        target="backend/.env",
+        detail="恢复回答输出配置为系统出厂默认基线",
+    )
+    return res

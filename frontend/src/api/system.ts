@@ -25,4 +25,10 @@ export const systemApi = {
   updateConfig: (payload: Record<string, unknown>) =>
     http.post('/config', payload).then((r) => r.data),
   testModels: () => http.post('/test-models').then((r) => r.data),
+  previewQueryOutput: (payload: Record<string, unknown>) =>
+    http.post('/config/preview-query', payload).then((r) => r.data),
+  rollbackQueryOutput: (snapshot_id?: string) =>
+    http.post('/config/rollback-query-output', { snapshot_id: snapshot_id || null }).then((r) => r.data),
+  resetQueryOutput: () =>
+    http.post('/config/reset-query-output').then((r) => r.data),
 }

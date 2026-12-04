@@ -662,6 +662,11 @@ async def compile_raw_source(
 
     rebuild_index_md(vault_root)
     refresh_lightweight_index(vault_root, log_event=False)
+    try:
+        from app.services.query_service import clear_query_cache
+        clear_query_cache()
+    except Exception:
+        pass
     lint_report = run_structural_lint(vault_root)
 
     audit_report = build_compile_audit_report(

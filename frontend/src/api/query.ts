@@ -1,4 +1,5 @@
 import { http } from './http'
+import type { QueryFeedbackPayload } from '../types/domain'
 
 export interface StreamQueryCallbacks {
   onStatus?: (data: { stage: string; message: string }) => void
@@ -22,6 +23,11 @@ export const queryApi = {
         { headers: { 'X-RegWiki-Source': source } }
       )
       .then((r) => r.data),
+
+  submitQueryFeedback: (payload: QueryFeedbackPayload, source = 'portal') =>
+    http
+      .post('/query/feedback', payload, { headers: { 'X-RegWiki-Source': source } })
+      .then((r) => r.data as { ok: boolean; feedback_id: string; rating: 'up' | 'down' }),
 
   /**
    * Native SSE streaming query (POST /api/query/stream) with AbortController & optional bilingual parallel streaming.
@@ -65,6 +71,7 @@ export const queryApi = {
     let buffer = ''
 
     const dispatchBlock = (block: string) => {
+      if (signal?.aborted) return
       const lines = block.split(/\r?\n/)
       let eventName = 'message'
       const dataLines: string[] = []
@@ -82,6 +89,7 @@ export const queryApi = {
       } catch {
         return
       }
+      if (signal?.aborted) return
       if (eventName === 'status') {
         callbacks.onStatus?.(payload)
       } else if (eventName === 'meta') {
@@ -96,18 +104,26 @@ export const queryApi = {
       }
     }
 
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const blocks = buffer.split(/\r?\n\r?\n/)
-      buffer = blocks.pop() || ''
-      for (const block of blocks) {
-        if (block.trim()) dispatchBlock(block)
+    try {
+      while (true) {
+        if (signal?.aborted) break
+        const { value, done } = await reader.read()
+        if (done || signal?.aborted) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split(/\r?\n\r?\n/)
+        buffer = blocks.pop() || ''
+        for (const block of blocks) {
+          if (signal?.aborted) break
+          if (block.trim()) dispatchBlock(block)
+        }
       }
-    }
-    if (buffer.trim()) {
-      dispatchBlock(buffer)
+      if (!signal?.aborted && buffer.trim()) {
+        dispatchBlock(buffer)
+      }
+    } finally {
+      if (signal?.aborted) {
+        reader.cancel().catch(() => {})
+      }
     }
   },
 }

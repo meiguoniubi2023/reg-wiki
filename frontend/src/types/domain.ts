@@ -31,6 +31,24 @@ export interface DailyUsageInfo {
   circuit_open: boolean
 }
 
+export interface QueryStylePresetInfo {
+  id: string
+  name: string
+  tag: string
+  description: string
+  recommended_temperature: number
+  recommended_max_tokens: number
+  sample_preview: string
+}
+
+export interface OutputConfigHistoryItem {
+  snapshot_id: string
+  saved_at: string
+  note: string
+  summary: string
+  config: Record<string, any>
+}
+
 export interface AdminConfigInfo {
   llm_configured: boolean
   llm_key_source: string
@@ -52,6 +70,16 @@ export interface AdminConfigInfo {
   daily_token_budget: number
   audit_log_enabled?: boolean
   audit_retention_days?: number
+  query_style_preset?: string
+  query_temperature?: number
+  query_max_output_tokens?: number
+  query_nonsense_guard_enabled?: boolean
+  query_min_vector_sim?: number
+  query_refusal_message?: string
+  query_custom_rules?: string
+  query_style_presets?: QueryStylePresetInfo[]
+  default_output_config?: Record<string, any>
+  output_config_history?: OutputConfigHistoryItem[]
   daily_usage?: DailyUsageInfo
 }
 
@@ -74,6 +102,33 @@ export interface AuditSummaryKpis {
   total_downloads: number
   admin_actions: number
   admin_login_fails: number
+  feedback_up?: number
+  feedback_down?: number
+  feedback_satisfaction_rate?: number | null
+}
+
+export interface AuditFeedbackIssueItem {
+  id: string
+  ts: string
+  question: string
+  reason_tag: string
+  reason_label: string
+  comment: string
+  cited_titles: string[]
+  answer_preview: string
+  bilingual: boolean
+  client_ip: string
+  source: string
+}
+
+export interface QueryFeedbackPayload {
+  rating: 'up' | 'down'
+  question: string
+  answer_preview?: string
+  cited_titles?: string[]
+  bilingual?: boolean
+  reason_tag?: string
+  comment?: string
 }
 
 export interface AuditDailyTrendItem {
@@ -122,13 +177,15 @@ export interface AuditSummaryResponse {
   top_questions: AuditTopQuestionItem[]
   empty_hit_questions: AuditEmptyQuestionItem[]
   top_ips: AuditTopIpItem[]
+  feedback_reason_counts?: Record<string, number>
+  feedback_issues?: AuditFeedbackIssueItem[]
 }
 
 export interface AuditEventItem {
   ts: string
   date: string
   req_id: string
-  event_type: 'query' | 'raw_download' | 'admin_action' | string
+  event_type: 'query' | 'raw_download' | 'admin_action' | 'feedback' | string
   client_ip: string
   remote_ip: string
   source: string
@@ -152,6 +209,9 @@ export interface AuditEventItem {
   action?: string
   target?: string
   detail?: string
+  rating?: 'up' | 'down'
+  reason_tag?: string
+  comment?: string
 }
 
 export interface AuditEventsResponse {
@@ -294,6 +354,8 @@ export interface WikiPageMeta {
   subtype?: string | null
   aliases: string[]
   status: string
+  stale_source_updated?: boolean
+  stale_replaced_by?: string
   confidence: string
   contested: boolean
   sources: string[]

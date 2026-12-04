@@ -28,42 +28,54 @@
   <!-- =================================================================== -->
   <!-- MODE 2: 后台治理工作台 (流水线 / Raw / Wiki / 检索调试台 / 模型配置) -->
   <!-- =================================================================== -->
-  <el-container v-else style="height: 100vh;">
+  <el-container v-else class="admin-shell">
     <el-aside width="236px" class="app-aside">
       <div class="brand-box">
         <div class="brand-logo">法</div>
-        <div>
+        <div class="brand-text">
           <div class="brand-name">法规库管理后台</div>
           <div class="brand-sub">知识加工与质量维护</div>
         </div>
       </div>
 
-      <el-menu :default-active="adminTab" @select="onSelectAdminTab" style="border-right: none;">
-        <el-menu-item index="pipeline">
-          <el-icon><Operation /></el-icon>
-          <span>资料导入与生成</span>
-        </el-menu-item>
-        <el-menu-item index="raw">
-          <el-icon><FolderOpened /></el-icon>
-          <span>原始文件库</span>
-        </el-menu-item>
-        <el-menu-item index="wiki">
-          <el-icon><Reading /></el-icon>
-          <span>法规百科与质检</span>
-        </el-menu-item>
-        <el-menu-item index="query">
-          <el-icon><ChatDotRound /></el-icon>
-          <span>问答效果测试</span>
-        </el-menu-item>
-        <el-menu-item index="audit">
-          <el-icon><DataAnalysis /></el-icon>
-          <span>使用监控与审计</span>
-        </el-menu-item>
-        <el-menu-item index="settings">
-          <el-icon><Setting /></el-icon>
-          <span>系统与模型配置</span>
-        </el-menu-item>
-      </el-menu>
+      <div class="aside-menu-scroll">
+        <el-menu
+          :default-active="adminTab"
+          :collapse-transition="false"
+          class="admin-menu"
+          @select="onSelectAdminTab"
+        >
+          <el-menu-item index="pipeline">
+            <el-icon><Operation /></el-icon>
+            <span>资料导入与生成</span>
+          </el-menu-item>
+          <el-menu-item index="raw">
+            <el-icon><FolderOpened /></el-icon>
+            <span>原始文件库</span>
+          </el-menu-item>
+          <el-menu-item index="wiki">
+            <el-icon><Reading /></el-icon>
+            <span>法规百科与质检</span>
+          </el-menu-item>
+          <el-menu-item index="query">
+            <el-icon><ChatDotRound /></el-icon>
+            <span>问答效果测试</span>
+          </el-menu-item>
+          <el-menu-item index="audit">
+            <el-icon><DataAnalysis /></el-icon>
+            <span>使用监控与审计</span>
+          </el-menu-item>
+          <el-menu-item index="settings">
+            <el-icon class="settings-gear-icon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </el-icon>
+            <span>系统与模型配置</span>
+          </el-menu-item>
+        </el-menu>
+      </div>
 
       <div class="aside-stats" v-if="status">
         <div class="stat-row"><span>原始文件</span><strong>{{ status.raw_count }} 份</strong></div>
@@ -78,10 +90,10 @@
       </div>
     </el-aside>
 
-    <el-container>
+    <el-container class="admin-right-container">
       <el-header class="app-header">
-        <div style="font-size: 15px; font-weight: 600;">{{ adminHeaderTitle }}</div>
-        <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: #606266;">
+        <div class="header-title" :title="adminHeaderTitle">{{ adminHeaderTitle }}</div>
+        <div class="header-actions">
           <el-tag
             size="small"
             :type="status?.llm_configured ? 'success' : 'danger'"
@@ -173,6 +185,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import {
+  ChatDotRound,
+  DataAnalysis,
+  FolderOpened,
+  Operation,
+  Reading,
+} from '@element-plus/icons-vue'
 import { api } from './api'
 import { clearAdminToken, onAdminUnauthorized, setAdminToken } from './api/http'
 import { useVaultStatus } from './composables/useVaultStatus'
@@ -411,17 +430,30 @@ onUnmounted(() => {
 }
 
 /* Admin Workbench Shell */
+.admin-shell {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+.admin-right-container {
+  min-width: 0;
+  min-height: 0;
+}
 .app-aside {
   background: #ffffff;
   border-right: 1px solid #e4e7ed;
   display: flex;
   flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  flex-shrink: 0;
 }
 .brand-box {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px;
+  padding: 14px 16px;
   border-bottom: 1px solid #ebeef5;
 }
 .brand-logo {
@@ -434,12 +466,62 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
-.brand-name { font-size: 14px; font-weight: 700; }
-.brand-sub { font-size: 12px; color: #909399; }
+.brand-text {
+  min-width: 0;
+}
+.brand-name { font-size: 14px; font-weight: 700; white-space: nowrap; }
+.brand-sub { font-size: 12px; color: #909399; white-space: nowrap; }
+.aside-menu-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.aside-menu-scroll :deep(.el-menu) {
+  border-right: none;
+}
+.aside-menu-scroll :deep(.el-menu-item) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 48px;
+  line-height: 48px;
+  padding: 0 18px !important;
+  box-sizing: border-box;
+}
+/* 锚定在真实容器 .aside-menu-scroll 上（避开 ElMenu Transition 吞透传属性），并锁定图标尺寸防缩放丢帧 */
+.aside-menu-scroll :deep(.el-menu-item .el-icon) {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px;
+  min-height: 18px;
+  margin-right: 0 !important;
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+.aside-menu-scroll :deep(.el-menu-item .el-icon svg) {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex-shrink: 0;
+  shape-rendering: geometricPrecision;
+}
+.aside-menu-scroll :deep(.el-menu-item span) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .aside-stats {
-  margin-top: auto;
-  padding: 14px 16px;
+  flex-shrink: 0;
+  padding: 12px 16px;
   border-top: 1px solid #ebeef5;
   background: #fafcff;
   font-size: 12px;
@@ -454,7 +536,65 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 54px;
-  padding: 0 20px;
+  gap: 12px;
+  min-height: 54px;
+  height: auto !important;
+  padding: 8px 20px;
+  flex-shrink: 0;
+}
+.header-title {
+  font-size: 15px;
+  font-weight: 600;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #606266;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+@media (max-width: 1180px) {
+  .app-aside {
+    width: 204px !important;
+  }
+}
+@media (max-width: 860px) {
+  .app-header {
+    flex-wrap: wrap;
+  }
+  .header-title {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+}
+@media (max-width: 480px) {
+  .portal-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .portal-brand {
+    gap: 7px;
+    font-size: 14px;
+    min-width: 0;
+  }
+  .portal-nav {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .portal-corpus-badge {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+  .portal-admin-btn {
+    padding: 5px 9px;
+    font-size: 12px;
+  }
 }
 </style>

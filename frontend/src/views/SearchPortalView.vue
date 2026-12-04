@@ -29,7 +29,7 @@
           placeholder="输入业务问题、法规简称或条款号，例如：PPWR 第12条对应哪些合规义务？"
           @focus="inputFocused = true"
           @blur="inputFocused = false"
-          @keydown.enter="handleSearch()"
+          @keydown.enter="onInputEnter"
         />
         <button
           v-if="question.trim()"
@@ -249,14 +249,80 @@
           <el-skeleton v-else-if="streaming" :rows="5" animated style="margin: 12px 0;" />
         </template>
 
-        <!-- Quiet Footer Actions -->
+        <!-- Quiet Footer Actions + 👍/👎 Feedback Closed-Loop -->
         <div v-if="!streaming" class="quiet-actions">
-          <span>严格基于企业内部法规库生成，重大决策请复核法务意见</span>
-          <div style="display: flex; gap: 4px;">
+          <div class="quiet-feedback-group">
+            <template v-if="feedbackState === 'idle'">
+              <span class="feedback-prompt">回答有帮助吗？</span>
+              <button
+                type="button"
+                class="fb-btn fb-up"
+                :disabled="feedbackSubmitting"
+                @click="submitPositiveFeedback"
+              >
+                👍 有帮助
+              </button>
+              <button
+                type="button"
+                class="fb-btn fb-down"
+                :class="{ 'is-open': feedbackPanelOpen }"
+                :disabled="feedbackSubmitting"
+                @click="toggleCorrectionPanel"
+              >
+                👎 需纠错
+              </button>
+            </template>
+            <span v-else-if="feedbackState === 'up'" class="fb-done-pill is-up">
+              ✓ 感谢反馈，已记录本次检索质量
+            </span>
+            <span v-else class="fb-done-pill is-down">
+              ✓ 已提交纠错，管理员将在后台核实完善
+            </span>
+            <span class="quiet-disclaimer">严格基于企业内部法规库生成，重大决策请复核法务意见</span>
+          </div>
+          <div style="display: flex; gap: 4px; flex-shrink: 0;">
             <button class="quiet-btn" @click="copyAnswer">
               {{ isBilingualResult ? '复制双语全文' : '复制结论' }}
             </button>
             <button class="quiet-btn" @click="resetToHome">清空结果</button>
+          </div>
+        </div>
+
+        <!-- Compact Inline Correction Micro-Card (Expands cleanly only when user clicks 👎) -->
+        <div v-if="!streaming && feedbackPanelOpen && feedbackState === 'idle'" class="feedback-drawer-card">
+          <div class="fb-card-head">
+            <span class="fb-card-title">反馈这条回答的问题（将同步至管理员纠错看板）</span>
+            <button type="button" class="fb-card-close" @click="feedbackPanelOpen = false">×</button>
+          </div>
+          <div class="fb-reason-row">
+            <button
+              v-for="opt in feedbackReasonOptions"
+              :key="opt.value"
+              type="button"
+              class="fb-reason-chip"
+              :class="{ active: feedbackReason === opt.value }"
+              @click="feedbackReason = feedbackReason === opt.value ? '' : opt.value"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+          <div class="fb-comment-row">
+            <input
+              v-model="feedbackComment"
+              type="text"
+              maxlength="300"
+              class="fb-comment-input"
+              placeholder="可选：补充说明遗漏的条款号、法规名称或具体偏差（最多 300 字）"
+              @keydown.enter.prevent="submitCorrectionFeedback"
+            />
+            <button
+              type="button"
+              class="fb-submit-btn"
+              :disabled="feedbackSubmitting"
+              @click="submitCorrectionFeedback"
+            >
+              {{ feedbackSubmitting ? '提交中...' : '提交纠错' }}
+            </button>
           </div>
         </div>
       </section>
@@ -456,6 +522,97 @@ const statusText = ref('正在检索企业内部法规库并核对原件条款..
 const errorMsg = ref('')
 const result = ref<any>(null)
 let activeAbortController: AbortController | null = null
+let activeSearchSeq = 0
+
+// 👍/👎 回答反馈与纠错状态
+const feedbackState = ref<'idle' | 'up' | 'down'>('idle')
+const feedbackPanelOpen = ref(false)
+const feedbackReason = ref('')
+const feedbackComment = ref('')
+const feedbackSubmitting = ref(false)
+const feedbackReasonOptions = [
+  { value: 'missing_clause', label: '遗漏条款/义务' },
+  { value: 'inaccurate', label: '解读有偏差' },
+  { value: 'outdated', label: '法规已过时' },
+  { value: 'irrelevant', label: '答非所问' },
+]
+
+function stripMarkdownForSummary(md: string, maxChars = 360): string {
+  const clean = (md || '')
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/[#>*`_|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return clean.length > maxChars ? clean.slice(0, maxChars) : clean
+}
+
+function resetFeedbackState() {
+  feedbackState.value = 'idle'
+  feedbackPanelOpen.value = false
+  feedbackReason.value = ''
+  feedbackComment.value = ''
+  feedbackSubmitting.value = false
+}
+
+function toggleCorrectionPanel() {
+  feedbackPanelOpen.value = !feedbackPanelOpen.value
+}
+
+async function submitPositiveFeedback() {
+  if (feedbackSubmitting.value || feedbackState.value !== 'idle' || !result.value) return
+  feedbackSubmitting.value = true
+  try {
+    const citedTitles = (result.value.cited_pages || [])
+      .map((p: any) => String(p?.title || '').trim())
+      .filter(Boolean)
+      .slice(0, 8)
+    await api.submitQueryFeedback({
+      rating: 'up',
+      question: activeQuery.value || result.value.question || question.value,
+      answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
+      cited_titles: citedTitles,
+      bilingual: Boolean(result.value.bilingual),
+    })
+    feedbackState.value = 'up'
+    feedbackPanelOpen.value = false
+  } catch (e: any) {
+    ElMessage.error(e?.message || '反馈提交失败，请稍后重试')
+  } finally {
+    feedbackSubmitting.value = false
+  }
+}
+
+async function submitCorrectionFeedback() {
+  if (feedbackSubmitting.value || feedbackState.value !== 'idle' || !result.value) return
+  if (!feedbackReason.value && !feedbackComment.value.trim()) {
+    ElMessage.warning('请至少选择一个问题原因，或在输入框中简要说明纠错内容')
+    return
+  }
+  feedbackSubmitting.value = true
+  try {
+    const citedTitles = (result.value.cited_pages || [])
+      .map((p: any) => String(p?.title || '').trim())
+      .filter(Boolean)
+      .slice(0, 8)
+    await api.submitQueryFeedback({
+      rating: 'down',
+      question: activeQuery.value || result.value.question || question.value,
+      answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
+      cited_titles: citedTitles,
+      bilingual: Boolean(result.value.bilingual),
+      reason_tag: feedbackReason.value || 'other',
+      comment: feedbackComment.value.trim().slice(0, 300),
+    })
+    feedbackState.value = 'down'
+    feedbackPanelOpen.value = false
+    ElMessage.success('感谢纠错，已同步至管理员质量看板')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '纠错提交失败，请稍后重试')
+  } finally {
+    feedbackSubmitting.value = false
+  }
+}
 
 const drawerVisible = ref(false)
 const drawerLoading = ref(false)
@@ -697,12 +854,23 @@ function clearInput() {
 }
 
 function stopStreaming() {
+  activeSearchSeq += 1
   if (activeAbortController) {
     activeAbortController.abort()
     activeAbortController = null
   }
   loading.value = false
   streaming.value = false
+}
+
+function onInputEnter(e: KeyboardEvent) {
+  if (e && (e.isComposing || e.keyCode === 229)) return
+  const q = question.value.trim()
+  // 若正在检索完全相同的当前问题，避免误按回车重复中断重搜；修改问题后回车则平滑切换为新检索
+  if ((loading.value || streaming.value) && q && q === activeQuery.value) {
+    return
+  }
+  handleSearch()
 }
 
 function resetToHome() {
@@ -713,6 +881,7 @@ function resetToHome() {
   errorMsg.value = ''
   hoveredCiteIdx.value = null
   drawerVisible.value = false
+  resetFeedbackState()
 }
 
 function runChip(text: string) {
@@ -729,8 +898,9 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
   const useBilingual = overrideBilingual !== undefined ? overrideBilingual : bilingualMode.value
   bilingualMode.value = useBilingual
 
-  // 取消前一次尚未结束的流式请求
+  // 取消前一次尚未结束的流式请求，并递增请求代际编号防止旧请求 finally 覆盖新状态
   stopStreaming()
+  const reqSeq = ++activeSearchSeq
   const controller = new AbortController()
   activeAbortController = controller
 
@@ -744,6 +914,7 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
   result.value = null
   hoveredCiteIdx.value = null
   drawerVisible.value = false
+  resetFeedbackState()
 
   try {
     await api.queryWikiStream(
@@ -751,9 +922,11 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
       false,
       {
         onStatus: (s) => {
+          if (reqSeq !== activeSearchSeq) return
           if (s.message) statusText.value = s.message
         },
         onMeta: (meta) => {
+          if (reqSeq !== activeSearchSeq) return
           loading.value = false
           const prevAnswer = result.value?.answer || ''
           const prevAnswerEn = result.value?.answer_en || ''
@@ -767,6 +940,7 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
           }
         },
         onDelta: (chunk, lang) => {
+          if (reqSeq !== activeSearchSeq) return
           if (!result.value) {
             result.value = {
               bilingual: useBilingual,
@@ -784,11 +958,13 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
           }
         },
         onDone: (finalData) => {
+          if (reqSeq !== activeSearchSeq) return
           result.value = finalData
           streaming.value = false
           loading.value = false
         },
         onError: (msg) => {
+          if (reqSeq !== activeSearchSeq) return
           errorMsg.value = msg || '检索服务调用失败，请检查后端运行状态与模型额度'
           streaming.value = false
           loading.value = false
@@ -798,15 +974,19 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
       useBilingual
     )
   } catch (err: any) {
+    if (reqSeq !== activeSearchSeq) return
     if (err?.name !== 'AbortError') {
       errorMsg.value = err?.message || '检索服务调用失败，请检查后端运行状态与模型额度'
     }
   } finally {
-    if (activeAbortController === controller) {
-      activeAbortController = null
+    // 严格仅由当前活跃代际请求收尾，绝不允许已中止的旧请求把新请求的 loading/streaming 置为 false！
+    if (reqSeq === activeSearchSeq) {
+      if (activeAbortController === controller) {
+        activeAbortController = null
+      }
+      loading.value = false
+      streaming.value = false
     }
-    loading.value = false
-    streaming.value = false
   }
 }
 
@@ -1026,6 +1206,7 @@ defineExpose({ resetToHome })
 
 <style scoped>
 .portal-page {
+  box-sizing: border-box;
   max-width: 820px;
   width: 100%;
   margin: 0 auto;
@@ -1322,12 +1503,29 @@ defineExpose({ resetToHome })
 .dot-green { background: #10b981; }
 .dot-indigo { background: #6366f1; }
 
+@media (max-width: 780px) {
+  .search-bar { padding: 6px 6px 6px 14px; gap: 6px; }
+  .search-btn { padding: 8px 14px; font-size: 12.5px; }
+  .search-btn-bilingual { padding: 7px 10px; font-size: 12px; }
+}
 @media (max-width: 640px) {
+  .portal-page { padding: 5vh 14px 48px; }
+  .portal-page.has-result { padding: 14px 12px 48px; }
   .hero-title { font-size: 26px; }
   .scenario-grid { grid-template-columns: 1fr; }
-  .search-btn { padding: 8px 13px; font-size: 12.5px; }
-  .search-btn-bilingual { padding: 7px 10px; font-size: 12px; }
+  .search-bar { border-radius: 18px; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+  .search-input { flex: 1 1 180px; font-size: 14px; }
+  .search-btn-group { margin-left: auto; }
+  .search-btn { padding: 7px 13px; font-size: 12.5px; }
+  .search-btn-bilingual { padding: 6px 10px; font-size: 12px; }
   .bi-badge { display: none; }
+  .result-area { padding: 14px 12px; border-radius: 12px; }
+  .bilingual-pane { padding: 12px 12px 14px; }
+  .quiet-actions { flex-wrap: wrap; gap: 8px; }
+}
+@media (max-height: 620px) {
+  .search-shell { position: static; }
+  .result-side-rail { position: static; max-height: none; overflow: visible; }
 }
 .prose.is-streaming::after {
   content: '▍';
@@ -2018,5 +2216,162 @@ defineExpose({ resetToHome })
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* 👍/👎 Feedback Bar & Inline Correction Micro-Card */
+.quiet-feedback-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.feedback-prompt {
+  font-size: 12px;
+  color: #475569;
+  font-weight: 500;
+}
+.fb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.fb-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.fb-btn.fb-up:hover {
+  border-color: #10b981;
+  color: #047857;
+  background: #ecfdf5;
+}
+.fb-btn.fb-down:hover,
+.fb-btn.fb-down.is-open {
+  border-color: #f59e0b;
+  color: #b45309;
+  background: #fffbeb;
+}
+.fb-done-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.fb-done-pill.is-up {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.fb-done-pill.is-down {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.quiet-disclaimer {
+  font-size: 12px;
+  color: #94a3b8;
+}
+.feedback-drawer-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+.fb-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.fb-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #92400e;
+}
+.fb-card-close {
+  border: none;
+  background: transparent;
+  font-size: 16px;
+  color: #b45309;
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
+}
+.fb-reason-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.fb-reason-chip {
+  border: 1px solid #fcd34d;
+  background: #ffffff;
+  color: #78350f;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.fb-reason-chip:hover {
+  background: #fef3c7;
+}
+.fb-reason-chip.active {
+  background: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+  font-weight: 500;
+}
+.fb-comment-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.fb-comment-input {
+  flex: 1;
+  min-width: 220px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #fcd34d;
+  background: #ffffff;
+  font-size: 12.5px;
+  color: #1f2937;
+  outline: none;
+}
+.fb-comment-input:focus {
+  border-color: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.14);
+}
+.fb-submit-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: none;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease;
+  flex-shrink: 0;
+}
+.fb-submit-btn:hover:not(:disabled) {
+  background: #b45309;
+}
+.fb-submit-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 </style>

@@ -1,211 +1,757 @@
 <template>
-  <div class="settings-wrap" v-loading="loading">
-    <!-- Live Quota & Daily Usage Monitor Card -->
-    <el-card shadow="never" class="mb-16">
-      <template #header>
-        <div class="flex-between">
-          <span class="card-title">今日容量与模型用量监控 ({{ usage?.date || '今日' }})</span>
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <el-tag v-if="usage?.circuit_open" type="danger" size="small" effect="dark">
-              ⚠ 今日额度已触发熔断
-            </el-tag>
-            <el-tag v-else type="success" size="small" effect="plain">
-              运行正常
-            </el-tag>
-            <el-button size="small" @click="loadConfig">刷新用量</el-button>
-          </div>
-        </div>
-      </template>
-
-      <div class="usage-grid">
-        <div class="usage-box">
-          <div class="usage-label">原始文档容量</div>
-          <div class="usage-val">
-            <strong>{{ status?.raw_count ?? 0 }}</strong>
-            <span>/ {{ form.max_raw_docs > 0 ? `${form.max_raw_docs} 份` : '不限' }}</span>
-          </div>
-          <el-progress
-            v-if="form.max_raw_docs > 0"
-            :percentage="calcPct(status?.raw_count ?? 0, form.max_raw_docs)"
-            :status="calcProgressStatus(status?.raw_count ?? 0, form.max_raw_docs)"
-            :stroke-width="6"
-            :show-text="false"
-          />
-        </div>
-
-        <div class="usage-box">
-          <div class="usage-label">今日模型调用次数</div>
-          <div class="usage-val">
-            <strong>{{ usage?.calls ?? 0 }}</strong>
-            <span>/ {{ form.daily_llm_call_limit > 0 ? `${form.daily_llm_call_limit} 次` : '不限' }}</span>
-          </div>
-          <el-progress
-            v-if="form.daily_llm_call_limit > 0"
-            :percentage="calcPct(usage?.calls ?? 0, form.daily_llm_call_limit)"
-            :status="calcProgressStatus(usage?.calls ?? 0, form.daily_llm_call_limit)"
-            :stroke-width="6"
-            :show-text="false"
-          />
-        </div>
-
-        <div class="usage-box">
-          <div class="usage-label">今日估算 Token 消耗</div>
-          <div class="usage-val">
-            <strong>{{ formatNum(usage?.estimated_tokens ?? 0) }}</strong>
-            <span>/ {{ form.daily_token_budget > 0 ? formatNum(form.daily_token_budget) : '不限' }}</span>
-          </div>
-          <el-progress
-            v-if="form.daily_token_budget > 0"
-            :percentage="calcPct(usage?.estimated_tokens ?? 0, form.daily_token_budget)"
-            :status="calcProgressStatus(usage?.estimated_tokens ?? 0, form.daily_token_budget)"
-            :stroke-width="6"
-            :show-text="false"
-          />
-        </div>
-
-        <div class="usage-box">
-          <div class="usage-label">当前问答并发</div>
-          <div class="usage-val">
-            <strong>{{ usage?.active_concurrency ?? 0 }}</strong>
-            <span>/ {{ form.max_concurrent_llm_queries > 0 ? `${form.max_concurrent_llm_queries} 并发` : '不限' }}</span>
-          </div>
-          <div class="usage-sub">
-            问答 {{ usage?.by_category?.query ?? 0 }} 次 · 编译 {{ usage?.by_category?.compile ?? 0 }} 次
-          </div>
-        </div>
+  <div class="settings-console" v-loading="loading">
+    <!-- 1. Sticky Compact Command Bar (1-Line Live Health + Single Global Save + Dirty State) -->
+    <div class="command-bar">
+      <div class="cmd-health">
+        <span class="health-pill" :class="usage?.circuit_open ? 'is-danger' : 'is-ok'">
+          <span class="pill-dot" />
+          {{ usage?.circuit_open ? '今日额度已熔断' : '运行正常' }}
+        </span>
+        <span class="health-metric">
+          <span class="m-k">模型</span>
+          <strong :class="configInfo?.llm_configured ? 'text-ok' : 'text-warn'">
+            {{ configInfo?.llm_configured ? '已就绪' : '待配密钥' }}
+          </strong>
+        </span>
+        <span class="health-sep" />
+        <span class="health-metric">
+          <span class="m-k">原件</span>
+          <strong>{{ status?.raw_count ?? 0 }}</strong>
+          <span class="m-sub">/ {{ form.max_raw_docs > 0 ? form.max_raw_docs : '∞' }}</span>
+        </span>
+        <span class="health-sep" />
+        <span class="health-metric">
+          <span class="m-k">今日调用</span>
+          <strong>{{ usage?.calls ?? 0 }}</strong>
+          <span class="m-sub">/ {{ form.daily_llm_call_limit > 0 ? form.daily_llm_call_limit : '∞' }}</span>
+        </span>
+        <span class="health-sep" />
+        <span class="health-metric">
+          <span class="m-k">回答风格</span>
+          <strong>{{ activePreset?.name || form.query_style_preset }}</strong>
+        </span>
       </div>
-    </el-card>
 
-    <!-- Main Configuration Form (Hot-Reloaded & Persisted to backend/.env) -->
-    <el-card shadow="never">
-      <template #header>
-        <div class="flex-between">
-          <span class="card-title">系统与 AI 模型配置（仅运维可见 · 保存后免重启实时生效）</span>
-          <el-button type="success" size="small" :loading="testing" @click="handleTest">
-            测试模型连通性
-          </el-button>
-        </div>
-      </template>
-
-      <!-- Security Notice: strictly OS environment variable, zero plaintext key storage -->
-      <el-alert
-        :type="configInfo?.llm_configured ? 'success' : 'warning'"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 18px;"
-      >
-        <template #title>
-          密钥安全托管：自动从系统环境变量读取（不存入代码、配置文件或前端接口）
+      <div class="cmd-actions">
+        <template v-if="totalDirtyCount > 0">
+          <span class="dirty-badge">
+            <span class="dirty-dot" />
+            有 {{ totalDirtyCount }} 项未保存
+          </span>
+          <el-button size="small" @click="discardChanges">放弃修改</el-button>
         </template>
-        <div style="font-size: 12px; margin-top: 4px;">
-          当前状态：
-          问答引擎（<strong>{{ configInfo?.llm_key_source || '检测中...' }}</strong>） /
-          语义向量（<strong>{{ configInfo?.embedding_key_source || '检测中...' }}</strong>）
-        </div>
-      </el-alert>
-
-      <el-form :model="form" label-width="180px" size="default">
-        <el-divider content-position="left">问答与百科生成引擎</el-divider>
-        <el-form-item label="接口地址">
-          <el-input v-model="form.llm_base_url" placeholder="请输入对话模型接口地址 (URL)" />
-        </el-form-item>
-        <el-form-item label="模型标识">
-          <el-input v-model="form.llm_model" placeholder="请输入问答模型标识 (Model ID)" />
-        </el-form-item>
-
-        <el-divider content-position="left">语义检索向量引擎（可选）</el-divider>
-        <el-form-item label="接口地址">
-          <el-input v-model="form.embedding_base_url" placeholder="请输入向量模型接口地址 (URL)" />
-        </el-form-item>
-        <el-form-item label="模型标识">
-          <el-input v-model="form.embedding_model" placeholder="请输入语义向量模型标识 (Model ID)" />
-        </el-form-item>
-
-        <el-divider content-position="left">回答参考容量</el-divider>
-        <el-form-item label="单次参考字数上限">
-          <el-input-number v-model="form.token_budget" :min="2000" :max="64000" :step="1000" />
-          <span class="field-hint">每次问答送给模型的内部法规参考上下文预算（Tokens）</span>
-        </el-form-item>
-
-        <el-divider content-position="left">文档容量与上传限额（填 0 表示不限制）</el-divider>
-        <el-form-item label="原始文档总上限 (份)">
-          <el-input-number v-model="form.max_raw_docs" :min="0" :max="100000" :step="10" />
-          <span class="field-hint">同 SHA256 重复上传自动去重，不占用新配额</span>
-        </el-form-item>
-        <el-form-item label="单次批量上传上限 (份)">
-          <el-input-number v-model="form.max_upload_batch" :min="0" :max="500" :step="5" />
-        </el-form-item>
-        <el-form-item label="单文件体积上限 (MB)">
-          <el-input-number v-model="form.max_upload_file_mb" :min="0" :max="500" :step="10" />
-        </el-form-item>
-
-        <el-divider content-position="left">防刷限流与每日 Token 熔断保护（填 0 表示不限制）</el-divider>
-        <el-form-item label="单次提问最大字数">
-          <el-input-number v-model="form.max_question_chars" :min="0" :max="10000" :step="100" />
-          <span class="field-hint">防止粘贴超长文本灌入消耗大量 Token</span>
-        </el-form-item>
-        <el-form-item label="单 IP 每分钟问答上限">
-          <el-input-number v-model="form.rate_limit_query_per_min" :min="0" :max="1000" :step="2" />
-          <span class="field-hint">命中 10 分钟热点缓存的问答 0 消耗，不计入限流</span>
-        </el-form-item>
-        <el-form-item label="单 IP 每小时问答上限">
-          <el-input-number v-model="form.rate_limit_query_per_hour" :min="0" :max="50000" :step="10" />
-        </el-form-item>
-        <el-form-item label="全站问答最大并发数">
-          <el-input-number v-model="form.max_concurrent_llm_queries" :min="0" :max="200" :step="1" />
-          <span class="field-hint">保护上游模型网关免受瞬时并发洪峰冲击</span>
-        </el-form-item>
-        <el-form-item label="全站每日调用次数熔断">
-          <el-input-number v-model="form.daily_llm_call_limit" :min="0" :max="1000000" :step="100" />
-          <span class="field-hint">含问答与编译，达到上限自动熔断停止外调</span>
-        </el-form-item>
-        <el-form-item label="全站每日 Token 预算熔断">
-          <el-input-number v-model="form.daily_token_budget" :min="0" :max="1000000000" :step="100000" />
-          <span class="field-hint">估算值，按日持久化存盘，重启不丢失当日累计</span>
-        </el-form-item>
-
-        <el-divider content-position="left">使用监控与搜索审计日志（存 vault/.audit/）</el-divider>
-        <el-form-item label="开启使用审计记录">
-          <el-switch v-model="form.audit_log_enabled" />
-          <span class="field-hint">记录用户搜索提问、IP、命中情况、原件下载与后台操作</span>
-        </el-form-item>
-        <el-form-item label="日志保留天数">
-          <el-input-number v-model="form.audit_retention_days" :min="0" :max="3650" :step="30" />
-          <span class="field-hint">超过天数自动滚动清理旧日志；填 0 表示永久保留</span>
-        </el-form-item>
-
-        <el-form-item>
-          <el-button type="primary" :loading="saving" @click="handleSave">保存配置并立即生效</el-button>
-        </el-form-item>
-      </el-form>
-
-      <div v-if="testRes" style="margin-top: 16px; display: flex; flex-direction: column; gap: 10px;">
-        <el-alert
-          :type="testRes.llm.ok ? 'success' : 'error'"
-          :closable="false"
-          :title="`问答/编译引擎：${testRes.llm.message}`"
-        />
-        <el-alert
-          :type="testRes.embedding.ok ? 'success' : 'warning'"
-          :closable="false"
-          :title="`语义向量引擎：${testRes.embedding.message}`"
-        />
+        <el-button
+          :type="totalDirtyCount > 0 ? 'primary' : 'default'"
+          size="small"
+          :loading="saving"
+          @click="handleSave"
+        >
+          {{ totalDirtyCount > 0 ? '保存并立即生效' : '保存配置' }}
+        </el-button>
       </div>
-    </el-card>
+    </div>
+
+    <!-- 2. Focused 4-Tab Segmented Navigation -->
+    <div class="tab-nav-wrap" role="tablist" aria-label="系统配置分组">
+      <button
+        v-for="tab in navTabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.id"
+        class="tab-nav-btn"
+        :class="{ 'is-active': activeTab === tab.id }"
+        @click="activeTab = tab.id"
+      >
+        <span class="tab-icon" aria-hidden="true">{{ tab.icon }}</span>
+        <span class="tab-label">{{ tab.label }}</span>
+        <span v-if="dirtyCountByTab[tab.id] > 0" class="tab-dirty-dot" :title="`该分组有 ${dirtyCountByTab[tab.id]} 项未保存修改`" />
+      </button>
+    </div>
+
+    <!-- 3. Single-Screen Focused Content Area -->
+    <el-form :model="form" label-position="top" size="default" class="settings-form-root">
+      <!-- ==================== TAB 1: AI 模型与接入 ==================== -->
+      <div v-show="activeTab === 'models'" class="tab-panel">
+        <!-- Compact 1-Line Secret Custody Strip -->
+        <div class="key-strip" :class="configInfo?.llm_configured ? 'is-ok' : 'is-warn'">
+          <div class="key-strip-left">
+            <span class="key-badge">{{ configInfo?.llm_configured ? '✓ 密钥托管正常' : '⚠ 未检测到密钥' }}</span>
+            <span class="key-detail">
+              问答：<strong>{{ configInfo?.llm_key_source || '检测中...' }}</strong>
+              <span class="key-sep">·</span>
+              向量：<strong>{{ configInfo?.embedding_key_source || '检测中...' }}</strong>
+            </span>
+          </div>
+          <el-tooltip
+            content="API Key 严格从系统环境变量（LLM_API_KEY / EMBEDDING_API_KEY / ARK_API_KEY）动态读取，永不落盘至 .env 或前端。跨厂商换模型需更新环境变量并重启服务。"
+            placement="top"
+          >
+            <span class="info-trigger">环境变量说明 ?</span>
+          </el-tooltip>
+        </div>
+
+        <div class="two-col-grid">
+          <!-- Left Card: Dialogue / Compile Engine -->
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <div class="card-head-title">
+                  <span class="card-title">问答与百科生成引擎</span>
+                  <el-tag size="small" type="primary" effect="plain">核心必填</el-tag>
+                </div>
+                <el-tooltip
+                  content="标准 OpenAI 兼容网关请写至 /chat/completions 结尾；仅填根路径时默认拼接 /responses 走 Responses API。"
+                  placement="top"
+                >
+                  <span class="info-trigger">协议说明 ?</span>
+                </el-tooltip>
+              </div>
+            </template>
+
+            <el-form-item label="接口地址 (LLM_BASE_URL)">
+              <el-input v-model="form.llm_base_url" placeholder="例如：https://api.example.com/v1/chat/completions" />
+              <div class="short-hint">标准 OpenAI 兼容网关请以 <code>/chat/completions</code> 结尾</div>
+            </el-form-item>
+
+            <el-form-item label="模型标识 (LLM_MODEL)">
+              <el-input v-model="form.llm_model" placeholder="请输入对话与编译模型标识 (Model ID)" />
+            </el-form-item>
+
+            <el-form-item label="单次问答参考上下文预算 (Tokens)" class="mb-0">
+              <div class="inline-field">
+                <el-input-number v-model="form.token_budget" :min="2000" :max="64000" :step="1000" />
+                <span class="short-hint">单次送入模型的法规正文参考上限</span>
+              </div>
+            </el-form-item>
+          </el-card>
+
+          <!-- Right Card: Optional Semantic Embedding Engine -->
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <div class="card-head-title">
+                  <span class="card-title">语义检索向量引擎</span>
+                  <el-tag size="small" type="info" effect="plain">可选增强</el-tag>
+                </div>
+                <el-tooltip
+                  content="标准 OpenAI 兼容向量接口请写至 /embeddings 结尾；仅填根路径默认走 /embeddings/multimodal。更换不同向量模型保存后，到知识库点一次「刷新搜索索引」即自动全量重算。"
+                  placement="top"
+                >
+                  <span class="info-trigger">换模型说明 ?</span>
+                </el-tooltip>
+              </div>
+            </template>
+
+            <el-form-item label="接口地址 (EMBEDDING_BASE_URL)">
+              <el-input v-model="form.embedding_base_url" placeholder="留空则自动降级为 BM25 + 关联图检索" />
+              <div class="short-hint">标准 OpenAI 兼容接口请以 <code>/embeddings</code> 结尾</div>
+            </el-form-item>
+
+            <el-form-item label="模型标识 (EMBEDDING_MODEL)" class="mb-0">
+              <el-input v-model="form.embedding_model" placeholder="请输入语义向量模型标识 (Model ID)" />
+              <div class="short-hint">更换模型后点击「刷新搜索索引」自动识别并全量重算，无需删缓存</div>
+            </el-form-item>
+          </el-card>
+        </div>
+
+        <!-- Dedicated Single Model Connectivity Diagnostic Card -->
+        <el-card shadow="never" class="clean-card mt-14">
+          <div class="diag-bar">
+            <div>
+              <div class="card-title">模型连通性实时探测</div>
+              <div class="short-hint" style="margin-top: 2px;">
+                先保存最新地址与模型标识，再发起实测；将同步检测对话模型与向量模型（含向量维度）。
+              </div>
+            </div>
+            <el-button type="success" plain :loading="testing" @click="handleTest">
+              测试模型连通性
+            </el-button>
+          </div>
+
+          <div v-if="testRes" class="two-col-grid mt-12">
+            <el-alert
+              :type="testRes.llm.ok ? 'success' : 'error'"
+              :closable="false"
+              show-icon
+              :title="`问答 / 编译引擎：${testRes.llm.message}`"
+            />
+            <el-alert
+              :type="testRes.embedding.ok ? 'success' : 'warning'"
+              :closable="false"
+              show-icon
+              :title="`语义向量引擎：${testRes.embedding.message}`"
+            />
+          </div>
+        </el-card>
+      </div>
+
+      <!-- ==================== TAB 2: 回答风格与防乱答 ==================== -->
+      <div v-show="activeTab === 'output'" class="tab-panel">
+        <!-- Focused Output Control Toolbar + Collapsible Hard Guardrails -->
+        <el-card shadow="never" class="clean-card mb-14">
+          <div class="output-toolbar">
+            <div class="guard-shield-summary">
+              <span class="shield-badge">🛡 核心合规底线已锁死</span>
+              <span class="short-hint">内部唯一依据 · 禁编造 · 强制蓝字溯源 · 废止过滤 · 双语 1:1 对齐</span>
+              <el-button link type="primary" size="small" @click="showGuardDetails = !showGuardDetails">
+                {{ showGuardDetails ? '收起' : '查看详情' }}
+              </el-button>
+            </div>
+
+            <div class="tool-btn-row">
+              <el-button type="primary" plain size="small" @click="openPreviewDialog">
+                沙箱试问预览
+              </el-button>
+
+              <el-dropdown
+                v-if="outputHistory.length > 0"
+                trigger="click"
+                @command="handleRollbackSnapshot"
+              >
+                <el-button size="small" type="warning" plain :loading="rollingBack">
+                  撤销至上一版 ({{ outputHistory.length }}) ▾
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item
+                      v-for="(snap, idx) in outputHistory"
+                      :key="snap.snapshot_id"
+                      :command="snap.snapshot_id"
+                    >
+                      <div class="hist-item">
+                        <div class="hist-head">
+                          <strong>{{ idx === 0 ? '上一版' : `历史 #${idx + 1}` }}</strong>
+                          <span>{{ snap.saved_at }}</span>
+                        </div>
+                        <div class="hist-sub">{{ snap.summary }}</div>
+                      </div>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+
+              <el-button size="small" type="danger" plain :loading="resetting" @click="handleResetOutputDefaults">
+                恢复系统默认
+              </el-button>
+            </div>
+          </div>
+
+          <div v-if="showGuardDetails" class="guard-details-box">
+            后端将 System Prompt 硬拆为「不可篡改的核心合规铁律段」与「下方可调表达层」：无论预设或补充规则如何修改，系统始终强制仅依据内部法规库与原始台账作答、保留 <code>[[资料标题]]</code> 精确溯源并自动剥离死链、过滤废止法规并保持双语 <code>[[CITE_N]]</code> 镜像对齐。
+          </div>
+
+          <!-- 5 Curated Enterprise Presets -->
+          <div class="section-row-head mt-14">
+            <span class="sub-heading">场景风格预设（推荐直接选用预设）</span>
+            <div class="section-row-ops" v-if="activePreset">
+              <el-button link type="primary" size="small" @click="applyPresetRecommendedParams">
+                套用推荐参数 (temp={{ activePreset.recommended_temperature }}, max={{ activePreset.recommended_max_tokens }})
+              </el-button>
+              <el-button link type="info" size="small" @click="showSamplePreview = !showSamplePreview">
+                {{ showSamplePreview ? '收起效果样例' : '查看「' + activePreset.name + '」样例 ▾' }}
+              </el-button>
+            </div>
+          </div>
+
+          <div class="preset-grid">
+            <button
+              v-for="preset in stylePresets"
+              :key="preset.id"
+              type="button"
+              class="preset-card"
+              :class="{ 'is-active': form.query_style_preset === preset.id }"
+              @click="selectPreset(preset)"
+            >
+              <div class="preset-card-top">
+                <strong class="preset-name">{{ preset.name }}</strong>
+                <span class="preset-tag">
+                  {{ form.query_style_preset === preset.id ? '✓ 当前' : preset.tag }}
+                </span>
+              </div>
+              <div class="preset-desc">{{ preset.description }}</div>
+            </button>
+          </div>
+
+          <div v-if="activePreset && showSamplePreview" class="preset-sample-drawer">
+            <div class="sample-drawer-cap">
+              「{{ activePreset.name }}」静态排版样例（点击右上角「沙箱试问预览」可用真实法规库实测）
+            </div>
+            <div
+              class="markdown-body preset-sample-body"
+              v-html="renderWikiMarkdown(activePreset.sample_preview)"
+            />
+          </div>
+        </el-card>
+
+        <!-- Balanced 2-Column Bounded Controls -->
+        <div class="two-col-grid">
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <span class="card-title">程序硬门禁与拒答文案</span>
+                <span class="card-meta">0 Token 确定性拦截</span>
+              </div>
+            </template>
+
+            <el-form-item>
+              <template #label>
+                <span class="label-with-tip">
+                  无意义 / 乱码输入前置拦截
+                  <el-tooltip
+                    content="自动拦截 666666、???、aaaaaa、123456 等无义输入（0 LLM 调用、不扣每日预算、0 无关引用）；自动放行 PPWR、PFAS、第12条、2025/40 等有效短词。"
+                    placement="top"
+                  >
+                    <span class="q-mark">?</span>
+                  </el-tooltip>
+                </span>
+              </template>
+              <div class="switch-inline">
+                <el-switch v-model="form.query_nonsense_guard_enabled" />
+                <span class="switch-label">
+                  {{ form.query_nonsense_guard_enabled ? '已开启（拦截乱码，放行短法规词）' : '已关闭' }}
+                </span>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="向量相关性最低门槛（0.25 ~ 0.65）">
+              <div class="slider-row">
+                <el-slider
+                  v-model="form.query_min_vector_sim"
+                  :min="0.25"
+                  :max="0.65"
+                  :step="0.01"
+                  style="flex: 1; min-width: 120px;"
+                />
+                <el-input-number
+                  v-model="form.query_min_vector_sim"
+                  :min="0.25"
+                  :max="0.65"
+                  :step="0.02"
+                  :precision="2"
+                  size="small"
+                  style="width: 102px;"
+                />
+              </div>
+              <div class="pill-row">
+                <button type="button" class="mini-pill" :class="{ active: form.query_min_vector_sim === 0.25 }" @click="form.query_min_vector_sim = 0.25">宽松 0.25</button>
+                <button type="button" class="mini-pill" :class="{ active: form.query_min_vector_sim === 0.32 }" @click="form.query_min_vector_sim = 0.32">标准 0.32</button>
+                <button type="button" class="mini-pill" :class="{ active: form.query_min_vector_sim === 0.42 }" @click="form.query_min_vector_sim = 0.42">严格 0.42</button>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="未命中知识库时的标准拒答话术（留空用系统默认）" class="mb-0">
+              <el-input
+                v-model="form.query_refusal_message"
+                type="textarea"
+                :rows="2"
+                maxlength="200"
+                show-word-limit
+                placeholder="默认：当前企业内部法规知识库暂未收录与该问题直接相关的资料..."
+              />
+            </el-form-item>
+          </el-card>
+
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <span class="card-title">生成参数与补充表达要求</span>
+                <span class="card-meta">仅调控排版与语气</span>
+              </div>
+            </template>
+
+            <div class="sub-grid-2">
+              <el-form-item label="回答随机性 Temperature（0.0 ~ 0.5）">
+                <div class="slider-row">
+                  <el-slider
+                    v-model="form.query_temperature"
+                    :min="0"
+                    :max="0.5"
+                    :step="0.05"
+                    style="flex: 1; min-width: 90px;"
+                  />
+                  <el-input-number
+                    v-model="form.query_temperature"
+                    :min="0"
+                    :max="0.5"
+                    :step="0.05"
+                    :precision="2"
+                    size="small"
+                    style="width: 96px;"
+                  />
+                </div>
+                <div class="short-hint">0.0 最稳定严谨，上限硬锁 0.5</div>
+              </el-form-item>
+
+              <el-form-item label="单次回答最大长度 (Tokens)">
+                <el-input-number
+                  v-model="form.query_max_output_tokens"
+                  :min="1024"
+                  :max="8192"
+                  :step="256"
+                  class="full-num"
+                />
+                <div class="short-hint">精简建议 1200，深度建议 4096</div>
+              </el-form-item>
+            </div>
+
+            <el-form-item label="补充表达要求（可选，≤ 500 字）" class="mb-0">
+              <el-input
+                v-model="form.query_custom_rules"
+                type="textarea"
+                :rows="3"
+                maxlength="500"
+                show-word-limit
+                placeholder="例如：涉及截止日期与罚款比例一律加粗；末尾附一句执行提醒。"
+              />
+              <div class="pill-row">
+                <span class="short-hint">快捷插入：</span>
+                <button
+                  v-for="chip in customRuleChips"
+                  :key="chip"
+                  type="button"
+                  class="mini-pill"
+                  @click="appendCustomRule(chip)"
+                >
+                  + {{ chip }}
+                </button>
+              </div>
+            </el-form-item>
+          </el-card>
+        </div>
+      </div>
+
+      <!-- ==================== TAB 3: 容量限流与熔断 ==================== -->
+      <div v-show="activeTab === 'quotas'" class="tab-panel">
+        <!-- Live Daily Usage Dashboard (Directly Paired with Quota Controls Below) -->
+        <el-card shadow="never" class="clean-card mb-14">
+          <template #header>
+            <div class="card-head">
+              <div class="card-head-title">
+                <span class="card-title">今日实时用量监控 ({{ usage?.date || '今日' }})</span>
+                <el-tag v-if="usage?.circuit_open" type="danger" size="small" effect="dark">⚠ 已触发熔断</el-tag>
+                <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
+              </div>
+              <el-button size="small" @click="loadConfig">刷新用量</el-button>
+            </div>
+          </template>
+
+          <div class="usage-grid">
+            <div class="usage-box accent-blue">
+              <div class="usage-top">
+                <span class="usage-label">原始文档容量</span>
+                <span v-if="form.max_raw_docs > 0" class="usage-pct">{{ calcPct(status?.raw_count ?? 0, form.max_raw_docs) }}%</span>
+              </div>
+              <div class="usage-val">
+                <strong>{{ status?.raw_count ?? 0 }}</strong>
+                <span>/ {{ form.max_raw_docs > 0 ? `${form.max_raw_docs} 份` : '不限' }}</span>
+              </div>
+              <el-progress
+                v-if="form.max_raw_docs > 0"
+                :percentage="calcPct(status?.raw_count ?? 0, form.max_raw_docs)"
+                :status="calcProgressStatus(status?.raw_count ?? 0, form.max_raw_docs)"
+                :stroke-width="6"
+                :show-text="false"
+              />
+              <div v-else class="usage-sub">未限制文档上限</div>
+            </div>
+
+            <div class="usage-box accent-teal">
+              <div class="usage-top">
+                <span class="usage-label">今日模型调用</span>
+                <span v-if="form.daily_llm_call_limit > 0" class="usage-pct">{{ calcPct(usage?.calls ?? 0, form.daily_llm_call_limit) }}%</span>
+              </div>
+              <div class="usage-val">
+                <strong>{{ usage?.calls ?? 0 }}</strong>
+                <span>/ {{ form.daily_llm_call_limit > 0 ? `${form.daily_llm_call_limit} 次` : '不限' }}</span>
+              </div>
+              <el-progress
+                v-if="form.daily_llm_call_limit > 0"
+                :percentage="calcPct(usage?.calls ?? 0, form.daily_llm_call_limit)"
+                :status="calcProgressStatus(usage?.calls ?? 0, form.daily_llm_call_limit)"
+                :stroke-width="6"
+                :show-text="false"
+              />
+              <div v-else class="usage-sub">未限制每日调用</div>
+            </div>
+
+            <div class="usage-box accent-indigo">
+              <div class="usage-top">
+                <span class="usage-label">今日估算 Token</span>
+                <span v-if="form.daily_token_budget > 0" class="usage-pct">{{ calcPct(usage?.estimated_tokens ?? 0, form.daily_token_budget) }}%</span>
+              </div>
+              <div class="usage-val">
+                <strong>{{ formatNum(usage?.estimated_tokens ?? 0) }}</strong>
+                <span>/ {{ form.daily_token_budget > 0 ? formatNum(form.daily_token_budget) : '不限' }}</span>
+              </div>
+              <el-progress
+                v-if="form.daily_token_budget > 0"
+                :percentage="calcPct(usage?.estimated_tokens ?? 0, form.daily_token_budget)"
+                :status="calcProgressStatus(usage?.estimated_tokens ?? 0, form.daily_token_budget)"
+                :stroke-width="6"
+                :show-text="false"
+              />
+              <div v-else class="usage-sub">未限制每日 Token</div>
+            </div>
+
+            <div class="usage-box accent-amber">
+              <div class="usage-top">
+                <span class="usage-label">当前问答并发</span>
+                <span class="usage-pct">实时</span>
+              </div>
+              <div class="usage-val">
+                <strong>{{ usage?.active_concurrency ?? 0 }}</strong>
+                <span>/ {{ form.max_concurrent_llm_queries > 0 ? `${form.max_concurrent_llm_queries} 并发` : '不限' }}</span>
+              </div>
+              <div class="usage-sub">
+                问答 {{ usage?.by_category?.query ?? 0 }} 次 · 编译 {{ usage?.by_category?.compile ?? 0 }} 次
+              </div>
+            </div>
+          </div>
+        </el-card>
+
+        <!-- Document & Upload Limits -->
+        <el-card shadow="never" class="clean-card mb-14">
+          <template #header>
+            <div class="card-head">
+              <span class="card-title">文档容量与上传限额</span>
+              <span class="card-meta">填 0 表示不限制</span>
+            </div>
+          </template>
+
+          <div class="three-col-grid">
+            <el-form-item label="原始文档总上限 (份)" class="mb-0">
+              <el-input-number v-model="form.max_raw_docs" :min="0" :max="100000" :step="10" class="full-num" />
+              <div class="short-hint">同 SHA256 重复上传与版本替代不增配额</div>
+            </el-form-item>
+
+            <el-form-item label="单次批量上传上限 (份)" class="mb-0">
+              <el-input-number v-model="form.max_upload_batch" :min="0" :max="500" :step="5" class="full-num" />
+              <div class="short-hint">单次提交允许同时上传的最大文件数</div>
+            </el-form-item>
+
+            <el-form-item label="单文件体积上限 (MB)" class="mb-0">
+              <el-input-number v-model="form.max_upload_file_mb" :min="0" :max="500" :step="10" class="full-num" />
+              <div class="short-hint">超过体积的单文件将在解析前被拒绝</div>
+            </el-form-item>
+          </div>
+        </el-card>
+
+        <!-- Rate Limiting & Daily Circuit Breaker -->
+        <el-card shadow="never" class="clean-card">
+          <template #header>
+            <div class="card-head">
+              <span class="card-title">防刷限流与每日 Token 熔断保护</span>
+              <span class="card-meta">填 0 表示不限制 · 命中缓存与 0 Token 拦截均不扣额</span>
+            </div>
+          </template>
+
+          <div class="three-col-grid">
+            <el-form-item label="单次提问最大字数">
+              <el-input-number v-model="form.max_question_chars" :min="0" :max="10000" :step="100" class="full-num" />
+              <div class="short-hint">防粘贴超长文本灌入消耗 Token</div>
+            </el-form-item>
+
+            <el-form-item label="单 IP 每分钟问答上限">
+              <el-input-number v-model="form.rate_limit_query_per_min" :min="0" :max="1000" :step="2" class="full-num" />
+              <div class="short-hint">按客户端 IP 滚动滑窗限流</div>
+            </el-form-item>
+
+            <el-form-item label="单 IP 每小时问答上限">
+              <el-input-number v-model="form.rate_limit_query_per_hour" :min="0" :max="50000" :step="10" class="full-num" />
+              <div class="short-hint">单 IP 每小时最高外调次数</div>
+            </el-form-item>
+
+            <el-form-item label="全站问答最大并发数" class="mb-0">
+              <el-input-number v-model="form.max_concurrent_llm_queries" :min="0" :max="200" :step="1" class="full-num" />
+              <div class="short-hint">保护上游网关免受瞬时并发冲击</div>
+            </el-form-item>
+
+            <el-form-item label="全站每日调用次数熔断" class="mb-0">
+              <el-input-number v-model="form.daily_llm_call_limit" :min="0" :max="1000000" :step="100" class="full-num" />
+              <div class="short-hint">含问答与编译，触线停止外调</div>
+            </el-form-item>
+
+            <el-form-item label="全站每日 Token 预算熔断" class="mb-0">
+              <el-input-number v-model="form.daily_token_budget" :min="0" :max="1000000000" :step="100000" class="full-num" />
+              <div class="short-hint">按日持久化，重启不丢累计</div>
+            </el-form-item>
+          </div>
+        </el-card>
+      </div>
+
+      <!-- ==================== TAB 4: 审计与存储安全 ==================== -->
+      <div v-show="activeTab === 'audit'" class="tab-panel">
+        <div class="two-col-grid">
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <span class="card-title">使用监控与搜索审计日志</span>
+                <span class="card-meta">按日存储于 vault/.audit/</span>
+              </div>
+            </template>
+
+            <el-form-item label="开启使用审计记录">
+              <div class="switch-inline">
+                <el-switch v-model="form.audit_log_enabled" />
+                <span class="switch-label">{{ form.audit_log_enabled ? '已开启（记录搜索、下载与后台操作）' : '已暂停记录' }}</span>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="审计日志自动保留天数" class="mb-0">
+              <div class="inline-field">
+                <el-input-number v-model="form.audit_retention_days" :min="0" :max="3650" :step="30" />
+                <span class="short-hint">超期自动滚动清理，填 0 表示永久保留</span>
+              </div>
+            </el-form-item>
+          </el-card>
+
+          <el-card shadow="never" class="clean-card">
+            <template #header>
+              <div class="card-head">
+                <span class="card-title">配置持久化与安全托管规范</span>
+                <el-tag size="small" type="success" effect="plain">只读说明</el-tag>
+              </div>
+            </template>
+
+            <ul class="ops-notes-list">
+              <li>
+                <strong>免重启原地保存</strong>：所有非敏感配置以原子方式原地更新至 <code>backend/.env</code>，完整保留 <code>FRONTEND_DIST_DIR</code>、<code>VAULT_DIR</code> 等部署参数。
+              </li>
+              <li>
+                <strong>密钥零明文落盘</strong>：模型密钥与管理员口令仅从操作系统环境变量读取，绝不写入配置文件或下发给浏览器。
+              </li>
+              <li>
+                <strong>自动缓存刷新</strong>：修改模型参数、回答风格或执行回退/复位后，系统自动清空 10 分钟热点问答缓存，确保全员立即生效。
+              </li>
+              <li>
+                <strong>快照与备份</strong>：回答输出配置每次变更自动保留最近 10 版快照，知识库与审计日志可随 <code>ops/manage.bat</code> 一键压缩备份。
+              </li>
+            </ul>
+          </el-card>
+        </div>
+      </div>
+    </el-form>
+
+    <!-- Admin Sandbox Preview Dialog (Tests unsaved draft config with zero live user impact) -->
+    <el-dialog
+      v-model="previewVisible"
+      title="回答输出沙箱试问预览（使用当前草稿配置 · 0 影响在线员工）"
+      width="min(920px, 94vw)"
+      top="6vh"
+    >
+      <div class="sandbox-meta-bar">
+        <el-tag size="small" type="primary">预设：{{ activePreset?.name || form.query_style_preset }}</el-tag>
+        <el-tag size="small" type="info">temp={{ form.query_temperature }}</el-tag>
+        <el-tag size="small" type="info">max={{ form.query_max_output_tokens }}</el-tag>
+        <el-tag size="small" type="info">sim≥{{ form.query_min_vector_sim }}</el-tag>
+        <el-tag size="small" :type="form.query_nonsense_guard_enabled ? 'success' : 'warning'">
+          乱码拦截：{{ form.query_nonsense_guard_enabled ? '开' : '关' }}
+        </el-tag>
+      </div>
+
+      <div class="sandbox-input-row">
+        <el-input
+          v-model="previewQuestion"
+          placeholder="输入测试问题，或点击下方快捷测试题..."
+          @keyup.enter="runSandboxPreview"
+        />
+        <el-button type="primary" :loading="previewLoading" @click="runSandboxPreview">
+          运行沙箱试问
+        </el-button>
+      </div>
+
+      <div class="pill-row" style="margin-bottom: 12px;">
+        <span class="short-hint">一键测试样例：</span>
+        <button
+          v-for="sq in previewSampleQuestions"
+          :key="sq"
+          type="button"
+          class="mini-pill"
+          @click="previewQuestion = sq; runSandboxPreview()"
+        >
+          {{ sq }}
+        </button>
+      </div>
+
+      <div v-if="previewResult" class="sandbox-result-box" v-loading="previewLoading">
+        <div class="sandbox-res-head">
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+            <el-tag v-if="previewResult.guard_reason === 'nonsense_input'" size="small" type="warning" effect="dark">
+              ✓ 命中 0 Token 无意义输入拦截（未调用大模型）
+            </el-tag>
+            <el-tag v-else-if="previewResult.guard_reason === 'empty_hit'" size="small" type="info" effect="dark">
+              ✓ 未命中内部依据 · 触发标准拒答
+            </el-tag>
+            <el-tag v-else size="small" type="success">
+              ✓ 正常生成（引用 {{ previewResult.cited_pages?.length || 0 }} 篇百科 / {{ previewResult.raw_drilldown?.hits?.length || 0 }} 份原件）
+            </el-tag>
+            <span class="short-hint">耗时 {{ previewResult.timings?.total_ms ?? 0 }} ms</span>
+          </div>
+        </div>
+        <div class="markdown-body sandbox-answer" v-html="renderWikiMarkdown(previewResult.answer || '')" />
+      </div>
+      <el-empty v-else description="输入问题或点击上方一键测试样例，即时预览当前草稿配置的输出风格与拦截效果" :image-size="56" />
+
+      <template #footer>
+        <el-button @click="previewVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="saving" @click="saveFromPreview">
+          效果满意，保存并立即应用到全站
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { api, type AdminConfigInfo, type StatusInfo } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api, type AdminConfigInfo, type OutputConfigHistoryItem, type QueryStylePresetInfo, type StatusInfo } from '../api'
+import { renderWikiMarkdown } from '../utils/markdown'
+
+type SettingsTabId = 'models' | 'output' | 'quotas' | 'audit'
 
 defineProps<{ status: StatusInfo | null }>()
 const emit = defineEmits<{ (e: 'refresh-status'): void }>()
 
+const activeTab = ref<SettingsTabId>('models')
+const navTabs: Array<{ id: SettingsTabId; label: string; icon: string }> = [
+  { id: 'models', label: 'AI 模型与接入', icon: '🤖' },
+  { id: 'output', label: '回答风格与防乱答', icon: '💬' },
+  { id: 'quotas', label: '容量限流与熔断', icon: '🛡️' },
+  { id: 'audit', label: '审计与存储安全', icon: '📋' },
+]
+
+const TAB_FIELD_GROUPS: Record<SettingsTabId, Array<keyof typeof form>> = {
+  models: ['llm_base_url', 'llm_model', 'embedding_base_url', 'embedding_model', 'token_budget'],
+  output: [
+    'query_style_preset',
+    'query_temperature',
+    'query_max_output_tokens',
+    'query_nonsense_guard_enabled',
+    'query_min_vector_sim',
+    'query_refusal_message',
+    'query_custom_rules',
+  ],
+  quotas: [
+    'max_raw_docs',
+    'max_upload_batch',
+    'max_upload_file_mb',
+    'max_question_chars',
+    'rate_limit_query_per_min',
+    'rate_limit_query_per_hour',
+    'max_concurrent_llm_queries',
+    'daily_llm_call_limit',
+    'daily_token_budget',
+  ],
+  audit: ['audit_log_enabled', 'audit_retention_days'],
+}
+
 const loading = ref(false)
 const configInfo = ref<AdminConfigInfo | null>(null)
 const usage = computed(() => configInfo.value?.daily_usage)
+const stylePresets = computed<QueryStylePresetInfo[]>(() => configInfo.value?.query_style_presets || [])
+const outputHistory = computed<OutputConfigHistoryItem[]>(() => configInfo.value?.output_config_history || [])
 
 const form = reactive({
   llm_base_url: '',
@@ -224,7 +770,85 @@ const form = reactive({
   daily_token_budget: 2000000,
   audit_log_enabled: true,
   audit_retention_days: 90,
+  query_style_preset: 'balanced',
+  query_temperature: 0.1,
+  query_max_output_tokens: 2048,
+  query_nonsense_guard_enabled: true,
+  query_min_vector_sim: 0.32,
+  query_refusal_message: '',
+  query_custom_rules: '',
 })
+
+const initialSnapshot = ref<Record<string, any>>({ ...form })
+
+function isFieldDirty(k: keyof typeof form): boolean {
+  const cur = form[k]
+  const orig = initialSnapshot.value[k]
+  if (typeof cur === 'string' && typeof orig === 'string') {
+    return cur.trim() !== orig.trim()
+  }
+  return cur !== orig
+}
+
+const dirtyCountByTab = computed<Record<SettingsTabId, number>>(() => ({
+  models: TAB_FIELD_GROUPS.models.filter(isFieldDirty).length,
+  output: TAB_FIELD_GROUPS.output.filter(isFieldDirty).length,
+  quotas: TAB_FIELD_GROUPS.quotas.filter(isFieldDirty).length,
+  audit: TAB_FIELD_GROUPS.audit.filter(isFieldDirty).length,
+}))
+
+const totalDirtyCount = computed(
+  () =>
+    dirtyCountByTab.value.models +
+    dirtyCountByTab.value.output +
+    dirtyCountByTab.value.quotas +
+    dirtyCountByTab.value.audit,
+)
+
+function discardChanges() {
+  Object.assign(form, initialSnapshot.value)
+  ElMessage.info('已放弃未保存修改')
+}
+
+const activePreset = computed<QueryStylePresetInfo | null>(() => {
+  return stylePresets.value.find((p) => p.id === form.query_style_preset) || stylePresets.value[0] || null
+})
+
+const showSamplePreview = ref(false)
+const showGuardDetails = ref(false)
+
+const customRuleChips = [
+  '涉及截止日期、比例限值和罚款数字一律加粗',
+  '每段不超过3句话，禁止寒暄开场白',
+  '涉及不同国家/地区要求时优先用对比表格呈现',
+]
+const previewSampleQuestions = [
+  'PPWR 第12条对应哪些合规义务？',
+  '包装回收标签什么时候正式生效？',
+  '666666',
+]
+
+function selectPreset(preset: QueryStylePresetInfo) {
+  form.query_style_preset = preset.id
+}
+
+function applyPresetRecommendedParams() {
+  if (!activePreset.value) return
+  form.query_temperature = activePreset.value.recommended_temperature
+  form.query_max_output_tokens = activePreset.value.recommended_max_tokens
+  ElMessage.info(`已填入「${activePreset.value.name}」推荐参数，可先沙箱试问或点击顶部保存`)
+}
+
+function appendCustomRule(snippet: string) {
+  const cur = (form.query_custom_rules || '').trim()
+  if (cur.includes(snippet)) return
+  const next = cur ? `${cur}\n- ${snippet}` : `- ${snippet}`
+  if (next.length > 500) {
+    ElMessage.warning('补充表达要求不能超过 500 字')
+    return
+  }
+  form.query_custom_rules = next
+}
 
 function calcPct(used: number, limit: number): number {
   if (!limit || limit <= 0) return 0
@@ -264,6 +888,14 @@ async function loadConfig() {
     form.daily_token_budget = cfg.daily_token_budget
     form.audit_log_enabled = cfg.audit_log_enabled ?? true
     form.audit_retention_days = cfg.audit_retention_days ?? 90
+    form.query_style_preset = cfg.query_style_preset || 'balanced'
+    form.query_temperature = cfg.query_temperature ?? 0.1
+    form.query_max_output_tokens = cfg.query_max_output_tokens ?? 2048
+    form.query_nonsense_guard_enabled = cfg.query_nonsense_guard_enabled ?? true
+    form.query_min_vector_sim = cfg.query_min_vector_sim ?? 0.32
+    form.query_refusal_message = cfg.query_refusal_message || ''
+    form.query_custom_rules = cfg.query_custom_rules || ''
+    initialSnapshot.value = { ...form }
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '读取模型配置失败')
   } finally {
@@ -273,13 +905,101 @@ async function loadConfig() {
 
 const saving = ref(false)
 const testing = ref(false)
+const rollingBack = ref(false)
+const resetting = ref(false)
 const testRes = ref<any>(null)
+
+const previewVisible = ref(false)
+const previewQuestion = ref('PPWR 第12条对应哪些合规义务？')
+const previewLoading = ref(false)
+const previewResult = ref<any>(null)
+
+function openPreviewDialog() {
+  previewResult.value = null
+  previewVisible.value = true
+}
+
+async function runSandboxPreview() {
+  const q = previewQuestion.value.trim()
+  if (!q) {
+    ElMessage.warning('请输入测试问题')
+    return
+  }
+  previewLoading.value = true
+  try {
+    previewResult.value = await api.previewQueryOutput({
+      question: q,
+      query_style_preset: form.query_style_preset,
+      query_temperature: form.query_temperature,
+      query_max_output_tokens: form.query_max_output_tokens,
+      query_nonsense_guard_enabled: form.query_nonsense_guard_enabled,
+      query_min_vector_sim: form.query_min_vector_sim,
+      query_refusal_message: form.query_refusal_message,
+      query_custom_rules: form.query_custom_rules,
+    })
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '沙箱试问失败')
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+async function saveFromPreview() {
+  await handleSave()
+  previewVisible.value = false
+}
+
+async function handleRollbackSnapshot(snapshotId: string) {
+  try {
+    await ElMessageBox.confirm(
+      '确认将回答输出风格、随机性与拦截门槛回退到选定的历史快照吗？当前配置会先自动留档，回退后立即清缓存生效。',
+      '确认回退回答输出配置',
+      { confirmButtonText: '确认回退', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  rollingBack.value = true
+  try {
+    const res = await api.rollbackQueryOutput(snapshotId)
+    ElMessage.success(`已回退回答输出配置（${res.rolled_back_summary || snapshotId}）`)
+    await loadConfig()
+    emit('refresh-status')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '回退失败')
+  } finally {
+    rollingBack.value = false
+  }
+}
+
+async function handleResetOutputDefaults() {
+  try {
+    await ElMessageBox.confirm(
+      '确认将回答风格、Temperature、最大长度、相关性门槛、拒答文案与补充规则全部恢复为系统出厂默认配置吗？（当前配置会先自动留档，误点也可一键撤销）',
+      '恢复系统默认回答配置',
+      { confirmButtonText: '恢复默认', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  resetting.value = true
+  try {
+    await api.resetQueryOutput()
+    ElMessage.success('已恢复系统默认回答输出配置并立即生效')
+    await loadConfig()
+    emit('refresh-status')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '恢复默认失败')
+  } finally {
+    resetting.value = false
+  }
+}
 
 async function handleSave() {
   saving.value = true
   try {
     await api.updateConfig({ ...form })
-    ElMessage.success('系统与限额配置已保存并立即生效')
+    ElMessage.success('系统配置已保存并立即生效')
     await loadConfig()
     emit('refresh-status')
   } catch (err: any) {
@@ -304,40 +1024,650 @@ onMounted(loadConfig)
 </script>
 
 <style scoped>
-.settings-wrap { max-width: 860px; }
-.mb-16 { margin-bottom: 16px; }
-.flex-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-.card-title { font-size: 14px; font-weight: 600; }
+.settings-console {
+  width: 100%;
+  min-width: 0;
+}
+.mb-14 { margin-bottom: 14px; }
+.mt-14 { margin-top: 14px; }
+.mt-12 { margin-top: 12px; }
+.mb-0 { margin-bottom: 0 !important; }
+
+/* 1. Sticky Compact Command Bar */
+.command-bar {
+  position: sticky;
+  top: -18px;
+  z-index: 20;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.cmd-health {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12.5px;
+  color: #475569;
+}
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.health-pill.is-ok {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.health-pill.is-danger {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.health-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.health-metric .m-k {
+  color: #64748b;
+  font-size: 12px;
+}
+.health-metric strong {
+  color: #0f172a;
+  font-weight: 600;
+}
+.health-metric .m-sub {
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+.text-ok { color: #059669 !important; }
+.text-warn { color: #d97706 !important; }
+.health-sep {
+  width: 1px;
+  height: 14px;
+  background: #e2e8f0;
+}
+.cmd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dirty-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 600;
+}
+.dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #d97706;
+}
+
+/* 2. Focused 4-Tab Segmented Nav */
+.tab-nav-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: #eef2f7;
+  border: 1px solid #e2e8f0;
+  overflow-x: auto;
+}
+.tab-nav-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s, color 0.16s, box-shadow 0.16s;
+}
+.tab-nav-btn:hover {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.65);
+}
+.tab-nav-btn.is-active {
+  background: #ffffff;
+  color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.tab-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+.tab-dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+/* 3. Clean Cards & Form Grids */
+.tab-panel {
+  width: 100%;
+  min-width: 0;
+}
+.clean-card {
+  border-radius: 10px;
+  border-color: #e5e7eb;
+}
+.clean-card :deep(.el-card__header) {
+  padding: 13px 18px;
+  border-bottom-color: #f1f5f9;
+}
+.clean-card :deep(.el-card__body) {
+  padding: 16px 18px;
+}
+.card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.card-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.card-meta {
+  font-size: 12px;
+  color: #64748b;
+}
+.info-trigger {
+  font-size: 12px;
+  color: #2563eb;
+  cursor: help;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  white-space: nowrap;
+}
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.q-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: help;
+}
+.settings-form-root :deep(.el-form-item) {
+  margin-bottom: 14px;
+}
+.settings-form-root :deep(.el-form-item__label) {
+  padding-bottom: 5px;
+  line-height: 1.35;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+}
+.settings-form-root :deep(.el-form-item__content) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.short-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #64748b;
+}
+.short-hint code,
+.guard-details-box code,
+.ops-notes-list code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 11.5px;
+}
+.two-col-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+.three-col-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+.sub-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.full-num {
+  width: 100%;
+}
+.switch-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+.switch-label {
+  font-size: 12.5px;
+  color: #475569;
+}
+
+/* Tab 1 Specific */
+.key-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  border-left-width: 4px;
+  background: #ffffff;
+  font-size: 12.5px;
+}
+.key-strip.is-ok { border-left-color: #10b981; background: #f0fdf4; border-color: #bbf7d0; }
+.key-strip.is-warn { border-left-color: #f59e0b; background: #fffbeb; border-color: #fde68a; }
+.key-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.key-badge {
+  font-weight: 600;
+  color: #0f172a;
+}
+.key-detail {
+  color: #475569;
+}
+.key-sep {
+  margin: 0 6px;
+  color: #cbd5e1;
+}
+.diag-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Tab 2 Specific */
+.output-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.guard-shield-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.shield-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 12px;
+  font-weight: 600;
+}
+.tool-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.guard-details-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #166534;
+}
+.section-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.sub-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+}
+.section-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.preset-card {
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.16s, box-shadow 0.16s, background 0.16s;
+}
+.preset-card:hover {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+.preset-card.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+.preset-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.preset-name {
+  font-size: 13px;
+  color: #0f172a;
+}
+.preset-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  white-space: nowrap;
+}
+.preset-card.is-active .preset-tag {
+  background: #2563eb;
+  color: #ffffff;
+}
+.preset-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #475569;
+}
+.preset-sample-drawer {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.sample-drawer-cap {
+  font-size: 12px;
+  color: #475569;
+  margin-bottom: 8px;
+}
+.preset-sample-body {
+  padding: 10px 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  font-size: 12.5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+.pill-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.mini-pill {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.mini-pill:hover,
+.mini-pill.active {
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+.hist-item {
+  min-width: 240px;
+  line-height: 1.4;
+  padding: 2px 0;
+}
+.hist-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: #1e293b;
+}
+.hist-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+
+/* Tab 3 Specific */
 .usage-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 .usage-box {
-  padding: 12px;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  padding: 13px 15px;
+  border: 1px solid #e5e7eb;
+  border-top-width: 3px;
+  border-radius: 9px;
   background: #fafcff;
 }
-.usage-label { font-size: 12px; color: #909399; margin-bottom: 6px; }
+.accent-blue { border-top-color: #2563eb; }
+.accent-teal { border-top-color: #0d9488; }
+.accent-indigo { border-top-color: #4f46e5; }
+.accent-amber { border-top-color: #d97706; }
+.usage-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.usage-label {
+  font-size: 12.5px;
+  color: #64748b;
+}
+.usage-pct {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
 .usage-val {
   display: flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 8px;
   flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
 }
-.usage-val strong { font-size: 18px; color: #1f2937; }
-.usage-val span { font-size: 12px; color: #909399; }
-.usage-sub { font-size: 11.5px; color: #606266; }
-.field-hint {
-  margin-left: 10px;
+.usage-val strong {
+  font-size: 21px;
+  color: #0f172a;
+  line-height: 1.2;
+}
+.usage-val span {
   font-size: 12px;
-  color: #909399;
+  color: #64748b;
 }
-@media (max-width: 900px) {
+.usage-sub {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+/* Tab 4 Specific */
+.ops-notes-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #475569;
+}
+.ops-notes-list strong {
+  color: #0f172a;
+}
+
+/* Sandbox Dialog */
+.sandbox-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.sandbox-input-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.sandbox-result-box {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.sandbox-res-head {
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+.sandbox-answer {
+  padding: 14px 16px;
+  max-height: 360px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1380px) {
+  .preset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1100px) {
+  .two-col-grid {
+    grid-template-columns: 1fr;
+  }
+  .three-col-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 960px) {
   .usage-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .command-bar {
+    position: static;
+  }
+  .three-col-grid,
+  .sub-grid-2,
+  .preset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 480px) {
+  .usage-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>
