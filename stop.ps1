@@ -142,13 +142,14 @@ foreach ($entry in $pidEntries) {
     }
 }
 
-# 2. 清理按标题匹配的旧版/遗留命令窗口（覆盖 dev 双窗与 prod 单窗）
+# 2. 清理按标题匹配的当前实例遗留窗口（精确匹配当前 .env 端口，确保同机多目录双开互不误杀）
+$targetTitles = @(
+    "RegWiki Backend :$BackendPort",
+    "RegWiki Frontend :$FrontendPort",
+    "RegWiki Server :$BackendPort"
+)
 $titledWindows = Get-Process -Name powershell, pwsh -ErrorAction SilentlyContinue | Where-Object {
-    $_.Id -ne $PID -and (
-        $_.MainWindowTitle -like "RegWiki Backend*" -or
-        $_.MainWindowTitle -like "RegWiki Frontend*" -or
-        $_.MainWindowTitle -like "RegWiki Server*"
-    )
+    $_.Id -ne $PID -and ($targetTitles -contains $_.MainWindowTitle)
 }
 foreach ($win in $titledWindows) {
     if (Stop-ProcessTreeById -TargetPid $win.Id -Label "残留窗口 [$($win.MainWindowTitle)]") {
