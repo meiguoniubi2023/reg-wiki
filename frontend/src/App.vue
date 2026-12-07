@@ -2,8 +2,8 @@
   <!-- =================================================================== -->
   <!-- MODE 1 (DEFAULT): 极简用户端门户 (单页 AI 法规智搜，前后台职责隔离) -->
   <!-- =================================================================== -->
-  <div v-if="appMode === 'portal'" class="portal-shell">
-    <header class="portal-topbar">
+  <div v-if="appMode === 'portal'" class="portal-shell" :class="{ 'is-embed-shell': isEmbedMode }">
+    <header v-if="!isEmbedMode" class="portal-topbar">
       <div class="portal-brand" @click="goPortalSearch">
         <div class="portal-logo">法</div>
         <span>企业法规智搜</span>
@@ -21,7 +21,7 @@
     </header>
 
     <main class="portal-main">
-      <SearchPortalView ref="portalSearchRef" />
+      <SearchPortalView ref="portalSearchRef" :embed-mode="isEmbedMode" :user-label="embedUserLabel" />
     </main>
   </div>
 
@@ -203,6 +203,10 @@ import QueryView from './views/QueryView.vue'
 import AuditView from './views/AuditView.vue'
 import SettingsView from './views/SettingsView.vue'
 
+const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams()
+const isEmbedMode = ref(urlParams.get('embed') === '1' || urlParams.get('embed') === 'true')
+const embedUserLabel = ref((urlParams.get('user') || urlParams.get('userLabel') || '').trim().slice(0, 64))
+
 const appMode = ref<'portal' | 'admin'>('portal')
 const adminTab = ref('pipeline')
 const adminAuthEnabled = ref(false)
@@ -242,6 +246,7 @@ function focusPasswordInput() {
 }
 
 async function enterAdmin(tab = 'pipeline') {
+  if (isEmbedMode.value) return
   try {
     const auth = await api.getAuthStatus()
     adminAuthEnabled.value = auth.auth_enabled
@@ -321,8 +326,21 @@ function jumpToQueryInAdmin(q: string) {
   adminTab.value = 'query'
 }
 
+function handleEmbedMessage(e: MessageEvent) {
+  if (!isEmbedMode.value || !e || !e.data || typeof e.data !== 'object') return
+  const data = e.data as Record<string, unknown>
+  if (data.type === 'regwiki:set-user' && typeof data.userLabel === 'string') {
+    embedUserLabel.value = data.userLabel.trim().slice(0, 64)
+  }
+}
+
 onMounted(() => {
-  loadStatus()
+  if (!isEmbedMode.value) {
+    loadStatus()
+  }
+  if (isEmbedMode.value && typeof window !== 'undefined') {
+    window.addEventListener('message', handleEmbedMessage)
+  }
   onAdminUnauthorized(() => {
     if (appMode.value === 'admin') {
       pendingAdminTab.value = adminTab.value
@@ -335,6 +353,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (isEmbedMode.value && typeof window !== 'undefined') {
+    window.removeEventListener('message', handleEmbedMessage)
+  }
   onAdminUnauthorized(null)
 })
 </script>

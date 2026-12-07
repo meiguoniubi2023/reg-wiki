@@ -24,10 +24,14 @@ export const queryApi = {
       )
       .then((r) => r.data),
 
-  submitQueryFeedback: (payload: QueryFeedbackPayload, source = 'portal') =>
-    http
-      .post('/query/feedback', payload, { headers: { 'X-RegWiki-Source': source } })
-      .then((r) => r.data as { ok: boolean; feedback_id: string; rating: 'up' | 'down' }),
+  submitQueryFeedback: (payload: QueryFeedbackPayload, source = 'portal', userLabel = '') => {
+    const headers: Record<string, string> = { 'X-RegWiki-Source': source }
+    const u = (userLabel || '').trim()
+    if (u) headers['X-RegWiki-User'] = encodeURIComponent(u.slice(0, 64))
+    return http
+      .post('/query/feedback', payload, { headers })
+      .then((r) => r.data as { ok: boolean; feedback_id: string; rating: 'up' | 'down' })
+  },
 
   /**
    * Native SSE streaming query (POST /api/query/stream) with AbortController & optional bilingual parallel streaming.
@@ -38,15 +42,21 @@ export const queryApi = {
     callbacks: StreamQueryCallbacks = {},
     signal?: AbortSignal,
     bilingual = false,
-    source = 'portal'
+    source = 'portal',
+    userLabel = ''
   ): Promise<void> => {
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      'X-RegWiki-Source': source,
+    }
+    const u = (userLabel || '').trim()
+    if (u) {
+      reqHeaders['X-RegWiki-User'] = encodeURIComponent(u.slice(0, 64))
+    }
     const resp = await fetch('/api/query/stream', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        'X-RegWiki-Source': source,
-      },
+      headers: reqHeaders,
       body: JSON.stringify({ question, include_repealed, bilingual }),
       signal,
     })

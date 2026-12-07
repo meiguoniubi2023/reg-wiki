@@ -31,6 +31,16 @@ export interface DailyUsageInfo {
   circuit_open: boolean
 }
 
+export type BilingualMode = 'parallel' | 'mirror_translate'
+
+export interface BilingualModeOption {
+  id: BilingualMode
+  name: string
+  tag: string
+  short_label: string
+  description: string
+}
+
 export interface QueryStylePresetInfo {
   id: string
   name: string
@@ -71,6 +81,7 @@ export interface AdminConfigInfo {
   audit_log_enabled?: boolean
   audit_retention_days?: number
   query_style_preset?: string
+  query_bilingual_mode?: BilingualMode
   query_temperature?: number
   query_max_output_tokens?: number
   query_nonsense_guard_enabled?: boolean
@@ -78,6 +89,7 @@ export interface AdminConfigInfo {
   query_refusal_message?: string
   query_custom_rules?: string
   query_style_presets?: QueryStylePresetInfo[]
+  bilingual_mode_options?: BilingualModeOption[]
   default_output_config?: Record<string, any>
   output_config_history?: OutputConfigHistoryItem[]
   daily_usage?: DailyUsageInfo

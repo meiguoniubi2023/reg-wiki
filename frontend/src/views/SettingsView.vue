@@ -193,7 +193,7 @@
           <div class="output-toolbar">
             <div class="guard-shield-summary">
               <span class="shield-badge">🛡 核心合规底线已锁死</span>
-              <span class="short-hint">内部唯一依据 · 禁编造 · 强制蓝字溯源 · 废止过滤 · 双语 1:1 对齐</span>
+              <span class="short-hint">内部唯一依据 · 禁编造 · 强制蓝字溯源 · 废止过滤 · 双语策略热切换</span>
               <el-button link type="primary" size="small" @click="showGuardDetails = !showGuardDetails">
                 {{ showGuardDetails ? '收起' : '查看详情' }}
               </el-button>
@@ -238,7 +238,7 @@
           </div>
 
           <div v-if="showGuardDetails" class="guard-details-box">
-            后端将 System Prompt 硬拆为「不可篡改的核心合规铁律段」与「下方可调表达层」：无论预设或补充规则如何修改，系统始终强制仅依据内部法规库与原始台账作答、保留 <code>[[资料标题]]</code> 精确溯源并自动剥离死链、过滤废止法规并保持双语 <code>[[CITE_N]]</code> 镜像对齐。
+            后端将 System Prompt 硬拆为「不可篡改的核心合规铁律段」与「下方可调表达层」：无论预设、双语策略或补充规则如何修改，系统始终强制仅依据内部法规库与原始台账作答、保留 <code>[[资料标题]]</code> 精确溯源并自动剥离死链，同时过滤已废止法规。
           </div>
 
           <!-- 5 Curated Enterprise Presets -->
@@ -281,6 +281,35 @@
               class="markdown-body preset-sample-body"
               v-html="renderWikiMarkdown(activePreset.sample_preview)"
             />
+          </div>
+
+          <!-- Bilingual English Generation Mode Switcher -->
+          <div class="bilingual-mode-section">
+            <div class="section-row-head">
+              <span class="sub-heading">双语搜索英文生成策略（支持免重启热切换对比）</span>
+              <span class="short-hint">切换保存后立即自动清空热点问答缓存，首页「中/EN 双语搜索」即时生效</span>
+            </div>
+            <div class="bilingual-mode-grid">
+              <button
+                v-for="opt in bilingualModeOptions"
+                :key="opt.id"
+                type="button"
+                class="preset-card bilingual-mode-card"
+                :class="{ 'is-active': form.query_bilingual_mode === opt.id }"
+                @click="form.query_bilingual_mode = opt.id"
+              >
+                <div class="preset-card-top">
+                  <div class="bm-title-group">
+                    <strong class="preset-name">{{ opt.name }}</strong>
+                    <code class="bm-code">{{ opt.id }}</code>
+                  </div>
+                  <span class="preset-tag">
+                    {{ form.query_bilingual_mode === opt.id ? '✓ 当前生效' : opt.tag }}
+                  </span>
+                </div>
+                <div class="preset-desc">{{ opt.description }}</div>
+              </button>
+            </div>
           </div>
         </el-card>
 
@@ -706,7 +735,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type AdminConfigInfo, type OutputConfigHistoryItem, type QueryStylePresetInfo, type StatusInfo } from '../api'
+import {
+  api,
+  type AdminConfigInfo,
+  type BilingualMode,
+  type BilingualModeOption,
+  type OutputConfigHistoryItem,
+  type QueryStylePresetInfo,
+  type StatusInfo,
+} from '../api'
 import { renderWikiMarkdown } from '../utils/markdown'
 
 type SettingsTabId = 'models' | 'output' | 'quotas' | 'audit'
@@ -726,6 +763,7 @@ const TAB_FIELD_GROUPS: Record<SettingsTabId, Array<keyof typeof form>> = {
   models: ['llm_base_url', 'llm_model', 'embedding_base_url', 'embedding_model', 'token_budget'],
   output: [
     'query_style_preset',
+    'query_bilingual_mode',
     'query_temperature',
     'query_max_output_tokens',
     'query_nonsense_guard_enabled',
@@ -751,6 +789,25 @@ const loading = ref(false)
 const configInfo = ref<AdminConfigInfo | null>(null)
 const usage = computed(() => configInfo.value?.daily_usage)
 const stylePresets = computed<QueryStylePresetInfo[]>(() => configInfo.value?.query_style_presets || [])
+const FALLBACK_BILINGUAL_OPTIONS: BilingualModeOption[] = [
+  {
+    id: 'parallel',
+    name: '独立同源英文生成',
+    tag: '推荐默认',
+    short_label: '同源直出',
+    description: '共享同一批内部法规依据，中英文两路并发独立流式作答；英文更原生专业，中英同时出首字。',
+  },
+  {
+    id: 'mirror_translate',
+    name: '中文 1:1 镜像翻译',
+    tag: '严格对齐',
+    short_label: '1:1 镜像',
+    description: '中文流式生成同时按块锁号预译为英文；标题与表格行列 100% 一一对齐，英文侧省约 60% 输入 Token。',
+  },
+]
+const bilingualModeOptions = computed<BilingualModeOption[]>(
+  () => configInfo.value?.bilingual_mode_options || FALLBACK_BILINGUAL_OPTIONS,
+)
 const outputHistory = computed<OutputConfigHistoryItem[]>(() => configInfo.value?.output_config_history || [])
 
 const form = reactive({
@@ -765,12 +822,13 @@ const form = reactive({
   max_question_chars: 500,
   rate_limit_query_per_min: 12,
   rate_limit_query_per_hour: 100,
-  max_concurrent_llm_queries: 6,
+  max_concurrent_llm_queries: 12,
   daily_llm_call_limit: 800,
   daily_token_budget: 2000000,
   audit_log_enabled: true,
   audit_retention_days: 90,
   query_style_preset: 'balanced',
+  query_bilingual_mode: 'parallel' as BilingualMode,
   query_temperature: 0.1,
   query_max_output_tokens: 2048,
   query_nonsense_guard_enabled: true,
@@ -889,6 +947,7 @@ async function loadConfig() {
     form.audit_log_enabled = cfg.audit_log_enabled ?? true
     form.audit_retention_days = cfg.audit_retention_days ?? 90
     form.query_style_preset = cfg.query_style_preset || 'balanced'
+    form.query_bilingual_mode = cfg.query_bilingual_mode === 'mirror_translate' ? 'mirror_translate' : 'parallel'
     form.query_temperature = cfg.query_temperature ?? 0.1
     form.query_max_output_tokens = cfg.query_max_output_tokens ?? 2048
     form.query_nonsense_guard_enabled = cfg.query_nonsense_guard_enabled ?? true
@@ -930,6 +989,7 @@ async function runSandboxPreview() {
     previewResult.value = await api.previewQueryOutput({
       question: q,
       query_style_preset: form.query_style_preset,
+      query_bilingual_mode: form.query_bilingual_mode,
       query_temperature: form.query_temperature,
       query_max_output_tokens: form.query_max_output_tokens,
       query_nonsense_guard_enabled: form.query_nonsense_guard_enabled,
@@ -1419,6 +1479,33 @@ onMounted(loadConfig)
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 }
+.bilingual-mode-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed #e2e8f0;
+}
+.bilingual-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.bm-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.bm-code {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #475569;
+}
+.bilingual-mode-card.is-active .bm-code {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
 .preset-card {
   text-align: left;
   padding: 12px 13px;
@@ -1661,7 +1748,8 @@ onMounted(loadConfig)
   }
   .three-col-grid,
   .sub-grid-2,
-  .preset-grid {
+  .preset-grid,
+  .bilingual-mode-grid {
     grid-template-columns: 1fr;
   }
 }

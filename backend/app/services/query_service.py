@@ -38,6 +38,7 @@ from app.services.drilldown_service import (
 from app.services.indexer_service import hybrid_search
 from app.services.query_output_policy import (
     build_answer_system_prompt,
+    build_answer_system_prompt_en,
     detect_nonsense_query,
     get_effective_refusal_message,
     resolve_output_config,
@@ -92,11 +93,44 @@ CRITICAL RULES (MUST OBEY 100%):
 _QUERY_CACHE_TTL_SEC = 1800.0
 _QUERY_CACHE_MAX = 512
 _QUERY_CACHE_LOCK = threading.Lock()
-_QUERY_CACHE: "OrderedDict[Tuple[str, str, bool, int, bool, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_QUERY_CACHE: "OrderedDict[Tuple[str, str, bool, int, bool, str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
 _INFLIGHT_QUERIES: Dict[
-    Tuple[str, str, bool, int, bool, str],
+    Tuple[str, str, bool, int, bool, str, str],
     Tuple[asyncio.AbstractEventLoop, asyncio.Future],
 ] = {}
+
+
+def _effective_bilingual_mode(bilingual: bool, out_cfg: Optional[Dict[str, Any]] = None) -> str:
+    if not bilingual:
+        return ""
+    cfg = out_cfg if out_cfg is not None else resolve_output_config()
+    mode = str(cfg.get("query_bilingual_mode") or "parallel").strip()
+    return mode if mode in ("parallel", "mirror_translate") else "parallel"
+
+
+def _build_en_user_prompt(prep_user_prompt: str) -> str:
+    return (
+        f"{prep_user_prompt}\n\n"
+        "=== ENGLISH OUTPUT DIRECTIVE ===\n"
+        "Please answer STRICTLY in clear, accurate, idiomatic regulatory **English** based solely on the internal evidence above. "
+        "When citing documents from the whitelist, keep the EXACT `[[Document Title]]` characters unchanged inside `[[...]]` "
+        "(do NOT translate the title inside `[[...]]` and do NOT wrap in backticks). "
+        "List every matched obligation, row, and article completely without omission."
+    )
+
+
+def _estimate_query_tokens(
+    used_tokens: int,
+    answer_zh: str,
+    answer_en: str,
+    bilingual: bool,
+    bilingual_mode: str,
+) -> int:
+    if not bilingual:
+        return int(used_tokens) + estimate_tokens(answer_zh) + 600
+    if bilingual_mode == "parallel":
+        return 2 * int(used_tokens) + estimate_tokens(answer_zh) + estimate_tokens(answer_en) + 900
+    return int(used_tokens) + 2 * estimate_tokens(answer_zh) + estimate_tokens(answer_en) + 900
 
 
 def _vault_cache_version(vault_root: Path) -> str:
@@ -117,22 +151,36 @@ def _norm_question_cache_key(q: str) -> str:
 
 
 def _build_query_cache_key(
-    vault_root: Path, question: str, include_repealed: bool, budget: int, bilingual: bool = False
-) -> Tuple[str, str, bool, int, bool, str]:
+    vault_root: Path,
+    question: str,
+    include_repealed: bool,
+    budget: int,
+    bilingual: bool = False,
+    bilingual_mode: str = "",
+) -> Tuple[str, str, bool, int, bool, str, str]:
+    eff_mode = (bilingual_mode or _effective_bilingual_mode(True)) if bilingual else ""
     return (
         str(vault_root.resolve()),
         _norm_question_cache_key(question),
         include_repealed,
         budget,
         bool(bilingual),
+        eff_mode,
         _vault_cache_version(vault_root),
     )
 
 
 def _cache_get(
-    vault_root: Path, question: str, include_repealed: bool, budget: int, bilingual: bool = False
+    vault_root: Path,
+    question: str,
+    include_repealed: bool,
+    budget: int,
+    bilingual: bool = False,
+    bilingual_mode: str = "",
 ) -> Dict[str, Any] | None:
-    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    key = _build_query_cache_key(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
     with _QUERY_CACHE_LOCK:
         entry = _QUERY_CACHE.get(key)
         if not entry:
@@ -154,8 +202,11 @@ def _cache_put(
     budget: int,
     payload: Dict[str, Any],
     bilingual: bool = False,
+    bilingual_mode: str = "",
 ) -> None:
-    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    key = _build_query_cache_key(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
     stored = copy.deepcopy(payload)
     stored["cached"] = False
     with _QUERY_CACHE_LOCK:
@@ -166,7 +217,7 @@ def _cache_put(
 
 
 def _try_claim_or_join_inflight(
-    key: Tuple[str, str, bool, int, bool, str],
+    key: Tuple[str, str, bool, int, bool, str, str],
 ) -> Tuple[bool, asyncio.Future]:
     """Single-Flight: claim leadership for an uncached query or join an existing in-flight leader."""
     cur_loop = asyncio.get_running_loop()
@@ -182,7 +233,7 @@ def _try_claim_or_join_inflight(
 
 
 def _finish_inflight(
-    key: Tuple[str, str, bool, int, bool, str],
+    key: Tuple[str, str, bool, int, bool, str, str],
     fut: asyncio.Future,
     payload: Optional[Dict[str, Any]],
 ) -> None:
@@ -203,9 +254,12 @@ def has_inflight_query(
     include_repealed: bool = False,
     token_budget: int | None = None,
     bilingual: bool = False,
+    bilingual_mode: str = "",
 ) -> bool:
     budget = token_budget or settings.token_budget
-    key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    key = _build_query_cache_key(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
     existing = _INFLIGHT_QUERIES.get(key)
     if existing is None:
         return False
@@ -237,9 +291,15 @@ def is_query_cached(
     include_repealed: bool = False,
     token_budget: int | None = None,
     bilingual: bool = False,
+    bilingual_mode: str = "",
 ) -> bool:
     budget = token_budget or settings.token_budget
-    return _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual) is not None
+    return (
+        _cache_get(
+            vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+        )
+        is not None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -652,14 +712,17 @@ def _build_guard_short_circuit_response(
     anchors: Optional[Dict[str, Any]] = None,
     timings: Optional[Dict[str, Any]] = None,
     override: Optional[Dict[str, Any]] = None,
+    bilingual_mode: str = "",
 ) -> Dict[str, Any]:
     ans_zh, ans_en = get_effective_refusal_message(reason=reason, bilingual=bilingual, override=override)
+    eff_mode = (bilingual_mode or _effective_bilingual_mode(True, override)) if bilingual else ""
     base_timings = dict(timings or {"rewrite_ms": 0.0, "search_ms": 0.0, "drilldown_ms": 0.0, "retrieve_total_ms": 0.0})
     base_timings["total_ms"] = round(total_ms, 1)
     return {
         "question": question,
         "rewrite": rewrite or {"normalized_intent": question, "search_queries": [], "selected_titles": [], "fast_path": True},
         "bilingual": bool(bilingual),
+        "bilingual_mode": eff_mode,
         "answer": ans_zh,
         "answer_en": ans_en,
         "cited_pages": [],
@@ -945,6 +1008,7 @@ def _finalize_query_result(
     total_ms: float,
     answer_en_md: str = "",
     bilingual: bool = False,
+    bilingual_mode: str = "",
 ) -> Dict[str, Any]:
     all_vault_pages = list_wiki_pages(vault_root, include_body=False)
     fixed_answer, resolved_cited_zh = _normalize_answer_wikilinks(
@@ -974,11 +1038,13 @@ def _finalize_query_result(
         }
         for info in merged_cited
     ]
+    eff_mode = (bilingual_mode or _effective_bilingual_mode(True)) if bilingual else ""
     timings = {**prep["timings"], "total_ms": round(total_ms, 1)}
     return {
         "question": question,
         "rewrite": prep["rewrite"],
         "bilingual": bool(bilingual),
+        "bilingual_mode": eff_mode,
         "answer": fixed_answer,
         "answer_en": fixed_answer_en,
         "cited_pages": cited_pages,
@@ -1002,10 +1068,11 @@ async def answer_query(
     client_ip: str = "local",
     bilingual: bool = False,
 ) -> Dict[str, Any]:
-    """Step 5 (Sync): Dual-layer Query with 0-Token nonsense guard, Single-Flight coalescing, TTL cache, bilingual support, and queued concurrency guard."""
+    """Step 5 (Sync): Dual-layer Query with 0-Token nonsense guard, Single-Flight coalescing, TTL cache, dual-mode bilingual support, and queued concurrency guard."""
     budget = token_budget or settings.token_budget
     t_entry = time.perf_counter()
     out_cfg = resolve_output_config()
+    bilingual_mode = _effective_bilingual_mode(bilingual, out_cfg)
 
     # 代码硬底线 1：无意义/乱码输入（如 666666 / ??? / aaaaaa）0 Token 前置短路拦截，不扣每日额度、右侧 0 引用
     if is_nonsense_query_blocked(question, out_cfg):
@@ -1016,13 +1083,18 @@ async def answer_query(
             reason="nonsense_input",
             total_ms=(time.perf_counter() - t_entry) * 1000,
             override=out_cfg,
+            bilingual_mode=bilingual_mode,
         )
 
-    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    cached = _cache_get(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
     if cached is not None:
         return cached
 
-    cache_key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    cache_key = _build_query_cache_key(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
 
     for _attempt in range(2):
         is_leader, inflight_fut = _try_claim_or_join_inflight(cache_key)
@@ -1036,7 +1108,9 @@ async def answer_query(
                     "total_ms": round((time.perf_counter() - t_entry) * 1000, 1),
                 }
                 return out
-            cached_retry = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            cached_retry = _cache_get(
+                vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+            )
             if cached_retry is not None:
                 return cached_retry
             continue
@@ -1050,7 +1124,9 @@ async def answer_query(
             acquired_slot = True
 
             # 排队放行后再查一次缓存（避免等待期间同题已入缓存）
-            cached_after_wait = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            cached_after_wait = _cache_get(
+                vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+            )
             if cached_after_wait is not None:
                 leader_payload = cached_after_wait
                 return cached_after_wait
@@ -1074,32 +1150,55 @@ async def answer_query(
                     anchors=prep["drilldown"]["anchors"],
                     timings=prep["timings"],
                     override=out_cfg,
+                    bilingual_mode=bilingual_mode,
                 )
                 leader_payload = empty_res
                 return empty_res
 
-            answer_md = await llm_client.chat_text(
-                system_prompt=build_answer_system_prompt(out_cfg),
-                user_prompt=prep["user_prompt"],
-                temperature=out_cfg["query_temperature"],
-                max_tokens=out_cfg["query_max_output_tokens"],
-            )
+            answer_sys_zh = build_answer_system_prompt(out_cfg)
+            answer_temp = out_cfg["query_temperature"]
+            answer_max_toks = out_cfg["query_max_output_tokens"]
             answer_en_md = ""
-            if bilingual:
-                all_vault_pages = await asyncio.to_thread(list_wiki_pages, vault_root, False)
-                fixed_zh_pre, _ = _normalize_answer_wikilinks(answer_md, prep["packed_pages"], all_vault_pages)
-                encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_pre)
-                en_raw = await llm_client.chat_text(
-                    system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
-                    user_prompt=(
-                        f"Original user question: {question}\n\n"
-                        f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
-                        f"{encoded_zh}"
+
+            if bilingual and bilingual_mode == "parallel":
+                # 模式 1（默认）：独立同源英文生成 — 共享同一批内部法规依据，中英文两路并发直接作答
+                answer_md, answer_en_md = await asyncio.gather(
+                    llm_client.chat_text(
+                        system_prompt=answer_sys_zh,
+                        user_prompt=prep["user_prompt"],
+                        temperature=answer_temp,
+                        max_tokens=answer_max_toks,
                     ),
-                    temperature=0.0,
-                    max_tokens=2048,
+                    llm_client.chat_text(
+                        system_prompt=build_answer_system_prompt_en(out_cfg),
+                        user_prompt=_build_en_user_prompt(prep["user_prompt"]),
+                        temperature=answer_temp,
+                        max_tokens=answer_max_toks,
+                    ),
                 )
-                answer_en_md = _decode_translation_wikilinks(en_raw, tok_map)
+            else:
+                answer_md = await llm_client.chat_text(
+                    system_prompt=answer_sys_zh,
+                    user_prompt=prep["user_prompt"],
+                    temperature=answer_temp,
+                    max_tokens=answer_max_toks,
+                )
+                if bilingual:
+                    # 模式 2：中文 1:1 镜像翻译（[[CITE_N]] 不可变占位符锁号）
+                    all_vault_pages = await asyncio.to_thread(list_wiki_pages, vault_root, False)
+                    fixed_zh_pre, _ = _normalize_answer_wikilinks(answer_md, prep["packed_pages"], all_vault_pages)
+                    encoded_zh, tok_map = _encode_wikilinks_for_translation(fixed_zh_pre)
+                    en_raw = await llm_client.chat_text(
+                        system_prompt=TRANSLATE_TO_EN_SYSTEM_PROMPT,
+                        user_prompt=(
+                            f"Original user question: {question}\n\n"
+                            f"Authoritative Chinese answer to translate 1-to-1 (keep all [[CITE_N]] tokens unchanged):\n\n"
+                            f"{encoded_zh}"
+                        ),
+                        temperature=0.0,
+                        max_tokens=2048,
+                    )
+                    answer_en_md = _decode_translation_wikilinks(en_raw, tok_map)
 
             res = await asyncio.to_thread(
                 _finalize_query_result,
@@ -1111,15 +1210,19 @@ async def answer_query(
                 (time.perf_counter() - t0) * 1000,
                 answer_en_md,
                 bilingual,
+                bilingual_mode,
             )
-            est_total = (
-                int(prep.get("used_tokens", 0))
-                + estimate_tokens(answer_md)
-                + (estimate_tokens(answer_md) + estimate_tokens(answer_en_md) if bilingual else 0)
-                + (900 if bilingual else 600)
+            est_total = _estimate_query_tokens(
+                int(prep.get("used_tokens", 0)),
+                answer_md,
+                answer_en_md,
+                bilingual,
+                bilingual_mode,
             )
             await asyncio.to_thread(record_llm_usage, vault_root, est_total, "query")
-            _cache_put(vault_root, question, include_repealed, budget, res, bilingual=bilingual)
+            _cache_put(
+                vault_root, question, include_repealed, budget, res, bilingual=bilingual, bilingual_mode=bilingual_mode
+            )
             leader_payload = res
             return res
         finally:
@@ -1205,14 +1308,17 @@ def _build_stream_meta(
     budget: int,
     *,
     bilingual: bool,
+    bilingual_mode: str = "",
     cited_pages: List[Dict[str, Any]] | None = None,
     phase: str | None = None,
     answer: str | None = None,
 ) -> Dict[str, Any]:
+    eff_mode = (bilingual_mode or _effective_bilingual_mode(True)) if bilingual else ""
     payload: Dict[str, Any] = {
         "question": question,
         "rewrite": prep["rewrite"],
         "bilingual": bool(bilingual),
+        "bilingual_mode": eff_mode,
         "retrieved_pages": prep["enriched_retrieved"],
         "raw_drilldown": {
             "anchors": prep["drilldown"]["anchors"],
@@ -1247,6 +1353,7 @@ def _build_cached_stream_events(
             "question": payload["question"],
             "rewrite": payload["rewrite"],
             "bilingual": bool(payload.get("bilingual", bilingual)),
+            "bilingual_mode": str(payload.get("bilingual_mode") or ""),
             "retrieved_pages": payload["retrieved_pages"],
             "raw_drilldown": payload["raw_drilldown"],
             "used_tokens": payload["used_tokens"],
@@ -1267,13 +1374,22 @@ async def _stream_execute_leader(
     out_cfg: Dict[str, Any],
     t0: float,
     result_sink: Dict[str, Any],
+    bilingual_mode: str = "",
 ) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
-    """Leader execution body for SSE streaming (retrieval -> stream -> finalize -> cache)."""
+    """Leader execution body for SSE streaming (retrieval -> dual-mode stream -> finalize -> cache)."""
+    eff_mode = bilingual_mode if bilingual_mode else _effective_bilingual_mode(bilingual, out_cfg)
+    if bilingual and eff_mode == "parallel":
+        retrieving_msg = "正在检索企业法规库并核对原件条款（中英文同源并行流式模式）..."
+    elif bilingual:
+        retrieving_msg = "正在检索企业法规库并核对原件条款（中英文 1:1 镜像流式模式）..."
+    else:
+        retrieving_msg = "正在检索企业法规库并核对原件条款..."
+
     yield (
         "status",
         {
             "stage": "retrieving",
-            "message": "正在检索企业法规库并核对原件条款（中英文同步流式模式）..." if bilingual else "正在检索企业法规库并核对原件条款...",
+            "message": retrieving_msg,
         },
     )
     prep = await _prepare_query_context(
@@ -1295,6 +1411,7 @@ async def _stream_execute_leader(
             anchors=prep["drilldown"]["anchors"],
             timings=prep["timings"],
             override=out_cfg,
+            bilingual_mode=eff_mode,
         )
         result_sink["payload"] = empty_res
         yield ("meta", empty_res)
@@ -1302,7 +1419,7 @@ async def _stream_execute_leader(
         return
 
     # 检索完成立刻下发 meta（用户 ~2 秒就能先看到命中的依据与台账卡片，不再对着白屏干等！）
-    yield ("meta", _build_stream_meta(question, prep, budget, bilingual=bilingual))
+    yield ("meta", _build_stream_meta(question, prep, budget, bilingual=bilingual, bilingual_mode=eff_mode))
 
     chunks_zh: List[str] = []
     chunks_en: List[str] = []
@@ -1321,8 +1438,74 @@ async def _stream_execute_leader(
         ):
             chunks_zh.append(delta)
             yield ("delta", {"text": delta, "lang": "zh"})
+    elif eff_mode == "parallel":
+        # 双语模式 1（默认）：独立同源英文生成 — 共享同一批检索证据，中英文两路并发独立流式作答
+        sse_queue: asyncio.Queue[Tuple[str, Dict[str, Any]] | None] = asyncio.Queue()
+        zh_error: List[BaseException] = []
+        answer_sys_en = build_answer_system_prompt_en(out_cfg)
+        en_user_prompt = _build_en_user_prompt(prep["user_prompt"])
+
+        async def _run_zh_parallel() -> None:
+            try:
+                async for delta in llm_client.chat_text_stream(
+                    system_prompt=answer_sys_prompt,
+                    user_prompt=prep["user_prompt"],
+                    temperature=answer_temp,
+                    max_tokens=answer_max_toks,
+                ):
+                    chunks_zh.append(delta)
+                    await sse_queue.put(("delta", {"text": delta, "lang": "zh"}))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                zh_error.append(exc)
+
+        async def _run_en_parallel() -> None:
+            nonlocal had_stream_error
+            try:
+                async for delta in llm_client.chat_text_stream(
+                    system_prompt=answer_sys_en,
+                    user_prompt=en_user_prompt,
+                    temperature=answer_temp,
+                    max_tokens=answer_max_toks,
+                ):
+                    chunks_en.append(delta)
+                    await sse_queue.put(("delta", {"text": delta, "lang": "en"}))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                had_stream_error = True
+                err_msg = f"> [English parallel generation failed: {exc}]"
+                chunks_en.append(err_msg)
+                await sse_queue.put(("delta", {"text": err_msg, "lang": "en"}))
+
+        zh_task = asyncio.create_task(_run_zh_parallel())
+        en_task = asyncio.create_task(_run_en_parallel())
+
+        async def _parallel_coordinator() -> None:
+            try:
+                await asyncio.gather(zh_task, en_task)
+            finally:
+                await sse_queue.put(None)
+
+        coord_task = asyncio.create_task(_parallel_coordinator())
+        try:
+            while True:
+                ev = await sse_queue.get()
+                if ev is None:
+                    break
+                yield ev
+        finally:
+            pending_tasks = [t for t in [coord_task, zh_task, en_task] if not t.done()]
+            for t in pending_tasks:
+                t.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+        if zh_error:
+            raise zh_error[0]
     else:
-        # 双语段落/块级流水线同步翻译（v0.10.3）：
+        # 双语模式 2：段落/块级流水线 1:1 镜像翻译（v0.10.3）：
         # 中文边生成边按安全 Markdown 块切分 -> 单调追加锁定引用 -> Semaphore(2) 并发预译 -> 严格按块序实时推流
         all_vault_pages = await asyncio.to_thread(list_wiki_pages, vault_root, False)
         splitter = _MarkdownBlockSplitter(min_block_chars=120, max_block_chars=700)
@@ -1448,6 +1631,7 @@ async def _stream_execute_leader(
                                 prep,
                                 budget,
                                 bilingual=True,
+                                bilingual_mode=eff_mode,
                                 cited_pages=list(locked_cited_pages),
                                 phase="streaming_bilingual",
                             ),
@@ -1490,6 +1674,7 @@ async def _stream_execute_leader(
                                 prep,
                                 budget,
                                 bilingual=True,
+                                bilingual_mode=eff_mode,
                                 answer=fixed_zh_locked,
                                 cited_pages=list(locked_cited_pages),
                                 phase="translating_en",
@@ -1570,16 +1755,20 @@ async def _stream_execute_leader(
         (time.perf_counter() - t0) * 1000,
         full_en,
         bilingual,
+        eff_mode,
     )
-    est_total = (
-        int(prep.get("used_tokens", 0))
-        + estimate_tokens(full_zh)
-        + (estimate_tokens(full_zh) + estimate_tokens(full_en) if bilingual else 0)
-        + (900 if bilingual else 600)
+    est_total = _estimate_query_tokens(
+        int(prep.get("used_tokens", 0)),
+        full_zh,
+        full_en,
+        bilingual,
+        eff_mode,
     )
     await asyncio.to_thread(record_llm_usage, vault_root, est_total, "query")
     if not had_stream_error:
-        _cache_put(vault_root, question, include_repealed, budget, final_res, bilingual=bilingual)
+        _cache_put(
+            vault_root, question, include_repealed, budget, final_res, bilingual=bilingual, bilingual_mode=eff_mode
+        )
         result_sink["payload"] = final_res
     yield ("done", final_res)
 
@@ -1598,6 +1787,7 @@ async def stream_answer_query(
     budget = token_budget or settings.token_budget
     t0 = time.perf_counter()
     out_cfg = resolve_output_config()
+    bilingual_mode = _effective_bilingual_mode(bilingual, out_cfg)
 
     # 代码硬底线 1：无意义/乱码输入 0 Token 短路拦截
     if is_nonsense_query_blocked(question, out_cfg):
@@ -1608,13 +1798,16 @@ async def stream_answer_query(
             reason="nonsense_input",
             total_ms=(time.perf_counter() - t0) * 1000,
             override=out_cfg,
+            bilingual_mode=bilingual_mode,
         )
         yield ("meta", short_res)
         yield ("done", short_res)
         return
 
     # 热点缓存命中：毫秒级直接返回（0 API 调用、不占并发槽位）
-    cached = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    cached = _cache_get(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
     if cached is not None:
         meta_evt, done_evt = _build_cached_stream_events(
             cached, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
@@ -1623,7 +1816,9 @@ async def stream_answer_query(
         yield done_evt
         return
 
-    cache_key = _build_query_cache_key(vault_root, question, include_repealed, budget, bilingual=bilingual)
+    cache_key = _build_query_cache_key(
+        vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+    )
 
     for _attempt in range(2):
         is_leader, inflight_fut = _try_claim_or_join_inflight(cache_key)
@@ -1643,7 +1838,9 @@ async def stream_answer_query(
                 yield meta_evt
                 yield done_evt
                 return
-            cached_retry = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            cached_retry = _cache_get(
+                vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+            )
             if cached_retry is not None:
                 meta_evt, done_evt = _build_cached_stream_events(
                     cached_retry, bilingual=bilingual, elapsed_ms=(time.perf_counter() - t0) * 1000
@@ -1672,7 +1869,9 @@ async def stream_answer_query(
                 acquired_slot = True
 
             # 排队放行后再检查一次缓存，防止排队期间已有同题完成写入
-            cached_after_wait = _cache_get(vault_root, question, include_repealed, budget, bilingual=bilingual)
+            cached_after_wait = _cache_get(
+                vault_root, question, include_repealed, budget, bilingual=bilingual, bilingual_mode=bilingual_mode
+            )
             if cached_after_wait is not None:
                 result_sink["payload"] = cached_after_wait
                 meta_evt, done_evt = _build_cached_stream_events(
@@ -1691,6 +1890,7 @@ async def stream_answer_query(
                 out_cfg,
                 t0,
                 result_sink,
+                bilingual_mode=bilingual_mode,
             ):
                 yield ev
             return

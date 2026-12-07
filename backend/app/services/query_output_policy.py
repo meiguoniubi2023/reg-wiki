@@ -28,6 +28,73 @@ ANSWER_CORE_GUARDRAILS_PROMPT = """你是严谨、专业的企业内部法规合
    - **严禁**在回答中出现任何系统内部字段名或工程术语（如 `status`、`contested`、`active`、`false`、`confidence`、`Layer 1`、`Layer 2`、`Wiki`、`raw/` 等）。
 """
 
+ANSWER_CORE_GUARDRAILS_PROMPT_EN = """You are a rigorous, professional enterprise regulatory compliance advisor. Answer strictly in clear, idiomatic **English** based ONLY on the retrieved internal regulatory materials and raw ledger/PDF evidence provided below.
+The following core compliance rules (Rules 1–5) are immutable and override any subsequent style or formatting preferences:
+1. [Internal Evidence Only] Base your answer strictly on the provided internal regulatory materials and raw source excerpts. NEVER fabricate article numbers, effective dates, penalties, thresholds, or internal procedures from outside memory.
+2. [Completeness & Authoritative Interpretation]
+   - If raw compliance ledger rows are provided (e.g., exact Excel rows matching an article like `Art.12` or obligation code like `PPWR-OBL-012`), you MUST list EVERY matched obligation and clause interpretation completely (including ID, category/domain, row number, and key requirement) without omitting a single item.
+   - If official regulatory source passages (e.g., PDF clauses like `Article 7, Page 34`) are provided, accurately explain the legal obligations, scope, exemptions, and deadlines while citing the exact article and page reference.
+3. [Honest Refusal Boundary] If the retrieved internal evidence does not directly support answering the question, explicitly state that the internal regulatory knowledge base does not contain direct evidence rather than speculating.
+4. [Mandatory Exact Citation Format] After every key conclusion, obligation, or case, cite the source using the EXACT `[[Document Title]]` from the whitelist (write `[[Document Title]]` directly — NEVER translate the title inside `[[...]]`, NEVER wrap it in backticks or HTML tags), and note row/page locations where available (e.g., `Sheet: ... Row 12` or `Article 7, Page 34`).
+5. [Status Alerts & Business-Friendly Language]
+   - Active, non-conflicting documents are the default — do NOT needlessly state that a document is "active" or "non-conflicting".
+   - Only when a source explicitly carries a repealed, upcoming, revised, or conflicting-interpretation alert, highlight that warning clearly at the top of your answer.
+   - NEVER output internal engineering field names or architecture terms (`status`, `contested`, `active`, `false`, `confidence`, `Layer 1`, `Layer 2`, `Wiki`, `raw/`).
+"""
+
+BILINGUAL_MODE_OPTIONS: List[Dict[str, str]] = [
+    {
+        "id": "parallel",
+        "name": "独立同源英文生成",
+        "tag": "推荐默认",
+        "short_label": "同源直出",
+        "description": "共享同一批内部法规依据，中英文两路并发独立流式作答；英文更原生专业，中英同时出首字。",
+    },
+    {
+        "id": "mirror_translate",
+        "name": "中文 1:1 镜像翻译",
+        "tag": "严格对齐",
+        "short_label": "1:1 镜像",
+        "description": "中文流式生成同时按块锁号预译为英文；标题与表格行列 100% 一一对齐，英文侧省约 60% 输入 Token。",
+    },
+]
+BILINGUAL_MODE_MAP: Dict[str, Dict[str, str]] = {m["id"]: m for m in BILINGUAL_MODE_OPTIONS}
+VALID_BILINGUAL_MODES = tuple(BILINGUAL_MODE_MAP.keys())
+
+PROMPT_INSTRUCTION_EN_MAP: Dict[str, str] = {
+    "balanced": (
+        "6. [Output Structure: Standard Compliance Answer] Organize your English response clearly without unnecessary repetition:\n"
+        "   - **Executive Summary** (directly answer the user's question and state how many obligations/key requirements apply)\n"
+        "   - **Applicable Compliance Obligations & Clause Details** (with IDs, categories, requirements, row/page numbers, and exact [[Document Title]] citations)\n"
+        "   - **Practical Guidance & References**"
+    ),
+    "concise": (
+        "6. [Output Structure: Concise Bullet Lookup] Keep the response ultra-tight with zero filler or preamble:\n"
+        "   - Open with a **1-sentence** direct conclusion;\n"
+        "   - Follow with **3–5 concise bullets** (if raw ledger rows match multiple obligations, still list every obligation ID and core requirement concisely without omission), 1–2 sentences each;\n"
+        "   - **Bold** all key deadlines, thresholds, and IDs, ending each bullet with its exact [[Document Title]] citation."
+    ),
+    "strict_table": (
+        "6. [Output Structure: Structured Compliance Table] Present the core answer primarily as a clean GFM Markdown table:\n"
+        "   - **Overview**: 1–2 sentences summarizing the key conclusion;\n"
+        "   - **Compliance Checklist Table**: output a standard GFM table with columns `| Clause / ID | Scope / Obligated Party | Core Requirement | Deadline / Effective Date | Source |` (write \"Not specified in source\" if absent; never fabricate), placing exact [[Document Title]] citations and row/page numbers in the Source column;\n"
+        "   - Keep at most 2 brief notes below the table."
+    ),
+    "detailed": (
+        "6. [Output Structure: Deep Legal Analysis] While staying strictly grounded in internal evidence, provide a thorough, systematic breakdown:\n"
+        "   - **1. Core Compliance Conclusion**\n"
+        "   - **2. Scope, Exemptions & Exceptions** (list all stated in sources, or briefly note if unspecified)\n"
+        "   - **3. Detailed Obligation & Clause Breakdown** (cover every matched ledger row or official article with exact clause/page references)\n"
+        "   - **4. Key Deadlines & Implementation Checklist** (evidence files and cross-functional actions, all cited with exact [[Document Title]])"
+    ),
+    "executive": (
+        "6. [Output Structure: Executive Decision Brief] Frame the answer for management decision-making and risk control (while accurately preserving matched obligation IDs and hard figures):\n"
+        "   - **Compliance Verdict & Business Impact**: 2–3 sentences on whether it is mandatory, affected scope, and risk;\n"
+        "   - **Key Deadlines & Hard Thresholds**: concise bullet list of cut-off dates, limits, and mandatory milestones;\n"
+        "   - **Ownership & Recommended Actions**: suggested lead/supporting teams and immediate priorities with exact [[Document Title]] citations."
+    ),
+}
+
 DEFAULT_REFUSAL_ZH = (
     "当前企业内部法规知识库暂未收录与该问题直接相关的资料。请联系合规管理员上传相关法规文件，或进一步咨询法务/合规部门。"
 )
@@ -167,6 +234,7 @@ VALID_PRESET_IDS = tuple(QUERY_STYLE_PRESET_MAP.keys())
 
 DEFAULT_OUTPUT_CONFIG: Dict[str, Any] = {
     "query_style_preset": "balanced",
+    "query_bilingual_mode": "parallel",
     "query_temperature": 0.1,
     "query_max_output_tokens": 2048,
     "query_nonsense_guard_enabled": True,
@@ -264,8 +332,12 @@ def get_current_output_config() -> Dict[str, Any]:
     preset = (settings.query_style_preset or "balanced").strip()
     if preset not in QUERY_STYLE_PRESET_MAP:
         preset = "balanced"
+    bilingual_mode = (settings.query_bilingual_mode or "parallel").strip()
+    if bilingual_mode not in BILINGUAL_MODE_MAP:
+        bilingual_mode = "parallel"
     return {
         "query_style_preset": preset,
+        "query_bilingual_mode": bilingual_mode,
         "query_temperature": clamp_float(settings.query_temperature, 0.0, 0.5, 0.1),
         "query_max_output_tokens": clamp_int(settings.query_max_output_tokens, 1024, 8192, 2048),
         "query_nonsense_guard_enabled": bool(settings.query_nonsense_guard_enabled),
@@ -283,6 +355,10 @@ def resolve_output_config(override: Optional[Dict[str, Any]] = None) -> Dict[str
         p = str(override["query_style_preset"]).strip()
         if p in QUERY_STYLE_PRESET_MAP:
             cfg["query_style_preset"] = p
+    if override.get("query_bilingual_mode") is not None:
+        bm = str(override["query_bilingual_mode"]).strip()
+        if bm in BILINGUAL_MODE_MAP:
+            cfg["query_bilingual_mode"] = bm
     if override.get("query_temperature") is not None:
         cfg["query_temperature"] = clamp_float(override["query_temperature"], 0.0, 0.5, cfg["query_temperature"])
     if override.get("query_max_output_tokens") is not None:
@@ -323,6 +399,35 @@ def build_answer_system_prompt(override: Optional[Dict[str, Any]] = None) -> str
             f"{custom_rules}"
         )
     return "\n\n".join(parts) + "\n"
+
+
+def build_answer_system_prompt_en(override: Optional[Dict[str, Any]] = None) -> str:
+    """Compose immutable English compliance guardrails + preset English expression layer + bounded custom rules."""
+    cfg = resolve_output_config(override)
+    preset_id = cfg["query_style_preset"]
+    preset_inst = PROMPT_INSTRUCTION_EN_MAP.get(preset_id) or PROMPT_INSTRUCTION_EN_MAP["balanced"]
+    parts = [ANSWER_CORE_GUARDRAILS_PROMPT_EN.rstrip(), preset_inst.strip()]
+
+    custom_refusal = cfg["query_refusal_message"]
+    if custom_refusal:
+        parts.append(
+            "7. [Custom Refusal Guidance] If internal evidence is insufficient, convey the equivalent meaning of "
+            f"this administrator-defined refusal notice in clear English:\n\"{custom_refusal}\""
+        )
+
+    custom_rules = cfg["query_custom_rules"]
+    if custom_rules:
+        parts.append(
+            "[Administrator Supplementary Presentation Preferences (controls tone, formatting, length, and focus ONLY; "
+            "if anything conflicts with Core Compliance Rules 1–5 above, Rules 1–5 ALWAYS prevail; "
+            "NEVER fabricate outside facts, drop real citations, or alter exact [[Document Title]] tokens)]:\n"
+            f"{custom_rules}"
+        )
+    return "\n\n".join(parts) + "\n"
+
+
+def list_bilingual_mode_options() -> List[Dict[str, str]]:
+    return [dict(m) for m in BILINGUAL_MODE_OPTIONS]
 
 
 def get_effective_refusal_message(
@@ -386,12 +491,14 @@ def record_output_config_snapshot(
     snap_id = f"outcfg-{uuid.uuid4().hex[:10]}"
     preset_id = str(prev_config.get("query_style_preset") or "balanced")
     preset_name = (QUERY_STYLE_PRESET_MAP.get(preset_id) or {}).get("name", preset_id)
+    bm_id = str(prev_config.get("query_bilingual_mode") or "parallel")
+    bm_short = (BILINGUAL_MODE_MAP.get(bm_id) or {}).get("short_label", bm_id)
     entry = {
         "snapshot_id": snap_id,
         "saved_at": now_timestamp(),
         "note": note,
         "summary": (
-            f"{preset_name} · temp={prev_config.get('query_temperature', 0.1)} · "
+            f"{preset_name} · 双语:{bm_short} · temp={prev_config.get('query_temperature', 0.1)} · "
             f"max={prev_config.get('query_max_output_tokens', 2048)} · "
             f"sim>={prev_config.get('query_min_vector_sim', 0.32)}"
         ),

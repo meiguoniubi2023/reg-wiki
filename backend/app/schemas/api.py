@@ -102,6 +102,7 @@ class ConfigUpdateRequest(BaseModel):
 
     # 回答输出风格与防乱答控制（有界安全范围，不可覆盖核心合规铁律）
     query_style_preset: Optional[str] = Field(None, max_length=32)
+    query_bilingual_mode: Optional[str] = Field(None, max_length=32)
     query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
     query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
     query_nonsense_guard_enabled: Optional[bool] = None
@@ -116,6 +117,7 @@ class QueryOutputPreviewRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     include_repealed: bool = False
     query_style_preset: Optional[str] = Field(None, max_length=32)
+    query_bilingual_mode: Optional[str] = Field(None, max_length=32)
     query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
     query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
     query_nonsense_guard_enabled: Optional[bool] = None

@@ -22,10 +22,12 @@ from app.schemas.api import ConfigUpdateRequest
 from app.services.indexer_service import get_index_sync_stats, load_graph, refresh_lightweight_index
 from app.services.linter_service import run_structural_lint
 from app.services.query_output_policy import (
+    VALID_BILINGUAL_MODES,
     VALID_PRESET_IDS,
     find_output_config_snapshot,
     get_current_output_config,
     get_default_output_config,
+    list_bilingual_mode_options,
     list_output_config_history,
     list_public_presets,
     record_output_config_snapshot,
@@ -95,6 +97,7 @@ def get_admin_config() -> Dict[str, Any]:
         "audit_retention_days": int(settings.audit_retention_days or 0),
         **out_cfg,
         "query_style_presets": list_public_presets(),
+        "bilingual_mode_options": list_bilingual_mode_options(),
         "default_output_config": get_default_output_config(),
         "output_config_history": list_output_config_history(settings.vault_path),
         "daily_usage": get_daily_usage_snapshot(settings.vault_path),
@@ -210,6 +213,14 @@ def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
             output_changed = True
         settings.query_style_preset = preset_val
         env_updates["QUERY_STYLE_PRESET"] = preset_val
+    if req.query_bilingual_mode is not None:
+        bm_val = req.query_bilingual_mode.strip()
+        if bm_val not in VALID_BILINGUAL_MODES:
+            raise BadRequestError(f"不支持的双语英文生成模式：{bm_val}")
+        if bm_val != prev_out_cfg["query_bilingual_mode"]:
+            output_changed = True
+        settings.query_bilingual_mode = bm_val
+        env_updates["QUERY_BILINGUAL_MODE"] = bm_val
     if req.query_temperature is not None:
         temp_val = round(max(0.0, min(0.5, float(req.query_temperature))), 3)
         if temp_val != prev_out_cfg["query_temperature"]:
@@ -276,6 +287,8 @@ def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dic
         record_output_config_snapshot(settings.vault_path, prev_out_cfg, note=snapshot_note)
 
     settings.query_style_preset = str(cfg.get("query_style_preset") or "balanced")
+    bm_val = str(cfg.get("query_bilingual_mode") or "parallel").strip()
+    settings.query_bilingual_mode = bm_val if bm_val in VALID_BILINGUAL_MODES else "parallel"
     settings.query_temperature = round(max(0.0, min(0.5, float(cfg.get("query_temperature", 0.1)))), 3)
     settings.query_max_output_tokens = max(1024, min(8192, int(cfg.get("query_max_output_tokens", 2048))))
     settings.query_nonsense_guard_enabled = bool(cfg.get("query_nonsense_guard_enabled", True))
@@ -285,6 +298,7 @@ def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dic
 
     env_updates = {
         "QUERY_STYLE_PRESET": settings.query_style_preset,
+        "QUERY_BILINGUAL_MODE": settings.query_bilingual_mode,
         "QUERY_TEMPERATURE": str(settings.query_temperature),
         "QUERY_MAX_OUTPUT_TOKENS": str(settings.query_max_output_tokens),
         "QUERY_NONSENSE_GUARD_ENABLED": "true" if settings.query_nonsense_guard_enabled else "false",

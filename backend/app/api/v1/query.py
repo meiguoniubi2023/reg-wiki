@@ -42,7 +42,11 @@ def _estimate_query_audit_tokens(payload: Dict[str, Any], bilingual: bool) -> in
     ans_en = str(payload.get("answer_en") or "")
     if used == 0 and not (payload.get("retrieved_pages") or payload.get("cited_pages")):
         return 0
-    return used + estimate_tokens(ans) + (estimate_tokens(ans) + estimate_tokens(ans_en) if bilingual else 0) + (900 if bilingual else 600)
+    if not bilingual:
+        return used + estimate_tokens(ans) + 600
+    if str(payload.get("bilingual_mode") or "") == "parallel":
+        return 2 * used + estimate_tokens(ans) + estimate_tokens(ans_en) + 900
+    return used + 2 * estimate_tokens(ans) + estimate_tokens(ans_en) + 900
 
 
 def _record_done_query_audit(

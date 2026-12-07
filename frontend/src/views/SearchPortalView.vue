@@ -1,5 +1,5 @@
 <template>
-  <div class="portal-page" :class="{ 'has-result': hasResult, 'is-bilingual': isBilingualResult }">
+  <div class="portal-page" :class="{ 'has-result': hasResult, 'is-bilingual': isBilingualResult, 'is-embed': embedMode }">
     <!-- Centered Hero Heading (collapses cleanly once search starts) -->
     <div v-if="!hasResult" class="hero-head">
       <div class="hero-eyebrow">
@@ -206,6 +206,17 @@
               <div class="pane-head-left">
                 <span class="pane-lang-tag tag-en">EN</span>
                 <span class="pane-lang-title">English Answer</span>
+                <span
+                  v-if="result?.bilingual_mode"
+                  class="pane-mode-badge"
+                  :title="
+                    result.bilingual_mode === 'parallel'
+                      ? '独立同源英文生成：基于同一批内部法规依据并行直出'
+                      : '中文 1:1 镜像翻译：与中文段落及表格严格一一对齐'
+                  "
+                >
+                  {{ result.bilingual_mode === 'parallel' ? '同源直出' : '1:1 镜像' }}
+                </span>
               </div>
               <button
                 v-if="result.answer_en && !streaming"
@@ -227,7 +238,13 @@
             />
             <div v-else-if="streaming" class="pane-en-waiting">
               <div class="pane-en-wait-note">
-                {{ (result.phase === 'streaming_bilingual' || result.phase === 'translating_en') ? '首段中文已就绪，正在 1:1 镜像流式译为英文...' : '中文首段生成中，首段就绪后立即同步镜像英译...' }}
+                {{
+                  result.bilingual_mode === 'parallel'
+                    ? '正在基于内部法规库并行生成英文合规解答...'
+                    : (result.phase === 'streaming_bilingual' || result.phase === 'translating_en')
+                      ? '首段中文已就绪，正在 1:1 镜像流式译为英文...'
+                      : '中文首段生成中，首段就绪后立即同步镜像英译...'
+                }}
               </div>
               <el-skeleton :rows="4" animated style="margin: 10px 0;" />
             </div>
@@ -507,6 +524,17 @@ interface SourcePill {
   scrollTop?: number
 }
 
+const props = withDefaults(
+  defineProps<{
+    embedMode?: boolean
+    userLabel?: string
+  }>(),
+  {
+    embedMode: false,
+    userLabel: '',
+  }
+)
+
 const inputRef = ref<HTMLInputElement | null>(null)
 const proseRef = ref<HTMLElement | null>(null)
 const proseEnRef = ref<HTMLElement | null>(null)
@@ -567,13 +595,17 @@ async function submitPositiveFeedback() {
       .map((p: any) => String(p?.title || '').trim())
       .filter(Boolean)
       .slice(0, 8)
-    await api.submitQueryFeedback({
-      rating: 'up',
-      question: activeQuery.value || result.value.question || question.value,
-      answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
-      cited_titles: citedTitles,
-      bilingual: Boolean(result.value.bilingual),
-    })
+    await api.submitQueryFeedback(
+      {
+        rating: 'up',
+        question: activeQuery.value || result.value.question || question.value,
+        answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
+        cited_titles: citedTitles,
+        bilingual: Boolean(result.value.bilingual),
+      },
+      props.embedMode ? 'vue2_embed' : 'portal',
+      props.userLabel
+    )
     feedbackState.value = 'up'
     feedbackPanelOpen.value = false
   } catch (e: any) {
@@ -595,15 +627,19 @@ async function submitCorrectionFeedback() {
       .map((p: any) => String(p?.title || '').trim())
       .filter(Boolean)
       .slice(0, 8)
-    await api.submitQueryFeedback({
-      rating: 'down',
-      question: activeQuery.value || result.value.question || question.value,
-      answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
-      cited_titles: citedTitles,
-      bilingual: Boolean(result.value.bilingual),
-      reason_tag: feedbackReason.value || 'other',
-      comment: feedbackComment.value.trim().slice(0, 300),
-    })
+    await api.submitQueryFeedback(
+      {
+        rating: 'down',
+        question: activeQuery.value || result.value.question || question.value,
+        answer_preview: stripMarkdownForSummary(result.value.answer || '', 260),
+        cited_titles: citedTitles,
+        bilingual: Boolean(result.value.bilingual),
+        reason_tag: feedbackReason.value || 'other',
+        comment: feedbackComment.value.trim().slice(0, 300),
+      },
+      props.embedMode ? 'vue2_embed' : 'portal',
+      props.userLabel
+    )
     feedbackState.value = 'down'
     feedbackPanelOpen.value = false
     ElMessage.success('感谢纠错，已同步至管理员质量看板')
@@ -931,9 +967,11 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
           const prevAnswer = result.value?.answer || ''
           const prevAnswerEn = result.value?.answer_en || ''
           const prevCited = Array.isArray(result.value?.cited_pages) ? result.value.cited_pages : []
+          const prevMode = result.value?.bilingual_mode || ''
           result.value = {
             ...meta,
             bilingual: Boolean(meta?.bilingual ?? useBilingual),
+            bilingual_mode: typeof meta?.bilingual_mode === 'string' && meta.bilingual_mode ? meta.bilingual_mode : prevMode,
             answer: typeof meta?.answer === 'string' ? meta.answer : prevAnswer,
             answer_en: typeof meta?.answer_en === 'string' ? meta.answer_en : prevAnswerEn,
             cited_pages: Array.isArray(meta?.cited_pages) ? meta.cited_pages : prevCited,
@@ -971,7 +1009,9 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
         },
       },
       controller.signal,
-      useBilingual
+      useBilingual,
+      props.embedMode ? 'vue2_embed' : 'portal',
+      props.userLabel
     )
   } catch (err: any) {
     if (reqSeq !== activeSearchSeq) return
@@ -1276,6 +1316,12 @@ defineExpose({ resetToHome })
   z-index: 10;
   background: transparent;
   padding: 6px 0 10px;
+}
+.portal-page.is-embed .search-shell {
+  top: 0;
+}
+.portal-page.is-embed .result-side-rail {
+  top: 108px;
 }
 .portal-page.has-result .search-shell {
   background: rgba(248, 250, 252, 0.9);
@@ -1692,6 +1738,17 @@ defineExpose({ resetToHome })
   font-size: 13px;
   font-weight: 700;
   color: #0f172a;
+}
+.pane-mode-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+  letter-spacing: 0.01em;
+  cursor: default;
 }
 .pane-copy-btn {
   border: 1px solid #e2e8f0;

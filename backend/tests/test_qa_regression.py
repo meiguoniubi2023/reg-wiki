@@ -1450,11 +1450,13 @@ def test_compile_single_page_retry_and_isolation(tmp_path: Path):
 
 
 def test_v010_bilingual_parallel_query_stream_and_cache_isolation(tmp_path: Path):
-    """v0.10.0: Bilingual query runs single retrieval + parallel ZH/EN streaming, merges citations, and isolates cache."""
+    """v0.10.0: Bilingual query runs single retrieval + mirror translation streaming, merges citations, and isolates cache."""
     from app.core.guard import reset_runtime_guard_state
 
     orig_vault = settings.vault_dir
+    orig_bi_mode = settings.query_bilingual_mode
     settings.vault_dir = str(tmp_path)
+    settings.query_bilingual_mode = "mirror_translate"
     clear_query_cache()
     reset_runtime_guard_state()
     try:
@@ -1619,6 +1621,7 @@ def test_v010_bilingual_parallel_query_stream_and_cache_isolation(tmp_path: Path
         clear_query_cache()
         reset_runtime_guard_state()
         settings.vault_dir = orig_vault
+        settings.query_bilingual_mode = orig_bi_mode
 
 
 def test_v0103_bilingual_block_pipeline_interleaved_streaming_and_ordering(tmp_path: Path):
@@ -1668,7 +1671,9 @@ def test_v0103_bilingual_block_pipeline_interleaved_streaming_and_ordering(tmp_p
 
     # 2) End-to-end SSE pipeline test: true ZH/EN interleaving + out-of-order EN latency still emits strictly 0->1->2
     orig_vault = settings.vault_dir
+    orig_bi_mode = settings.query_bilingual_mode
     settings.vault_dir = str(tmp_path)
+    settings.query_bilingual_mode = "mirror_translate"
     clear_query_cache()
     reset_runtime_guard_state()
     try:
@@ -1862,6 +1867,7 @@ def test_v0103_bilingual_block_pipeline_interleaved_streaming_and_ordering(tmp_p
         clear_query_cache()
         reset_runtime_guard_state()
         settings.vault_dir = orig_vault
+        settings.query_bilingual_mode = orig_bi_mode
 
 
 def test_v0110_usage_audit_monitoring_security_and_csv_export(tmp_path: Path, monkeypatch):
