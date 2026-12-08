@@ -18,7 +18,6 @@ $PyVersion = "3.11.9"
 $PyZipName = "python-$PyVersion-embed-amd64.zip"
 $PyZipPath = Join-Path $CacheDir $PyZipName
 $PyDownloadUrls = @(
-    "https://mirrors.huaweicloud.com/python/$PyVersion/$PyZipName",
     "https://registry.npmmirror.com/-/binary/python/$PyVersion/$PyZipName",
     "https://www.python.org/ftp/python/$PyVersion/$PyZipName"
 )

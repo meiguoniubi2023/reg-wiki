@@ -23,7 +23,7 @@
 flowchart TB
     subgraph FE["前端展示层 (frontend/ & integrations/vue2/)"]
         P0["SearchPortalView.vue\nVue 3 员工智搜首页 (免登 · 双语双策略 · 溯源抽屉 · 👍/👎反馈)"]
-        P0V2["integrations/vue2/RegWikiIframePage.vue\nVue 2 / 灵雀极简 Iframe 嵌入壳 (纯 ES5 · 自动透传 userCN)"]
+        P0V2["integrations/vue2/RegWikiIframePage.vue\nVue 2 / 低代码平台极简 Iframe 嵌入壳 (纯 ES5 · 自动透传 userCN)"]
         V1["PipelineView.vue\n四步高亮流水线 / 涉密红线 / 版本替代自动识别 / 白盒规划回滚"]
         V1B["RawLibraryView.vue\n原始资料库 / 章节导航 / 逐字检索 / 历史归档切换"]
         V2["WikiBrowserView.vue\n虚拟树五类百科 / Wikilink / 在线编辑 / Lint 体检"]
@@ -84,7 +84,7 @@ reg-wiki-Antigravity/
 │   └── REQUIREMENTS.md          # 需求基线、验收状态矩阵与功能变更日志（活文档）
 ├── integrations/
 │   └── vue2/
-│       ├── RegWikiIframePage.vue # 极简零依赖 Vue 2 / 灵雀纯 ES5 iframe 壳组件（对接主站 /?embed=1&user=xxx，自动透传 userCN）
+│       ├── RegWikiIframePage.vue # 极简零依赖 Vue 2 / 低代码平台纯 ES5 iframe 壳组件（对接主站 /?embed=1&user=xxx，自动透传 userCN）
 │       └── README.md             # Vue 2 / 业务系统 Iframe 接入与 Nginx SSE 透传指南
 ├── backend/                     # Python 3.11 + FastAPI（企业标准 6 层解耦架构）
 │   ├── requirements.txt         # Python 依赖声明
@@ -358,4 +358,4 @@ updated: "YYYY-MM-DD"
   * `backup_vault.ps1` + `install_backup_task.ps1` / `uninstall_backup_task.ps1`：与后端 `config.py` 同规则解析 `VAULT_DIR`（`ENV:VAULT_DIR` > `backend/.env` > `../vault`），每日 02:00 自动压缩备份真实在用知识库与非敏感配置，并在包内写入含源路径与逐文件 SHA256 的 `backup-manifest.json`，默认滚动保留 14 天。
 * **自动化测试与构建门禁**：
   * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（**39 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、回答输出可控策略/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计、可控知识回补以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
-  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 灵雀合规门禁。
+  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 低代码平台兼容门禁。
