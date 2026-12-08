@@ -84,6 +84,151 @@ _STATUTE_ARTICLE_RE = re.compile(r"^(Article\s+[0-9]+[A-Za-z]?)\s*$", re.IGNOREC
 _STATUTE_ANNEX_RE = re.compile(r"^(ANNEX\s+[IVXLCDM0-9]+)\b.*", re.IGNORECASE)
 
 
+_EXCEL_CAT_COL_HINTS = ("分类", "类别", "角色", "主体", "领域", "类型", "category", "role", "type")
+
+
+def _summarize_sheet_category_values(sheet_body: str) -> List[str]:
+    """Extract distinct value counts for key classification/role columns inside a Markdown sheet table."""
+    lines = sheet_body.splitlines()
+    header_cells: List[str] = []
+    data_start = -1
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s.startswith("|") and i + 1 < len(lines) and re.match(r"^\|\s*:?-{2,}", lines[i + 1].strip()):
+            raw = s.strip("|")
+            header_cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", raw)]
+            data_start = i + 2
+            break
+    if not header_cells or data_start < 0:
+        return []
+
+    target_cols: List[tuple[int, str]] = []
+    for idx, h in enumerate(header_cells):
+        hl = h.lower()
+        if idx == 0 and hl in ("行号", "row"):
+            continue
+        if any(hint in hl for hint in _EXCEL_CAT_COL_HINTS):
+            target_cols.append((idx, h))
+    if not target_cols:
+        return []
+
+    col_counts: Dict[str, Dict[str, int]] = {h: {} for _, h in target_cols}
+    for ln in lines[data_start:]:
+        s = ln.strip()
+        if not s.startswith("|"):
+            break
+        cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", s.strip("|"))]
+        for col_idx, col_name in target_cols:
+            if col_idx < len(cells):
+                val = cells[col_idx].strip()
+                if val and len(val) <= 60:
+                    col_counts[col_name][val] = col_counts[col_name].get(val, 0) + 1
+
+    summaries: List[str] = []
+    for _, col_name in target_cols[:3]:
+        counts = col_counts.get(col_name) or {}
+        if not counts:
+            continue
+        items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        parts = [f"{k}({v}行)" for k, v in items[:25]]
+        suffix = f" 等共 {len(counts)} 类" if len(counts) > 25 else ""
+        summaries.append(f"- 【{col_name} 全量分类分布】：{'、'.join(parts)}{suffix}")
+    return summaries
+
+
+def _build_multisheet_excel_digest(raw_body: str, max_chars: int) -> str:
+    """Build a sheet-balanced digest for large multi-sheet Excels so middle sheets (e.g. 合规义务评估) are never truncated away."""
+    lines = raw_body.splitlines()
+    sheets: List[Dict[str, str]] = []
+    cur_name = ""
+    cur_lines: List[str] = []
+    preamble_lines: List[str] = []
+
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("## Sheet:"):
+            if cur_name:
+                sheets.append({"name": cur_name, "text": "\n".join(cur_lines).strip()})
+            cur_name = s[len("## Sheet:") :].strip()
+            cur_lines = [ln]
+        elif cur_name:
+            cur_lines.append(ln)
+        else:
+            preamble_lines.append(ln)
+    if cur_name:
+        sheets.append({"name": cur_name, "text": "\n".join(cur_lines).strip()})
+
+    if len(sheets) < 2:
+        return ""
+
+    toc_lines = [
+        f"### [智能抽纲说明] 本文档为多工作表超长 Excel（共 {len(raw_body):,} 字符，{len(sheets)} 张工作表），已为每张业务工作表均衡分配摘录配额并保留关键分类分布。",
+        "### 工作表全景大纲",
+    ]
+    substantive_sheets: List[Dict[str, Any]] = []
+    for sh in sheets:
+        cat_notes = _summarize_sheet_category_values(sh["text"])
+        is_instruction = "填写说明" in sh["name"]
+        toc_lines.append(f"- Sheet: {sh['name']}（约 {len(sh['text']):,} 字）" + (" [模板说明，摘录中已略过]" if is_instruction else ""))
+        if not is_instruction:
+            substantive_sheets.append(
+                {
+                    "name": sh["name"],
+                    "text": sh["text"],
+                    "cat_notes": cat_notes,
+                    "weight": 1.5 if any(k in sh["name"] for k in ("义务", "评估", "基础")) else 1.0,
+                }
+            )
+
+    if not substantive_sheets:
+        return ""
+
+    preamble = "\n".join(preamble_lines).strip()[:600]
+    header_block = "\n".join(toc_lines)
+    if preamble:
+        header_block = f"{preamble}\n\n{header_block}"
+
+    remaining_budget = max(4000, max_chars - len(header_block) - 400)
+
+    # Water-filling allocation: sheets smaller than their weighted share get 100% full text,
+    # and leftover budget is redistributed to larger sheets.
+    allocations: Dict[int, int] = {}
+    unassigned = list(range(len(substantive_sheets)))
+    while unassigned:
+        total_w = sum(substantive_sheets[i]["weight"] for i in unassigned)
+        changed = False
+        for i in list(unassigned):
+            share = int(remaining_budget * (substantive_sheets[i]["weight"] / max(0.1, total_w)))
+            need = len(substantive_sheets[i]["text"]) + sum(len(n) + 2 for n in substantive_sheets[i]["cat_notes"]) + 60
+            if need <= share:
+                allocations[i] = need
+                remaining_budget = max(0, remaining_budget - need)
+                unassigned.remove(i)
+                changed = True
+        if not changed:
+            total_w = sum(substantive_sheets[i]["weight"] for i in unassigned)
+            for i in unassigned:
+                allocations[i] = max(1200, int(remaining_budget * (substantive_sheets[i]["weight"] / max(0.1, total_w))))
+            break
+
+    section_parts: List[str] = [header_block]
+    for i, sh in enumerate(substantive_sheets):
+        cap = allocations.get(i, 2000)
+        notes_prefix = ("\n".join(sh["cat_notes"]) + "\n\n") if sh["cat_notes"] else ""
+        text = sh["text"]
+        if len(notes_prefix) + len(text) <= cap:
+            section_parts.append(f"{notes_prefix}{text}".strip())
+        else:
+            avail = max(800, cap - len(notes_prefix) - 120)
+            head_part = text[: int(avail * 0.65)].rstrip()
+            tail_part = text[-int(avail * 0.35) :].lstrip()
+            section_parts.append(
+                f"{notes_prefix}{head_part}\n\n...（Sheet「{sh['name']}」中间行已省略，保留首尾与全量分类分布，问答阶段支持全量精准下钻）...\n\n{tail_part}"
+            )
+
+    return "\n\n".join(section_parts)[:max_chars]
+
+
 def _build_smart_compile_excerpt(raw_body: str, max_chars: int = 28000) -> str:
     """Build a structure-aware digest for long EU official PDFs (60-150 pages) without losing operative articles."""
     if len(raw_body) <= max_chars:
@@ -142,7 +287,12 @@ def _build_smart_compile_excerpt(raw_body: str, max_chars: int = 28000) -> str:
             parts.append("### 4. 末尾罚则、废止与生效日期条款\n" + operative_text[-3500:])
         return "\n\n".join(parts)[:max_chars]
 
-    # 场景 B：普通超长文档（如大型执法报告 PDF / 超长 Excel）-> 目录大纲 + 头部 + 尾部
+    # 场景 B：多工作表超长 Excel（法规基础信息 + 章节解读 + 合规义务评估 + 里程碑）-> 分表均衡抽纲 + 保留全量分类分布
+    excel_digest = _build_multisheet_excel_digest(raw_body, max_chars=max_chars)
+    if excel_digest:
+        return excel_digest
+
+    # 场景 C：普通超长文档（如大型执法报告 PDF / Word）-> 目录大纲 + 头部 + 尾部
     sec_headings = [l.strip() for l in lines if l.strip().startswith("## ")]
     toc_block = ""
     if sec_headings:

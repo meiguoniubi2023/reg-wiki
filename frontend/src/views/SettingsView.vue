@@ -275,12 +275,41 @@
 
           <div v-if="activePreset && showSamplePreview" class="preset-sample-drawer">
             <div class="sample-drawer-cap">
-              「{{ activePreset.name }}」静态排版样例（点击右上角「沙箱试问预览」可用真实法规库实测）
+              「{{ activePreset.name }}」×「{{ form.query_citation_display === 'compact' ? '极简数字角标' : '完整资料标题标签' }}」静态排版样例（点击右上角「沙箱试问预览」可用真实法规库实测）
             </div>
             <div
               class="markdown-body preset-sample-body"
-              v-html="renderWikiMarkdown(activePreset.sample_preview)"
+              v-html="renderWikiMarkdown(activePreset.sample_preview, sampleCiteIndexMap, form.query_citation_display)"
             />
+          </div>
+
+          <!-- Citation Display Mode Switcher (Reversible Hot-Switch) -->
+          <div class="bilingual-mode-section">
+            <div class="section-row-head">
+              <span class="sub-heading">正文引用呈现方式（免重启热切换 · 随时可一键切回）</span>
+              <span class="short-hint">控制前台搜索正文中 [[资料标题]] 的呈现形态，切换保存后全站即刻生效</span>
+            </div>
+            <div class="bilingual-mode-grid">
+              <button
+                v-for="opt in citationDisplayOptions"
+                :key="opt.id"
+                type="button"
+                class="preset-card bilingual-mode-card"
+                :class="{ 'is-active': form.query_citation_display === opt.id }"
+                @click="form.query_citation_display = opt.id"
+              >
+                <div class="preset-card-top">
+                  <div class="bm-title-group">
+                    <strong class="preset-name">{{ opt.name }}</strong>
+                    <code class="bm-code">{{ opt.id }}</code>
+                  </div>
+                  <span class="preset-tag">
+                    {{ form.query_citation_display === opt.id ? '✓ 当前生效' : opt.tag }}
+                  </span>
+                </div>
+                <div class="preset-desc">{{ opt.description }}</div>
+              </button>
+            </div>
           </div>
 
           <!-- Bilingual English Generation Mode Switcher -->
@@ -448,6 +477,101 @@
             </el-form-item>
           </el-card>
         </div>
+
+        <!-- Homepage Recommended Search Cards Editor -->
+        <el-card shadow="never" class="clean-card mt-14">
+          <template #header>
+            <div class="card-head">
+              <div class="card-head-title">
+                <span class="card-title">首页推荐搜索场景配置</span>
+                <el-tag size="small" type="info" effect="plain">
+                  当前 {{ recQueries.length }} / 8 条
+                </el-tag>
+                <span v-if="recQueriesDirty" class="dirty-badge">
+                  <span class="dirty-dot" />
+                  推荐词未保存
+                </span>
+              </div>
+              <div class="card-head-ops">
+                <el-button
+                  size="small"
+                  :disabled="recQueries.length >= 8"
+                  @click="addRecQuery"
+                >
+                  + 添加一条
+                </el-button>
+                <el-button size="small" plain @click="resetRecQueriesToDefault">
+                  恢复默认 4 条
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="savingRecQueries"
+                  @click="handleSaveRecQueries"
+                >
+                  保存推荐搜索
+                </el-button>
+              </div>
+            </div>
+          </template>
+
+          <div class="short-hint" style="margin-bottom: 10px;">
+            配置后同步生效于：初始首页「常见合规检索场景」卡片、结果页顶部快捷胶囊与右侧「相关追问」（推荐配 4 条呈 2×2 整齐网格；清空为 0 条则隐藏首页推荐区）。
+          </div>
+
+          <div v-if="recQueries.length" class="rec-query-list">
+            <div v-for="(item, idx) in recQueries" :key="idx" class="rec-query-row">
+              <span class="rec-idx">{{ idx + 1 }}</span>
+              <el-select v-model="item.tone" size="small" style="width: 92px;">
+                <el-option label="科技蓝" value="blue" />
+                <el-option label="翠绿色" value="emerald" />
+                <el-option label="紫罗兰" value="violet" />
+                <el-option label="琥珀橙" value="amber" />
+              </el-select>
+              <el-select
+                v-model="item.icon"
+                size="small"
+                filterable
+                allow-create
+                default-first-option
+                style="width: 72px;"
+                title="图标符号"
+              >
+                <el-option label="§" value="§" />
+                <el-option label="✓" value="✓" />
+                <el-option label="◷" value="◷" />
+                <el-option label="✎" value="✎" />
+                <el-option label="★" value="★" />
+                <el-option label="⚖" value="⚖" />
+                <el-option label="📄" value="📄" />
+              </el-select>
+              <el-input
+                v-model="item.tag"
+                size="small"
+                maxlength="24"
+                placeholder="场景短标签（如：条款精查）"
+                style="width: 156px;"
+              />
+              <el-input
+                v-model="item.query"
+                size="small"
+                maxlength="120"
+                placeholder="输入点击后直接搜索的推荐提问..."
+                style="flex: 1; min-width: 220px;"
+              />
+              <div class="rec-row-ops">
+                <el-button size="small" link :disabled="idx === 0" title="上移" @click="moveRecQuery(idx, -1)">↑</el-button>
+                <el-button size="small" link :disabled="idx === recQueries.length - 1" title="下移" @click="moveRecQuery(idx, 1)">↓</el-button>
+                <el-button size="small" link type="danger" title="删除" @click="removeRecQuery(idx)">删除</el-button>
+              </div>
+            </div>
+          </div>
+          <el-empty
+            v-else
+            description="当前已清空首页推荐搜索（保存后首页将隐藏推荐卡片区，仅保留极简搜索框）"
+            :image-size="48"
+          />
+        </el-card>
       </div>
 
       <!-- ==================== TAB 3: 容量限流与熔断 ==================== -->
@@ -671,6 +795,9 @@
     >
       <div class="sandbox-meta-bar">
         <el-tag size="small" type="primary">预设：{{ activePreset?.name || form.query_style_preset }}</el-tag>
+        <el-tag size="small" :type="form.query_citation_display === 'compact' ? 'success' : 'info'">
+          引用：{{ form.query_citation_display === 'compact' ? '极简角标 [1]' : '完整标题标签' }}
+        </el-tag>
         <el-tag size="small" type="info">temp={{ form.query_temperature }}</el-tag>
         <el-tag size="small" type="info">max={{ form.query_max_output_tokens }}</el-tag>
         <el-tag size="small" type="info">sim≥{{ form.query_min_vector_sim }}</el-tag>
@@ -718,7 +845,10 @@
             <span class="short-hint">耗时 {{ previewResult.timings?.total_ms ?? 0 }} ms</span>
           </div>
         </div>
-        <div class="markdown-body sandbox-answer" v-html="renderWikiMarkdown(previewResult.answer || '')" />
+        <div
+          class="markdown-body sandbox-answer"
+          v-html="renderWikiMarkdown(previewResult.answer || '', previewCiteIndexMap, form.query_citation_display)"
+        />
       </div>
       <el-empty v-else description="输入问题或点击上方一键测试样例，即时预览当前草稿配置的输出风格与拦截效果" :image-size="56" />
 
@@ -740,11 +870,14 @@ import {
   type AdminConfigInfo,
   type BilingualMode,
   type BilingualModeOption,
+  type CitationDisplayMode,
+  type CitationDisplayOption,
   type OutputConfigHistoryItem,
   type QueryStylePresetInfo,
+  type RecommendedQueryItem,
   type StatusInfo,
 } from '../api'
-import { renderWikiMarkdown } from '../utils/markdown'
+import { normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
 
 type SettingsTabId = 'models' | 'output' | 'quotas' | 'audit'
 
@@ -764,6 +897,7 @@ const TAB_FIELD_GROUPS: Record<SettingsTabId, Array<keyof typeof form>> = {
   output: [
     'query_style_preset',
     'query_bilingual_mode',
+    'query_citation_display',
     'query_temperature',
     'query_max_output_tokens',
     'query_nonsense_guard_enabled',
@@ -808,6 +942,44 @@ const FALLBACK_BILINGUAL_OPTIONS: BilingualModeOption[] = [
 const bilingualModeOptions = computed<BilingualModeOption[]>(
   () => configInfo.value?.bilingual_mode_options || FALLBACK_BILINGUAL_OPTIONS,
 )
+const FALLBACK_CITATION_DISPLAY_OPTIONS: CitationDisplayOption[] = [
+  {
+    id: 'full',
+    name: '完整资料标题标签',
+    tag: '经典溯源',
+    short_label: '完整标题',
+    description: '正文内直接展示带编号的完整资料标题芯片，适合法务逐句核对来源文档名称。',
+  },
+  {
+    id: 'compact',
+    name: '极简数字角标',
+    tag: 'Google 风格',
+    short_label: '极简角标',
+    description: '正文仅展示精致数字上标 [1][2] 不打断阅读；悬停看完整标题、点击打开右侧原文抽屉，并精简顶部状态栏与次要侧栏条目。',
+  },
+]
+const citationDisplayOptions = computed<CitationDisplayOption[]>(
+  () => configInfo.value?.citation_display_options || FALLBACK_CITATION_DISPLAY_OPTIONS,
+)
+const sampleCiteIndexMap: Record<string, number> = {
+  [normalizeWikiTitleKey('欧盟包装和包装废弃物法规')]: 1,
+  [normalizeWikiTitleKey('包装分类标签义务')]: 2,
+}
+const previewCiteIndexMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
+  const res = previewResult.value
+  if (!res) return map
+  const pages = (res.cited_pages?.length ? res.cited_pages : res.retrieved_pages) || []
+  const rawOffset = Array.isArray(res.raw_drilldown?.hits) ? res.raw_drilldown.hits.length : 0
+  pages.forEach((p: any, idx: number) => {
+    const num = rawOffset + idx + 1
+    const key = normalizeWikiTitleKey(String(p?.title || ''))
+    if (key && !map[key]) map[key] = num
+    const stem = key.replace(/\([^)]*\)/g, '')
+    if (stem.length >= 4 && !map[stem]) map[stem] = num
+  })
+  return map
+})
 const outputHistory = computed<OutputConfigHistoryItem[]>(() => configInfo.value?.output_config_history || [])
 
 const form = reactive({
@@ -829,6 +1001,7 @@ const form = reactive({
   audit_retention_days: 90,
   query_style_preset: 'balanced',
   query_bilingual_mode: 'parallel' as BilingualMode,
+  query_citation_display: 'full' as CitationDisplayMode,
   query_temperature: 0.1,
   query_max_output_tokens: 2048,
   query_nonsense_guard_enabled: true,
@@ -881,6 +1054,7 @@ const customRuleChips = [
   '涉及不同国家/地区要求时优先用对比表格呈现',
 ]
 const previewSampleQuestions = [
+  '进口商合规义务有哪些？',
   'PPWR 第12条对应哪些合规义务？',
   '包装回收标签什么时候正式生效？',
   '666666',
@@ -948,6 +1122,7 @@ async function loadConfig() {
     form.audit_retention_days = cfg.audit_retention_days ?? 90
     form.query_style_preset = cfg.query_style_preset || 'balanced'
     form.query_bilingual_mode = cfg.query_bilingual_mode === 'mirror_translate' ? 'mirror_translate' : 'parallel'
+    form.query_citation_display = cfg.query_citation_display === 'compact' ? 'compact' : 'full'
     form.query_temperature = cfg.query_temperature ?? 0.1
     form.query_max_output_tokens = cfg.query_max_output_tokens ?? 2048
     form.query_nonsense_guard_enabled = cfg.query_nonsense_guard_enabled ?? true
@@ -955,6 +1130,9 @@ async function loadConfig() {
     form.query_refusal_message = cfg.query_refusal_message || ''
     form.query_custom_rules = cfg.query_custom_rules || ''
     initialSnapshot.value = { ...form }
+    const loadedRecs = Array.isArray(cfg.recommended_queries) ? cfg.recommended_queries : []
+    recQueries.value = loadedRecs.map((it) => ({ ...it }))
+    recQueriesSnapshot.value = JSON.stringify(recQueries.value)
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '读取模型配置失败')
   } finally {
@@ -963,6 +1141,68 @@ async function loadConfig() {
 }
 
 const saving = ref(false)
+const savingRecQueries = ref(false)
+const recQueries = ref<RecommendedQueryItem[]>([])
+const recQueriesSnapshot = ref('[]')
+const recQueriesDirty = computed(() => JSON.stringify(recQueries.value) !== recQueriesSnapshot.value)
+
+function addRecQuery() {
+  if (recQueries.value.length >= 8) return
+  const tones: Array<'blue' | 'emerald' | 'violet' | 'amber'> = ['blue', 'emerald', 'violet', 'amber']
+  const icons = ['§', '✓', '◷', '✎']
+  const idx = recQueries.value.length
+  recQueries.value.push({
+    tone: tones[idx % tones.length],
+    icon: icons[idx % icons.length],
+    tag: '高频合规检索',
+    query: '',
+  })
+}
+
+function moveRecQuery(idx: number, delta: number) {
+  const nextIdx = idx + delta
+  if (nextIdx < 0 || nextIdx >= recQueries.value.length) return
+  const copy = [...recQueries.value]
+  const [moved] = copy.splice(idx, 1)
+  copy.splice(nextIdx, 0, moved)
+  recQueries.value = copy
+}
+
+function removeRecQuery(idx: number) {
+  recQueries.value.splice(idx, 1)
+}
+
+function resetRecQueriesToDefault() {
+  const defaults = configInfo.value?.default_recommended_queries || []
+  if (defaults.length) {
+    recQueries.value = defaults.map((it) => ({ ...it }))
+  }
+}
+
+async function handleSaveRecQueries() {
+  const cleaned = recQueries.value
+    .map((it) => ({
+      tone: it.tone || 'blue',
+      icon: (it.icon || '§').trim().slice(0, 4) || '§',
+      tag: (it.tag || '合规检索').trim().slice(0, 24) || '合规检索',
+      query: (it.query || '').trim().slice(0, 120),
+    }))
+    .filter((it) => it.query.length > 0)
+
+  savingRecQueries.value = true
+  try {
+    const res = await api.updateRecommendedQueries(cleaned)
+    recQueries.value = (res.recommended_queries || []).map((it) => ({ ...it }))
+    recQueriesSnapshot.value = JSON.stringify(recQueries.value)
+    ElMessage.success(`已保存 ${recQueries.value.length} 条首页推荐搜索，前台即刻生效`)
+    emit('refresh-status')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '保存推荐搜索失败')
+  } finally {
+    savingRecQueries.value = false
+  }
+}
+
 const testing = ref(false)
 const rollingBack = ref(false)
 const resetting = ref(false)
@@ -990,6 +1230,7 @@ async function runSandboxPreview() {
       question: q,
       query_style_preset: form.query_style_preset,
       query_bilingual_mode: form.query_bilingual_mode,
+      query_citation_display: form.query_citation_display,
       query_temperature: form.query_temperature,
       query_max_output_tokens: form.query_max_output_tokens,
       query_nonsense_guard_enabled: form.query_nonsense_guard_enabled,
@@ -1753,6 +1994,47 @@ onMounted(loadConfig)
     grid-template-columns: 1fr;
   }
 }
+.rec-query-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rec-query-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.rec-idx {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.rec-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.card-head-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 480px) {
   .usage-grid {
     grid-template-columns: 1fr;

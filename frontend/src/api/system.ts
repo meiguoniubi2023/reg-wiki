@@ -1,5 +1,12 @@
 import { http } from './http'
-import type { AdminConfigInfo, StatusInfo } from '../types/domain'
+import type {
+  AdminConfigInfo,
+  KbChangelogAdminData,
+  KbChangelogEntry,
+  KbChangelogPublicData,
+  RecommendedQueryItem,
+  StatusInfo,
+} from '../types/domain'
 
 export interface AdminAuthStatus {
   auth_enabled: boolean
@@ -15,7 +22,12 @@ export interface AdminLoginResult {
 
 export const systemApi = {
   getStatus: () => http.get<StatusInfo>('/status').then((r) => r.data),
-  getAuthStatus: () => http.get<AdminAuthStatus>('/auth/status').then((r) => r.data),
+  getAuthStatus: (recordEnter = false) =>
+    http
+      .get<AdminAuthStatus>('/auth/status', {
+        params: recordEnter ? { record_enter: true } : undefined,
+      })
+      .then((r) => r.data),
   adminLogin: (password: string) =>
     http.post<AdminLoginResult>('/auth/login', { password }).then((r) => r.data),
   adminLogout: () => http.post('/auth/logout').then((r) => r.data),
@@ -31,4 +43,51 @@ export const systemApi = {
     http.post('/config/rollback-query-output', { snapshot_id: snapshot_id || null }).then((r) => r.data),
   resetQueryOutput: () =>
     http.post('/config/reset-query-output').then((r) => r.data),
+  getPublicChangelog: (limit = 60) =>
+    http.get<KbChangelogPublicData>('/changelog', { params: { limit } }).then((r) => r.data),
+  getAdminChangelog: () => http.get<KbChangelogAdminData>('/changelog/admin').then((r) => r.data),
+  updateChangelogScope: (scope_notice: string) =>
+    http.put<KbChangelogAdminData>('/changelog/scope', { scope_notice }).then((r) => r.data),
+  createChangelogEntry: (payload: {
+    title: string
+    summary?: string
+    operator?: string
+    timestamp?: string
+    pinned?: boolean
+    visible?: boolean
+    files?: Array<{ name: string; tag: string }>
+  }) =>
+    http
+      .post<KbChangelogAdminData & { entry: KbChangelogEntry }>('/changelog/entries', payload)
+      .then((r) => r.data),
+  updateChangelogEntry: (
+    entryId: string,
+    payload: {
+      title?: string
+      summary?: string
+      operator?: string
+      timestamp?: string
+      pinned?: boolean
+      visible?: boolean
+    }
+  ) =>
+    http
+      .put<KbChangelogAdminData & { entry: KbChangelogEntry }>(
+        `/changelog/entries/${encodeURIComponent(entryId)}`,
+        payload
+      )
+      .then((r) => r.data),
+  deleteChangelogEntry: (entryId: string) =>
+    http
+      .delete<KbChangelogAdminData & { deleted: boolean }>(
+        `/changelog/entries/${encodeURIComponent(entryId)}`
+      )
+      .then((r) => r.data),
+  updateRecommendedQueries: (items: RecommendedQueryItem[]) =>
+    http
+      .put<{ saved: boolean; recommended_queries: RecommendedQueryItem[] }>(
+        '/config/recommended-queries',
+        { items }
+      )
+      .then((r) => r.data),
 }

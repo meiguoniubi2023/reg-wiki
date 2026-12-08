@@ -4,6 +4,24 @@ const ADMIN_TOKEN_KEY = 'regwiki_admin_token'
 
 type UnauthorizedHandler = () => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
+let currentUserLabel = ''
+let currentSource = ''
+
+export function setCurrentUserLabel(label: string): void {
+  currentUserLabel = String(label || '').trim().slice(0, 64)
+}
+
+export function getCurrentUserLabel(): string {
+  return currentUserLabel
+}
+
+export function setCurrentSource(source: string): void {
+  currentSource = String(source || '').trim().slice(0, 24)
+}
+
+export function getCurrentSource(): string {
+  return currentSource
+}
 
 export function getAdminToken(): string {
   try {
@@ -39,10 +57,16 @@ export const http = axios.create({
 })
 
 http.interceptors.request.use((config) => {
+  config.headers = config.headers || {}
   const token = getAdminToken()
   if (token) {
-    config.headers = config.headers || {}
     config.headers['X-Admin-Token'] = token
+  }
+  if (currentUserLabel && !config.headers['X-RegWiki-User']) {
+    config.headers['X-RegWiki-User'] = encodeURIComponent(currentUserLabel)
+  }
+  if (currentSource && !config.headers['X-RegWiki-Source']) {
+    config.headers['X-RegWiki-Source'] = currentSource
   }
   return config
 })

@@ -24,6 +24,12 @@ _EN_STOPWORDS = {
     "about", "into", "under", "article", "art", "row", "sheet", "regulation", "directive",
 }
 
+_CATEGORY_COL_HINTS = (
+    "分类", "类别", "角色", "主体", "领域", "主题", "类型", "义务", "子项", "章节名称",
+    "category", "role", "type", "subject", "obligation",
+)
+_OBLIGATION_SHEET_HINTS = ("义务", "评估", "obligation", "assessment", "compliance")
+
 
 def _cn_to_int(cn: str) -> int | None:
     cn = cn.strip()
@@ -103,8 +109,23 @@ def extract_code_ids(text: str) -> List[str]:
     return ids
 
 
-def _extract_bilingual_fallback_terms(question: str, rewrite_queries: List[str]) -> List[str]:
-    """Extract clean English acronyms (PFAS/DPP/QR/RoHS/REACH) + jieba Chinese keywords."""
+def _compile_term_pattern(term: str) -> re.Pattern:
+    if re.search(r"[A-Za-z0-9]", term):
+        return re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", re.IGNORECASE)
+    return re.compile(re.escape(term))
+
+
+def _parse_md_row_cells(row: str) -> List[str]:
+    s = row.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", s)]
+
+
+def _extract_terms_from_texts(texts: List[str], *, limit: int = 12) -> List[str]:
+    """Extract clean English tokens + exact-mode jieba Chinese keywords (avoids noisy substring splits)."""
     terms: List[str] = []
     seen_lower: Set[str] = set()
 
@@ -116,19 +137,37 @@ def _extract_bilingual_fallback_terms(question: str, rewrite_queries: List[str])
         seen_lower.add(tl)
         terms.append(t)
 
-    for src_text in [question] + (rewrite_queries or [])[:3]:
+    for src_text in texts:
+        if not src_text:
+            continue
         for m in _EN_TERM_RE.finditer(src_text):
             w = m.group(1).strip("._-")
             if len(w) >= 2 and w.lower() not in _EN_STOPWORDS and not w.isdigit():
                 _add(w)
-
-    for src_text in [question] + (rewrite_queries or [])[:2]:
-        for tok in jieba.cut_for_search(src_text):
+        for tok in jieba.cut(src_text):
             t = tok.strip()
             if len(t) >= 2 and re.fullmatch(r"[\u4e00-\u9fff]+", t) and t not in _ZH_STOPWORDS:
                 _add(t)
+        if len(terms) >= limit:
+            break
 
-    return terms[:12]
+    return terms[:limit]
+
+
+def _extract_tiered_keywords(question: str, rewrite_queries: List[str]) -> Tuple[List[str], List[str]]:
+    """Split keywords into user-question core terms (high priority) vs LLM rewrite expansion terms (tie-breaker)."""
+    core_terms = _extract_terms_from_texts([question], limit=8)
+    core_lower = {t.lower() for t in core_terms}
+    rewrite_only = [q for q in (rewrite_queries or []) if q and q.strip() != question.strip()][:3]
+    raw_expand = _extract_terms_from_texts(rewrite_only, limit=12)
+    expand_terms = [t for t in raw_expand if t.lower() not in core_lower][:8]
+    return core_terms, expand_terms
+
+
+def _extract_bilingual_fallback_terms(question: str, rewrite_queries: List[str]) -> List[str]:
+    """Backward-compatible combined list of core + expansion terms."""
+    core_terms, expand_terms = _extract_tiered_keywords(question, rewrite_queries)
+    return (core_terms + expand_terms)[:12]
 
 
 def _clause_regex(num: str) -> re.Pattern:
@@ -241,12 +280,14 @@ def _parse_prose_articles(body: str) -> List[Dict[str, Any]]:
 
 def _search_prose_passages_by_keywords(
     body: str,
-    fallback_patterns: List[Tuple[str, re.Pattern]],
+    core_patterns: List[Tuple[str, re.Pattern]],
+    expand_patterns: List[Tuple[str, re.Pattern]] | None = None,
     max_passages: int = 3,
     max_chars_per_passage: int = 1200,
 ) -> List[Dict[str, Any]]:
     """Fallback keyword passage extraction for PDF/Word prose documents (e.g. ECHA enforcement reports)."""
-    if not fallback_patterns:
+    expand_patterns = expand_patterns or []
+    if not core_patterns and not expand_patterns:
         return []
     lines = body.splitlines()
     sections: List[Tuple[str, str]] = []
@@ -269,7 +310,9 @@ def _search_prose_passages_by_keywords(
     for idx, (sec, txt) in enumerate(sections):
         if len(txt) < 30:
             continue
-        score = sum(1 for _, pat in fallback_patterns if pat.search(txt))
+        score = sum(5 for _, pat in core_patterns if pat.search(txt)) + sum(
+            1 for _, pat in expand_patterns if pat.search(txt)
+        )
         if score > 0:
             scored.append((score, idx, sec, txt))
 
@@ -285,6 +328,114 @@ def _search_prose_passages_by_keywords(
     return passages
 
 
+def _score_table_rows_by_keywords(
+    tbl: Dict[str, Any],
+    core_patterns: List[Tuple[str, re.Pattern]],
+    expand_patterns: List[Tuple[str, re.Pattern]],
+    rewrite_clause_patterns: List[Tuple[str, re.Pattern]],
+    max_rows_per_table: int,
+) -> Tuple[List[str], int, float]:
+    """Score table rows with core-term gating, table-local IDF specificity, and category-column boosting."""
+    rows = tbl.get("rows") or []
+    if not rows:
+        return [], 0, 0.0
+
+    headers = _parse_md_row_cells(tbl.get("header") or "")
+    cat_col_indices: Set[int] = set()
+    for idx, h in enumerate(headers):
+        hl = h.lower()
+        if any(hint in hl for hint in _CATEGORY_COL_HINTS):
+            cat_col_indices.add(idx)
+
+    n_rows = len(rows)
+    if core_patterns:
+        # Compute table-local document frequency for each core term so ubiquitous terms
+        # (e.g. "PPWR" / "欧盟" appearing in 100% of rows) cannot drown out specific roles like "进口商".
+        term_dfs: Dict[str, int] = {}
+        for term, pat in core_patterns:
+            term_dfs[term] = sum(1 for r in rows if pat.search(r))
+
+        specific_core_terms: Set[str] = {
+            term for term, df in term_dfs.items() if df > 0 and (n_rows <= 3 or (df / n_rows) < 0.7)
+        }
+
+        # When a multi-term query (e.g. "欧盟PPWR进口商...") hits 0 rows on the specific subject ("进口商")
+        # and ONLY matches ubiquitous document-wide words ("PPWR"/"欧盟" in >=85% of rows), skip flooding
+        # this table with generic rows so 1-hop cross-sheet joins from matched obligation sheets can fill it cleanly.
+        if (
+            len(core_patterns) >= 2
+            and n_rows >= 8
+            and not specific_core_terms
+            and any(df == 0 for df in term_dfs.values())
+            and all((df == 0 or (df / n_rows) >= 0.85) for df in term_dfs.values())
+        ):
+            return [], 0, 0.0
+
+        scored_rows: List[Tuple[float, int, str]] = []
+        for row_idx, row in enumerate(rows):
+            hit_core_terms = [term for term, pat in core_patterns if pat.search(row)]
+            if not hit_core_terms:
+                continue
+            # If the table has specific core-term hits (e.g. "进口商" in 4/31 rows),
+            # drop rows that only matched ubiquitous terms (e.g. "PPWR" in 31/31 rows).
+            if specific_core_terms and not any(t in specific_core_terms for t in hit_core_terms):
+                continue
+
+            cells = _parse_md_row_cells(row)
+            score = 0.0
+            for term in hit_core_terms:
+                df_ratio = term_dfs[term] / max(1, n_rows)
+                # Specific core term scores up to ~30; ubiquitous term scores ~10.
+                score += 10.0 + 20.0 * (1.0 - df_ratio)
+
+            # Boost when core term matches directly inside a classification / role / category column
+            for col_idx in cat_col_indices:
+                if col_idx >= len(cells):
+                    continue
+                cell_val = cells[col_idx]
+                if not cell_val:
+                    continue
+                cell_low = cell_val.lower()
+                for term, pat in core_patterns:
+                    if term not in hit_core_terms:
+                        continue
+                    if pat.search(cell_val):
+                        score += 15.0
+                        tl = term.lower()
+                        if cell_low == tl or cell_low.startswith(tl):
+                            score += 15.0
+
+            # Low-weight tie-breakers from LLM rewrite expansion (only applied after core gate passed!)
+            for _, pat in expand_patterns:
+                if pat.search(row):
+                    score += 1.0
+            for _, pat in rewrite_clause_patterns:
+                if pat.search(row):
+                    score += 2.0
+
+            scored_rows.append((score, row_idx, row))
+
+        if scored_rows:
+            scored_rows.sort(key=lambda x: (-x[0], x[1]))
+            top_score = scored_rows[0][0]
+            return [r for _, _, r in scored_rows[:max_rows_per_table]], len(scored_rows), top_score
+
+        return [], 0, 0.0
+
+    # No core_terms in user question (rare, e.g. all stopwords) -> fall back gently to expand_patterns
+    if expand_patterns:
+        scored_rows = []
+        for row_idx, row in enumerate(rows):
+            sc = float(sum(1 for _, pat in expand_patterns if pat.search(row)))
+            if sc > 0:
+                scored_rows.append((sc, row_idx, row))
+        if scored_rows:
+            scored_rows.sort(key=lambda x: (-x[0], x[1]))
+            return [r for _, _, r in scored_rows[:max_rows_per_table]], len(scored_rows), scored_rows[0][0]
+
+    return [], 0, 0.0
+
+
 def drilldown_raw_sources(
     vault_root: Path,
     raw_paths: List[str],
@@ -294,28 +445,55 @@ def drilldown_raw_sources(
     max_chars_per_article: int = 3600,
 ) -> Dict[str, Any]:
     """Dual-mode raw drill-down: Markdown tables (Excel/Word/PPTX) + Statutory PDF/prose Article extraction."""
-    combined_query = " ".join([question] + (rewrite_queries or []))
-    clauses = extract_clause_numbers(combined_query)
-    code_ids = extract_code_ids(combined_query)
+    # Decouple explicit anchors in the user's original question from LLM-inferred rewrite anchors.
+    # Rewrite-inferred clauses (e.g. "Article 18") or generic prefixes (e.g. "PPWR-OBL") must NEVER
+    # disable keyword/category matching on structured tables when the user asked a topic/role question!
+    user_clauses = extract_clause_numbers(question)
+    user_code_ids = extract_code_ids(question)
 
-    clause_patterns = [(c, _clause_regex(c)) for c in clauses]
-    code_patterns = [(cid, _code_regex(cid)) for cid in code_ids]
+    rewrite_only_text = " ".join(
+        q for q in (rewrite_queries or []) if q and q.strip() != question.strip()
+    )
+    user_clause_low = {c.lower() for c in user_clauses}
+    user_code_up = {cid.upper() for cid in user_code_ids}
 
+    rewrite_clauses = [
+        c for c in extract_clause_numbers(rewrite_only_text) if c.lower() not in user_clause_low
+    ]
+    # Only accept rewrite-inferred code IDs that contain at least one digit (e.g. PPWR-OBL-012),
+    # preventing generic prefixes like "PPWR-OBL" or "EU-PPWR" from matching the entire table!
+    rewrite_code_ids = [
+        cid
+        for cid in extract_code_ids(rewrite_only_text)
+        if cid.upper() not in user_code_up and re.search(r"\d", cid)
+    ]
+
+    all_clauses = user_clauses + rewrite_clauses
+    all_code_ids = user_code_ids + rewrite_code_ids
+
+    user_clause_patterns = [(c, _clause_regex(c)) for c in user_clauses]
+    user_code_patterns = [(cid, _code_regex(cid)) for cid in user_code_ids]
+    rewrite_clause_patterns = [(c, _clause_regex(c)) for c in rewrite_clauses]
+    rewrite_code_patterns = [(cid, _code_regex(cid)) for cid in rewrite_code_ids]
+
+    has_user_explicit_anchor = bool(user_clause_patterns or user_code_patterns)
+
+    core_terms: List[str] = []
+    expand_terms: List[str] = []
     fallback_terms: List[str] = []
-    fallback_patterns: List[Tuple[str, re.Pattern]] = []
-    if not clause_patterns and not code_patterns:
-        fallback_terms = _extract_bilingual_fallback_terms(question, rewrite_queries)
-        for ft in fallback_terms:
-            if re.search(r"[A-Za-z0-9]", ft):
-                fallback_patterns.append(
-                    (ft, re.compile(rf"(?<![A-Za-z0-9]){re.escape(ft)}(?![A-Za-z0-9])", re.IGNORECASE))
-                )
-            else:
-                fallback_patterns.append((ft, re.compile(re.escape(ft))))
+    core_patterns: List[Tuple[str, re.Pattern]] = []
+    expand_patterns: List[Tuple[str, re.Pattern]] = []
 
-    evidence_blocks: List[str] = []
+    if not has_user_explicit_anchor:
+        core_terms, expand_terms = _extract_tiered_keywords(question, rewrite_queries)
+        fallback_terms = (core_terms + expand_terms)[:12]
+        core_patterns = [(t, _compile_term_pattern(t)) for t in core_terms]
+        expand_patterns = [(t, _compile_term_pattern(t)) for t in expand_terms]
+
+    evidence_entries: List[Dict[str, Any]] = []
     hit_summary: List[Dict[str, Any]] = []
     seen_raw: Set[str] = set()
+    seq_order = 0
 
     for raw_rel in raw_paths:
         if not raw_rel or raw_rel in seen_raw:
@@ -340,43 +518,72 @@ def drilldown_raw_sources(
         if tables:
             matched_by_table: Dict[int, List[str]] = {}
             total_matched_by_table: Dict[int, int] = {}
+            score_by_table: Dict[int, float] = {}
             joined_clauses: List[str] = []
+            keyword_join_source_tables: Set[int] = set()
 
             for t_idx, tbl in enumerate(tables):
                 if "填写说明" in tbl["section"]:
                     continue
 
-                if clause_patterns or code_patterns:
+                if has_user_explicit_anchor:
                     all_hits: List[str] = []
                     for row in tbl["rows"]:
                         is_hit = False
-                        if clause_patterns and any(pat.search(row) for _, pat in clause_patterns):
+                        if user_clause_patterns and any(pat.search(row) for _, pat in user_clause_patterns):
                             is_hit = True
-                        if code_patterns and any(pat.search(row) for _, pat in code_patterns):
+                        if user_code_patterns and any(pat.search(row) for _, pat in user_code_patterns):
                             is_hit = True
                             for c_num in extract_clause_numbers(row):
-                                if c_num.lower() not in {x.lower() for x in clauses} and c_num.lower() not in {x.lower() for x in joined_clauses}:
+                                if c_num.lower() not in {x.lower() for x in user_clauses} and c_num.lower() not in {x.lower() for x in joined_clauses}:
                                     joined_clauses.append(c_num)
                         if is_hit:
                             all_hits.append(row)
                     if all_hits:
                         total_matched_by_table[t_idx] = len(all_hits)
                         matched_by_table[t_idx] = all_hits[:max_rows_per_table]
-                elif fallback_patterns:
-                    scored_rows: List[Tuple[int, int, str]] = []
-                    for row_idx, row in enumerate(tbl["rows"]):
-                        score = sum(1 for _, pat in fallback_patterns if pat.search(row))
-                        if score > 0:
-                            scored_rows.append((score, row_idx, row))
-                    if scored_rows:
-                        scored_rows.sort(key=lambda x: (-x[0], x[1]))
-                        total_matched_by_table[t_idx] = len(scored_rows)
-                        matched_by_table[t_idx] = [r for _, _, r in scored_rows[:max_rows_per_table]]
+                        score_by_table[t_idx] = 100.0
+                else:
+                    kw_rows, kw_total, kw_score = _score_table_rows_by_keywords(
+                        tbl=tbl,
+                        core_patterns=core_patterns,
+                        expand_patterns=expand_patterns,
+                        rewrite_clause_patterns=rewrite_clause_patterns,
+                        max_rows_per_table=max_rows_per_table,
+                    )
+                    if kw_rows:
+                        total_matched_by_table[t_idx] = kw_total
+                        matched_by_table[t_idx] = kw_rows
+                        sec_low = tbl["section"].lower()
+                        obl_bonus = 15.0 if any(h in sec_low for h in _OBLIGATION_SHEET_HINTS) else 0.0
+                        score_by_table[t_idx] = kw_score + obl_bonus
+                        # 1-hop cross-sheet join: if a focused set of obligation/assessment rows matched,
+                        # pull referenced Art.N rows from sibling sheets (e.g. Sheet: 章节解读) automatically.
+                        if obl_bonus > 0 and kw_total <= 15:
+                            keyword_join_source_tables.add(t_idx)
+                            for row in kw_rows:
+                                for c_num in extract_clause_numbers(row):
+                                    if c_num.lower() not in {x.lower() for x in joined_clauses}:
+                                        joined_clauses.append(c_num)
+                    elif rewrite_clause_patterns or rewrite_code_patterns:
+                        # Gentle fallback for cross-lingual tables where Chinese core_terms had 0 hits
+                        rw_hits: List[str] = []
+                        for row in tbl["rows"]:
+                            if any(pat.search(row) for _, pat in rewrite_clause_patterns) or any(
+                                pat.search(row) for _, pat in rewrite_code_patterns
+                            ):
+                                rw_hits.append(row)
+                        if rw_hits:
+                            total_matched_by_table[t_idx] = len(rw_hits)
+                            matched_by_table[t_idx] = rw_hits[:max_rows_per_table]
+                            score_by_table[t_idx] = 5.0
 
             if joined_clauses:
                 join_pats = [_clause_regex(c) for c in joined_clauses[:12]]
                 for t_idx, tbl in enumerate(tables):
                     if "填写说明" in tbl["section"]:
+                        continue
+                    if not has_user_explicit_anchor and t_idx in keyword_join_source_tables:
                         continue
                     existing_rows = list(matched_by_table.get(t_idx, []))
                     existing_set = set(existing_rows)
@@ -389,25 +596,42 @@ def drilldown_raw_sources(
                             if len(existing_rows) < max_rows_per_table:
                                 existing_rows.append(row)
                                 existing_set.add(row)
-                    if existing_rows:
+                    if existing_rows and extra_found > 0:
                         prev_total = total_matched_by_table.get(t_idx, len(matched_by_table.get(t_idx, [])))
                         total_matched_by_table[t_idx] = prev_total + extra_found
                         matched_by_table[t_idx] = existing_rows
+                        if t_idx not in score_by_table:
+                            score_by_table[t_idx] = 12.0
 
             if matched_by_table:
-                block_lines = [f"=== 原始台账精准匹配行（来源文件：{orig_name}） ==="]
-                if clauses:
-                    block_lines.append(f"- 归一化条款锚点：{', '.join(f'Art.{c} / 第{c}条' for c in clauses)}")
-                if code_ids:
-                    block_lines.append(f"- 精确编号锚点：{', '.join(code_ids)}")
-                if joined_clauses:
-                    block_lines.append(f"- 跨表 1 跳联动展开条款：{', '.join(f'Art.{c}' for c in joined_clauses)}")
-                block_lines.append("")
-
-                for t_idx, rows in matched_by_table.items():
+                # Emit one focused evidence block per matched sheet, ranked highest-relevance first,
+                # so high-confidence obligation sheets (e.g. Sheet: 合规义务评估) are never starved
+                # by a giant sibling sheet or PDF block during context packing!
+                ordered_t_indices = sorted(
+                    matched_by_table.keys(),
+                    key=lambda idx: (-score_by_table.get(idx, 0.0), idx),
+                )
+                for t_idx in ordered_t_indices:
+                    rows = matched_by_table[t_idx]
                     tbl = tables[t_idx]
                     total_cnt = total_matched_by_table.get(t_idx, len(rows))
                     truncated = total_cnt > len(rows)
+
+                    block_lines = [f"=== 原始台账精准匹配行（来源文件：{orig_name}） ==="]
+                    if has_user_explicit_anchor and user_clauses:
+                        block_lines.append(
+                            f"- 归一化条款锚点：{', '.join(f'Art.{c} / 第{c}条' for c in user_clauses)}"
+                        )
+                    if has_user_explicit_anchor and user_code_ids:
+                        block_lines.append(f"- 精确编号锚点：{', '.join(user_code_ids)}")
+                    if not has_user_explicit_anchor and core_terms:
+                        block_lines.append(f"- 核心主题词命中：{', '.join(core_terms)}")
+                    if joined_clauses:
+                        block_lines.append(
+                            f"- 跨表 1 跳联动展开条款：{', '.join(f'Art.{c}' for c in joined_clauses[:12])}"
+                        )
+                    block_lines.append("")
+
                     if truncated:
                         block_lines.append(
                             f"#### {tbl['section']}（共命中 {total_cnt} 行，当前展示最相关的前 {len(rows)} 行，其余 {total_cnt - len(rows)} 行已截断省略）"
@@ -417,7 +641,24 @@ def drilldown_raw_sources(
                     block_lines.append(tbl["header"])
                     block_lines.append(tbl["sep"])
                     block_lines.extend(rows)
-                    block_lines.append("")
+
+                    block_text = "\n".join(block_lines).strip()
+                    sheet_score = score_by_table.get(t_idx, 0.0)
+                    evidence_entries.append(
+                        {
+                            "kind": "table",
+                            "priority": 1000.0 + sheet_score,
+                            "seq": seq_order,
+                            "raw_path": raw_rel,
+                            "original_filename": orig_name,
+                            "section": tbl["section"],
+                            "header": tbl["header"],
+                            "sep": tbl["sep"],
+                            "rows": rows,
+                            "text": block_text,
+                        }
+                    )
+                    seq_order += 1
 
                     hit_summary.append(
                         {
@@ -432,25 +673,25 @@ def drilldown_raw_sources(
                             "header": tbl["header"],
                             "rows": rows,
                             "content": "",
+                            "_priority": 1000.0 + sheet_score,
                         }
                     )
 
-                evidence_blocks.append("\n".join(block_lines).strip())
                 continue
 
         # =====================================================================
         # MODE B: 官方法规 PDF / 纯文本文档条款段落按页精准抽取（Article N / 第N条）
         # =====================================================================
         prose_passages: List[Dict[str, Any]] = []
-        if clauses:
-            want_keys = {c.lower() for c in clauses}
+        if all_clauses:
+            want_keys = {c.lower() for c in all_clauses}
             parsed_articles = _parse_prose_articles(body)
             by_key: Dict[str, List[Dict[str, Any]]] = {}
             for art in parsed_articles:
                 if art["clause_key"] in want_keys:
                     by_key.setdefault(art["clause_key"], []).append(art)
 
-            for c in clauses:
+            for c in all_clauses:
                 candidates_art = by_key.get(c.lower()) or []
                 if not candidates_art:
                     continue
@@ -466,13 +707,18 @@ def drilldown_raw_sources(
                     truncated = len(raw_txt) > max_chars_per_article
                     content_md = raw_txt[:max_chars_per_article] + ("\n\n...（条文较长，已截断尾部）" if truncated else "")
                     prose_passages.append({"section": sec_label, "content": content_md, "truncated": truncated})
-        elif fallback_patterns:
-            prose_passages = _search_prose_passages_by_keywords(body, fallback_patterns, max_passages=3)
+        elif core_patterns or expand_patterns:
+            prose_passages = _search_prose_passages_by_keywords(
+                body,
+                core_patterns,
+                expand_patterns,
+                max_passages=3,
+            )
 
         if prose_passages:
             block_lines = [f"=== 官方法规原文条款段落（来源文件：{orig_name}） ==="]
-            if clauses:
-                block_lines.append(f"- 命中法条锚点：{', '.join(f'Article {c} / 第{c}条' for c in clauses)}")
+            if all_clauses:
+                block_lines.append(f"- 命中法条锚点：{', '.join(f'Article {c} / 第{c}条' for c in all_clauses)}")
             block_lines.append("")
             for psg in prose_passages:
                 block_lines.append(f"#### {psg['section']}")
@@ -491,12 +737,38 @@ def drilldown_raw_sources(
                         "header": "",
                         "rows": [],
                         "content": psg["content"],
+                        "_priority": 500.0 if user_clauses else 200.0,
                     }
                 )
-            evidence_blocks.append("\n".join(block_lines).strip())
+            evidence_entries.append(
+                {
+                    "kind": "passage",
+                    "priority": 500.0 if user_clauses else 200.0,
+                    "seq": seq_order,
+                    "raw_path": raw_rel,
+                    "original_filename": orig_name,
+                    "section": prose_passages[0]["section"],
+                    "text": "\n".join(block_lines).strip(),
+                }
+            )
+            seq_order += 1
+
+    # Order evidence entries so structured high-confidence tables come BEFORE long prose PDF passages
+    evidence_entries.sort(key=lambda e: (-e["priority"], e["seq"]))
+    hit_summary.sort(key=lambda h: -float(h.get("_priority", 0.0)))
+    for h in hit_summary:
+        h.pop("_priority", None)
+
+    evidence_blocks = [e["text"] for e in evidence_entries]
 
     return {
-        "anchors": {"clauses": clauses, "code_ids": code_ids, "fallback_terms": fallback_terms},
+        "anchors": {
+            "clauses": all_clauses,
+            "code_ids": all_code_ids,
+            "fallback_terms": fallback_terms,
+            "core_terms": core_terms,
+        },
         "evidence_blocks": evidence_blocks,
+        "evidence_items": evidence_entries,
         "hits": hit_summary,
     }

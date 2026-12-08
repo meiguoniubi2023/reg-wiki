@@ -21,13 +21,19 @@ from app.repositories.vault_repo import (
 from app.schemas.api import ConfigUpdateRequest
 from app.services.indexer_service import get_index_sync_stats, load_graph, refresh_lightweight_index
 from app.services.linter_service import run_structural_lint
+from app.services.portal_config_service import (
+    get_default_recommended_queries,
+    get_recommended_queries,
+)
 from app.services.query_output_policy import (
     VALID_BILINGUAL_MODES,
+    VALID_CITATION_DISPLAY_MODES,
     VALID_PRESET_IDS,
     find_output_config_snapshot,
     get_current_output_config,
     get_default_output_config,
     list_bilingual_mode_options,
+    list_citation_display_options,
     list_output_config_history,
     list_public_presets,
     record_output_config_snapshot,
@@ -68,6 +74,8 @@ def get_system_status(vault_root: Path) -> Dict[str, Any]:
         "max_upload_batch": settings.max_upload_batch,
         "max_upload_file_mb": settings.max_upload_file_mb,
         "max_question_chars": settings.max_question_chars,
+        "query_citation_display": get_current_output_config()["query_citation_display"],
+        "recommended_queries": get_recommended_queries(vault_root),
     }
 
 
@@ -98,9 +106,12 @@ def get_admin_config() -> Dict[str, Any]:
         **out_cfg,
         "query_style_presets": list_public_presets(),
         "bilingual_mode_options": list_bilingual_mode_options(),
+        "citation_display_options": list_citation_display_options(),
         "default_output_config": get_default_output_config(),
         "output_config_history": list_output_config_history(settings.vault_path),
         "daily_usage": get_daily_usage_snapshot(settings.vault_path),
+        "recommended_queries": get_recommended_queries(settings.vault_path),
+        "default_recommended_queries": get_default_recommended_queries(),
     }
 
 
@@ -221,6 +232,14 @@ def update_non_secret_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
             output_changed = True
         settings.query_bilingual_mode = bm_val
         env_updates["QUERY_BILINGUAL_MODE"] = bm_val
+    if req.query_citation_display is not None:
+        cd_val = req.query_citation_display.strip()
+        if cd_val not in VALID_CITATION_DISPLAY_MODES:
+            raise BadRequestError(f"不支持的正文引用展示模式：{cd_val}")
+        if cd_val != prev_out_cfg["query_citation_display"]:
+            output_changed = True
+        settings.query_citation_display = cd_val
+        env_updates["QUERY_CITATION_DISPLAY"] = cd_val
     if req.query_temperature is not None:
         temp_val = round(max(0.0, min(0.5, float(req.query_temperature))), 3)
         if temp_val != prev_out_cfg["query_temperature"]:
@@ -289,6 +308,8 @@ def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dic
     settings.query_style_preset = str(cfg.get("query_style_preset") or "balanced")
     bm_val = str(cfg.get("query_bilingual_mode") or "parallel").strip()
     settings.query_bilingual_mode = bm_val if bm_val in VALID_BILINGUAL_MODES else "parallel"
+    cd_val = str(cfg.get("query_citation_display") or "full").strip()
+    settings.query_citation_display = cd_val if cd_val in VALID_CITATION_DISPLAY_MODES else "full"
     settings.query_temperature = round(max(0.0, min(0.5, float(cfg.get("query_temperature", 0.1)))), 3)
     settings.query_max_output_tokens = max(1024, min(8192, int(cfg.get("query_max_output_tokens", 2048))))
     settings.query_nonsense_guard_enabled = bool(cfg.get("query_nonsense_guard_enabled", True))
@@ -299,6 +320,7 @@ def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dic
     env_updates = {
         "QUERY_STYLE_PRESET": settings.query_style_preset,
         "QUERY_BILINGUAL_MODE": settings.query_bilingual_mode,
+        "QUERY_CITATION_DISPLAY": settings.query_citation_display,
         "QUERY_TEMPERATURE": str(settings.query_temperature),
         "QUERY_MAX_OUTPUT_TOKENS": str(settings.query_max_output_tokens),
         "QUERY_NONSENSE_GUARD_ENABLED": "true" if settings.query_nonsense_guard_enabled else "false",

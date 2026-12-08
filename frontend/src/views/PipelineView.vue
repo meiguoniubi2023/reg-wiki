@@ -6,6 +6,9 @@
         <div class="flex-between">
           <span class="card-title">法规知识入库流程（上传资料 → AI 生成百科 → 补齐语义搜索）</span>
           <div class="btn-row">
+            <el-button size="small" type="primary" plain @click="changelogDrawerVisible = true">
+              📢 前台更新日志管理
+            </el-button>
             <el-button size="small" @click="rulesDrawerVisible = true">编译规则说明</el-button>
             <el-button size="small" @click="openSnapshotsDialog">历史编译回滚</el-button>
             <el-button size="small" @click="handleInit" :loading="initLoading">检查存储目录</el-button>
@@ -905,6 +908,9 @@
         </div>
       </div>
     </el-drawer>
+
+    <!-- Knowledge Base Scope & Changelog Curation Drawer -->
+    <ChangelogManagerDrawer v-model="changelogDrawerVisible" />
   </div>
 </template>
 
@@ -912,6 +918,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
+import ChangelogManagerDrawer from '../components/ChangelogManagerDrawer.vue'
 import {
   api,
   type CompilePlanResult,
@@ -970,6 +977,7 @@ const compileSnapshots = ref<CompileSnapshotItem[]>([])
 const rollingBackId = ref<string | null>(null)
 
 const rulesDrawerVisible = ref(false)
+const changelogDrawerVisible = ref(false)
 
 const activeDiffAudit = computed(() => {
   if (!expandedDiffPath.value || !lastCompile.value?.audit_report) return null

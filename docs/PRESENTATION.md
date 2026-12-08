@@ -83,9 +83,9 @@
 
 ```mermaid
 flowchart TB
-    subgraph CLIENT["前端展示层 (Vue 3 主站 + Vue 2 零依赖单页嵌入)"]
+    subgraph CLIENT["前端展示层 (Vue 3 主站 + Vue 2 Iframe 极简嵌入壳)"]
         P1["员工智搜首页\nSearchPortalView.vue (免登 · 双语双策略 · 👍/👎反馈)"]
-        P2["Vue 2 外部嵌入页\nRegWikiSearchPage.vue (零依赖 · :user-label)"]
+        P2["Vue 2 外部嵌入壳\nRegWikiIframePage.vue (纯 ES5 · 自动透传 userCN)"]
         P3["法规管理员工作台\n流水线 / 原始库 / 百科质检 / 审计纠错 / 4分栏配置"]
     end
 

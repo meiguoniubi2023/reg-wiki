@@ -31,7 +31,7 @@ function sanitizeInlineHtml(raw: string): string {
 }
 
 let activeCitationIndexMap: Record<string, number> | null = null
-let activeCiteDisplayMode: 'full' | 'ref' = 'full'
+let activeCiteDisplayMode: 'full' | 'ref' | 'compact' = 'full'
 
 export function normalizeWikiTitleKey(text: string): string {
   return (text || '')
@@ -64,6 +64,13 @@ function renderChip(target: string, label?: string): string {
   const cleanTarget = target.trim()
   const display = (label || target).trim()
   const citeIdx = lookupCitationIndex(cleanTarget, display)
+  if (activeCiteDisplayMode === 'compact') {
+    const safeTarget = escapeHtml(cleanTarget)
+    if (citeIdx !== null) {
+      return `<span role="button" tabindex="0" class="wikilink-chip has-cite-idx is-compact-cite" data-wikilink="${safeTarget}" data-cite-idx="${citeIdx}" title="参考依据 [${citeIdx}]：${safeTarget}">${citeIdx}</span>`
+    }
+    return `<span role="button" tabindex="0" class="wikilink-chip is-compact-cite" data-wikilink="${safeTarget}" title="参考依据：${safeTarget}">↗</span>`
+  }
   if (activeCiteDisplayMode === 'ref') {
     const safeTarget = escapeHtml(cleanTarget)
     if (citeIdx !== null) {
@@ -213,14 +220,26 @@ wikiMarked.use({
 })
 
 /**
+ * Clean raw [[Document Title]] markup for clipboard copy in compact citation mode.
+ */
+export function stripWikilinksForCopy(md: string): string {
+  if (!md) return ''
+  return md
+    .replace(/\s*`?\[\[[^\[\]\n]+?\]\]`?/g, '')
+    .replace(/[ \t]+([。，、；：！？.,;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim()
+}
+
+/**
  * Render Markdown to sanitized HTML with safe native [[Page Title]] clickable chips.
  * Optionally pass `citationIndexMap` (normalized title -> 1-based right-rail index) and
- * `citeDisplayMode` ('full' shows badge + title; 'ref' renders compact pure-English badge + Ref.N).
+ * `citeDisplayMode` ('full' shows badge + title; 'ref' renders compact English Ref.N; 'compact' renders Google-style superscript [N]).
  */
 export function renderWikiMarkdown(
   md: string,
   citationIndexMap?: Record<string, number> | null,
-  citeDisplayMode: 'full' | 'ref' = 'full'
+  citeDisplayMode: 'full' | 'ref' | 'compact' = 'full'
 ): string {
   if (!md) return ''
   activeCitationIndexMap = citationIndexMap || null

@@ -3,17 +3,17 @@
   <!-- MODE 1 (DEFAULT): 极简用户端门户 (单页 AI 法规智搜，前后台职责隔离) -->
   <!-- =================================================================== -->
   <div v-if="appMode === 'portal'" class="portal-shell" :class="{ 'is-embed-shell': isEmbedMode }">
-    <header v-if="!isEmbedMode" class="portal-topbar">
+    <header class="portal-topbar">
       <div class="portal-brand" @click="goPortalSearch">
         <div class="portal-logo">法</div>
         <span>企业法规智搜</span>
       </div>
 
       <nav class="portal-nav">
-        <span class="portal-corpus-badge" title="当前企业法规库已收录的原始法规与评估文件数量">
-          <span class="corpus-dot" />
-          已收录 {{ status?.raw_count ?? 0 }} 份资料
-        </span>
+        <KbChangelogPopover
+          :raw-count="status?.raw_count ?? 0"
+          :refresh-key="changelogRefreshKey"
+        />
         <button class="portal-admin-btn" @click="enterAdmin('pipeline')">
           管理后台 ↗
         </button>
@@ -21,7 +21,13 @@
     </header>
 
     <main class="portal-main">
-      <SearchPortalView ref="portalSearchRef" :embed-mode="isEmbedMode" :user-label="embedUserLabel" />
+      <SearchPortalView
+        ref="portalSearchRef"
+        :embed-mode="isEmbedMode"
+        :user-label="embedUserLabel"
+        :recommended-queries="status?.recommended_queries"
+        :citation-display="status?.query_citation_display"
+      />
     </main>
   </div>
 
@@ -193,8 +199,15 @@ import {
   Reading,
 } from '@element-plus/icons-vue'
 import { api } from './api'
-import { clearAdminToken, onAdminUnauthorized, setAdminToken } from './api/http'
+import {
+  clearAdminToken,
+  onAdminUnauthorized,
+  setAdminToken,
+  setCurrentSource,
+  setCurrentUserLabel,
+} from './api/http'
 import { useVaultStatus } from './composables/useVaultStatus'
+import KbChangelogPopover from './components/KbChangelogPopover.vue'
 import SearchPortalView from './views/SearchPortalView.vue'
 import PipelineView from './views/PipelineView.vue'
 import RawLibraryView from './views/RawLibraryView.vue'
@@ -206,6 +219,10 @@ import SettingsView from './views/SettingsView.vue'
 const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams()
 const isEmbedMode = ref(urlParams.get('embed') === '1' || urlParams.get('embed') === 'true')
 const embedUserLabel = ref((urlParams.get('user') || urlParams.get('userLabel') || '').trim().slice(0, 64))
+setCurrentUserLabel(embedUserLabel.value)
+if (isEmbedMode.value) {
+  setCurrentSource('vue2_embed')
+}
 
 const appMode = ref<'portal' | 'admin'>('portal')
 const adminTab = ref('pipeline')
@@ -218,6 +235,7 @@ const pendingAdminTab = ref('pipeline')
 const passwordInputRef = ref<{ focus?: () => void } | null>(null)
 
 const { status, refreshStatus: loadStatus } = useVaultStatus()
+const changelogRefreshKey = ref(0)
 const wikiJumpPath = ref('')
 const rawJumpPath = ref('')
 const queryJumpQuestion = ref('')
@@ -246,9 +264,8 @@ function focusPasswordInput() {
 }
 
 async function enterAdmin(tab = 'pipeline') {
-  if (isEmbedMode.value) return
   try {
-    const auth = await api.getAuthStatus()
+    const auth = await api.getAuthStatus(true)
     adminAuthEnabled.value = auth.auth_enabled
     if (!auth.auth_enabled || auth.authenticated) {
       adminTab.value = tab
@@ -303,6 +320,7 @@ async function handleAdminLogout() {
 
 function backToPortal() {
   appMode.value = 'portal'
+  changelogRefreshKey.value += 1
   loadStatus()
 }
 
@@ -331,13 +349,12 @@ function handleEmbedMessage(e: MessageEvent) {
   const data = e.data as Record<string, unknown>
   if (data.type === 'regwiki:set-user' && typeof data.userLabel === 'string') {
     embedUserLabel.value = data.userLabel.trim().slice(0, 64)
+    setCurrentUserLabel(embedUserLabel.value)
   }
 }
 
 onMounted(() => {
-  if (!isEmbedMode.value) {
-    loadStatus()
-  }
+  loadStatus()
   if (isEmbedMode.value && typeof window !== 'undefined') {
     window.addEventListener('message', handleEmbedMessage)
   }

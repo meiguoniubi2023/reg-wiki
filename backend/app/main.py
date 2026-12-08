@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+import asyncio
 import inspect
+from urllib.parse import urlsplit
 
 import jieba
 from fastapi import FastAPI, HTTPException, Request
@@ -11,12 +13,37 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import api_router
 from app.clients.ark_client import close_shared_http_clients
+from app.clients.proxy_auth import is_winhttp_available, refresh_windows_proxy_auth
 from app.core.config import settings
 from app.core.exceptions import RegWikiError
 from app.core.logging import logger
 from app.repositories.vault_repo import list_raw_sources, list_wiki_pages
 from app.services.indexer_service import warm_index_cache
 from app.services.init_service import init_vault
+
+
+async def _proxy_keepalive_loop() -> None:
+    """
+    Keep Windows corporate proxy NTLM/Kerberos IP-session warm when the host PC is
+    unattended or screen-locked (0 Token HEAD probe via native WinHTTP).
+    """
+    # Small initial delay keeps startup instant and avoids network probes during short TestClient runs
+    await asyncio.sleep(5.0)
+    while True:
+        interval_min = int(settings.proxy_keepalive_interval_minutes or 0)
+        if interval_min <= 0:
+            return
+        target_url = (settings.llm_base_url or settings.embedding_base_url or "").strip()
+        if target_url:
+            host = (urlsplit(target_url if "://" in target_url else f"https://{target_url}").hostname or "").lower()
+            if host and host not in ("localhost", "127.0.0.1", "::1") and not host.endswith(".invalid"):
+                try:
+                    await refresh_windows_proxy_auth(target_url, force=True)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Proxy keep-alive probe skipped/error: %s", exc)
+        await asyncio.sleep(max(1, interval_min) * 60)
 
 
 @asynccontextmanager
@@ -30,16 +57,24 @@ async def lifespan(_app: FastAPI):
         warm_index_cache(settings.vault_path)
     except Exception:
         pass
+    keepalive_task: asyncio.Task | None = None
+    if is_winhttp_available() and int(settings.proxy_keepalive_interval_minutes or 0) > 0:
+        keepalive_task = asyncio.create_task(_proxy_keepalive_loop())
     logger.info(
-        "RegWiki started | mode=%s | bind=%s:%s | vault=%s",
+        "RegWiki started | mode=%s | bind=%s:%s | vault=%s | proxy_keepalive=%smin",
         settings.app_mode,
         settings.bind_host,
         settings.backend_port,
         settings.vault_path,
+        settings.proxy_keepalive_interval_minutes if keepalive_task else 0,
     )
     try:
         yield
     finally:
+        if keepalive_task is not None:
+            keepalive_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await keepalive_task
         await close_shared_http_clients()
 
 

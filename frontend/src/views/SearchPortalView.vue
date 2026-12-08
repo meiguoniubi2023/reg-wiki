@@ -64,7 +64,7 @@
       </div>
 
       <!-- Compact Example Chips shown ONLY in result mode so reading stays uncluttered -->
-      <div v-if="hasResult" class="chips-row">
+      <div v-if="hasResult && quickChips.length > 0" class="chips-row">
         <button
           v-for="chip in quickChips"
           :key="chip"
@@ -79,23 +79,25 @@
 
     <!-- Landing Scenario Cards + Trust Strip (Visible on initial homepage, collapses cleanly once search starts) -->
     <section v-if="!hasResult" class="landing-scenarios">
-      <div class="scenarios-label">常见合规检索场景 · 点击直接体验</div>
-      <div class="scenario-grid">
-        <button
-          v-for="card in scenarioCards"
-          :key="card.query"
-          class="scenario-card"
-          :class="`tone-${card.tone}`"
-          @click="runChip(card.query)"
-        >
-          <div class="scenario-top">
-            <span class="scenario-icon">{{ card.icon }}</span>
-            <span class="scenario-tag">{{ card.tag }}</span>
-            <span class="scenario-arrow">→</span>
-          </div>
-          <div class="scenario-q">{{ card.query }}</div>
-        </button>
-      </div>
+      <template v-if="scenarioCards.length > 0">
+        <div class="scenarios-label">常见合规检索场景 · 点击直接体验</div>
+        <div class="scenario-grid">
+          <button
+            v-for="card in scenarioCards"
+            :key="card.query"
+            class="scenario-card"
+            :class="`tone-${card.tone}`"
+            @click="runChip(card.query)"
+          >
+            <div class="scenario-top">
+              <span class="scenario-icon">{{ card.icon }}</span>
+              <span class="scenario-tag">{{ card.tag }}</span>
+              <span class="scenario-arrow">→</span>
+            </div>
+            <div class="scenario-q">{{ card.query }}</div>
+          </button>
+        </div>
+      </template>
 
       <div class="trust-strip">
         <span class="trust-item"><span class="trust-dot dot-blue" />仅依据企业内部法规库作答，杜绝外部臆测</span>
@@ -183,9 +185,9 @@
               <button
                 v-if="result.answer && !streaming"
                 class="pane-copy-btn"
-                @click="copyText(result.answer, '已复制中文结论')"
+                @click="copyText(formatTextForCopy(result.answer), '已复制中文结论')"
               >
-                复制中文
+                复制
               </button>
             </div>
             <div
@@ -193,7 +195,7 @@
               ref="proseRef"
               class="prose markdown-body"
               :class="{ 'is-streaming': streaming && result.phase !== 'translating_en' }"
-              v-html="renderWikiMarkdown(result.answer, citationIndexMap)"
+              v-html="renderWikiMarkdown(result.answer, citationIndexMap, zhCiteRenderMode)"
               @click="handleProseClick"
               @mouseover="handleProseMouseOver"
               @mouseleave="hoveredCiteIdx = null"
@@ -212,18 +214,18 @@
                   :title="
                     result.bilingual_mode === 'parallel'
                       ? '独立同源英文生成：基于同一批内部法规依据并行直出'
-                      : '中文 1:1 镜像翻译：与中文段落及表格严格一一对齐'
+                      : 'Translated from the Chinese answer with aligned paragraphs and tables'
                   "
                 >
-                  {{ result.bilingual_mode === 'parallel' ? '同源直出' : '1:1 镜像' }}
+                  {{ result.bilingual_mode === 'parallel' ? '同源直出' : 'Translate from Chinese' }}
                 </span>
               </div>
               <button
                 v-if="result.answer_en && !streaming"
                 class="pane-copy-btn"
-                @click="copyText(result.answer_en, 'Copied English answer')"
+                @click="copyText(formatTextForCopy(result.answer_en), 'Copied English answer')"
               >
-                Copy EN
+                Copy
               </button>
             </div>
             <div
@@ -231,7 +233,7 @@
               ref="proseEnRef"
               class="prose prose-en markdown-body"
               :class="{ 'is-streaming': streaming }"
-              v-html="renderWikiMarkdown(result.answer_en, citationIndexMap, 'ref')"
+              v-html="renderWikiMarkdown(result.answer_en, citationIndexMap, enCiteRenderMode)"
               @click="handleProseClick"
               @mouseover="handleProseMouseOver"
               @mouseleave="hoveredCiteIdx = null"
@@ -242,8 +244,8 @@
                   result.bilingual_mode === 'parallel'
                     ? '正在基于内部法规库并行生成英文合规解答...'
                     : (result.phase === 'streaming_bilingual' || result.phase === 'translating_en')
-                      ? '首段中文已就绪，正在 1:1 镜像流式译为英文...'
-                      : '中文首段生成中，首段就绪后立即同步镜像英译...'
+                      ? 'Translating from Chinese...'
+                      : '中文首段生成中，首段就绪后立即同步译为英文...'
                 }}
               </div>
               <el-skeleton :rows="4" animated style="margin: 10px 0;" />
@@ -258,7 +260,7 @@
             ref="proseRef"
             class="prose markdown-body"
             :class="{ 'is-streaming': streaming }"
-            v-html="renderWikiMarkdown(result.answer, citationIndexMap)"
+            v-html="renderWikiMarkdown(result.answer, citationIndexMap, zhCiteRenderMode)"
             @click="handleProseClick"
             @mouseover="handleProseMouseOver"
             @mouseleave="hoveredCiteIdx = null"
@@ -354,7 +356,7 @@
           </div>
           <div class="side-source-list">
             <button
-              v-for="(pill, idx) in sourcePills"
+              v-for="(pill, idx) in visibleSourcePills"
               :key="pill.key"
               class="side-source-item"
               :class="{ 'is-linked-hover': hoveredCiteIdx === idx + 1 }"
@@ -373,6 +375,14 @@
                 <div class="side-source-sub" :title="pill.sub">{{ pill.sub }}</div>
               </div>
               <span class="side-source-arrow">›</span>
+            </button>
+            <button
+              v-if="isCompactCitations && sourcePills.length > 4"
+              type="button"
+              class="side-source-more-btn"
+              @click="sourcesExpanded = !sourcesExpanded"
+            >
+              {{ sourcesExpanded ? '收起次要依据 ▴' : `展开其余 ${sourcePills.length - 4} 条依据 ▾` }}
             </button>
           </div>
         </div>
@@ -505,9 +515,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api } from '../api'
+import { api, type CitationDisplayMode, type RecommendedQueryItem } from '../api'
 import { formatCategory, formatStatus } from '../utils/labels'
-import { normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
+import { normalizeWikiTitleKey, renderWikiMarkdown, stripWikilinksForCopy } from '../utils/markdown'
 
 interface SourcePill {
   key: string
@@ -528,12 +538,21 @@ const props = withDefaults(
   defineProps<{
     embedMode?: boolean
     userLabel?: string
+    recommendedQueries?: RecommendedQueryItem[]
+    citationDisplay?: CitationDisplayMode
   }>(),
   {
     embedMode: false,
     userLabel: '',
+    recommendedQueries: undefined,
+    citationDisplay: 'full',
   }
 )
+
+const isCompactCitations = computed(() => props.citationDisplay === 'compact')
+const zhCiteRenderMode = computed<'full' | 'compact'>(() => (isCompactCitations.value ? 'compact' : 'full'))
+const enCiteRenderMode = computed<'ref' | 'compact'>(() => (isCompactCitations.value ? 'compact' : 'ref'))
+const sourcesExpanded = ref(false)
 
 const inputRef = ref<HTMLInputElement | null>(null)
 const proseRef = ref<HTMLElement | null>(null)
@@ -659,7 +678,7 @@ const activePill = computed<SourcePill | null>(() =>
 const drawerWikiBody = ref('')
 const wikiBodyCache = new Map<string, string>()
 
-const scenarioCards = [
+const DEFAULT_SCENARIO_CARDS: RecommendedQueryItem[] = [
   {
     tone: 'blue',
     icon: '§',
@@ -686,7 +705,11 @@ const scenarioCards = [
   },
 ]
 
-const quickChips = scenarioCards.map((c) => c.query)
+const scenarioCards = computed<RecommendedQueryItem[]>(() =>
+  Array.isArray(props.recommendedQueries) ? props.recommendedQueries : DEFAULT_SCENARIO_CARDS
+)
+
+const quickChips = computed<string[]>(() => scenarioCards.value.map((c) => c.query))
 
 const hasResult = computed(() => Boolean(loading.value || result.value || errorMsg.value))
 const isBilingualResult = computed(() =>
@@ -753,6 +776,20 @@ const sourcePills = computed<SourcePill[]>(() => {
 })
 
 const totalEvidenceCount = computed(() => sourcePills.value.length)
+
+const visibleSourcePills = computed(() => {
+  if (isCompactCitations.value && !sourcesExpanded.value && sourcePills.value.length > 4) {
+    return sourcePills.value.slice(0, 4)
+  }
+  return sourcePills.value
+})
+
+watch(
+  () => result.value?.question,
+  () => {
+    sourcesExpanded.value = false
+  }
+)
 
 const citationIndexMap = computed<Record<string, number>>(() => {
   const map: Record<string, number> = {}
@@ -853,6 +890,28 @@ const metaSummaryText = computed(() => {
   if (rawRows === 0 && wikiCount === 0) {
     return '内部法规库暂未收录相关依据'
   }
+  if (isCompactCitations.value) {
+    const compactParts: string[] = ['内部法规库已核验']
+    const clauses = result.value.raw_drilldown?.anchors?.clauses || []
+    if (clauses.length) {
+      compactParts.push(clauses.map((c: string) => `第${c}条`).join('、'))
+    }
+    if (totalEvidenceCount.value > 0) {
+      compactParts.push(`${totalEvidenceCount.value} 处依据`)
+    }
+    if (streaming.value) {
+      compactParts.push(
+        result.value.phase === 'translating_en'
+          ? '正在翻译英文...'
+          : '正在生成结论...'
+      )
+    } else if (result.value.cached) {
+      compactParts.push('极速命中')
+    } else if (result.value.timings?.total_ms) {
+      compactParts.push(`${(result.value.timings.total_ms / 1000).toFixed(1)}s`)
+    }
+    return compactParts.join(' · ')
+  }
   const parts: string[] = ['基于企业内部法规库']
   const clauses = result.value.raw_drilldown?.anchors?.clauses || []
   if (clauses.length) {
@@ -863,7 +922,7 @@ const metaSummaryText = computed(() => {
   if (streaming.value) {
     parts.push(
       result.value.phase === 'translating_en'
-        ? '中文已定稿，正在 1:1 镜像英译...'
+        ? '中文已定稿，正在翻译为英文...'
         : '正在实时生成解答...'
     )
   } else if (result.value.cached) {
@@ -876,7 +935,7 @@ const metaSummaryText = computed(() => {
 
 const followups = computed(() => {
   if (!result.value) return []
-  return quickChips.filter((c) => c !== activeQuery.value).slice(0, 2)
+  return quickChips.value.filter((c) => c !== activeQuery.value).slice(0, 2)
 })
 
 const drawerTitle = computed(() => {
@@ -1231,14 +1290,18 @@ async function copyText(text: string, okMsg: string) {
   }
 }
 
+function formatTextForCopy(md: string): string {
+  return isCompactCitations.value ? stripWikilinksForCopy(md) : md
+}
+
 async function copyAnswer() {
   if (!result.value?.answer) return
   if (isBilingualResult.value && result.value?.answer_en) {
-    const merged = `【中文解答】\n${result.value.answer}\n\n---\n\n【English Answer】\n${result.value.answer_en}`
+    const merged = `【中文解答】\n${formatTextForCopy(result.value.answer)}\n\n---\n\n【English Answer】\n${formatTextForCopy(result.value.answer_en)}`
     await copyText(merged, '已复制中英文双语结论')
     return
   }
-  await copyText(result.value.answer, '已复制回答内容')
+  await copyText(formatTextForCopy(result.value.answer), '已复制回答内容')
 }
 
 defineExpose({ resetToHome })
@@ -1959,6 +2022,24 @@ defineExpose({ resetToHome })
 }
 .side-source-item:hover .side-source-arrow {
   color: #2563eb;
+}
+.side-source-more-btn {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.side-source-more-btn:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .side-toc-list {

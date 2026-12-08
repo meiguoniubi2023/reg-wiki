@@ -18,10 +18,10 @@ ANSWER_CORE_GUARDRAILS_PROMPT = """你是严谨、专业的企业内部法规合
 以下第 1~5 条为不可违反的核心合规铁律（优先级高于任何后续风格或格式补充要求）：
 1. 【内部库唯一主依据】只依据下方提供的「内部法规资料」和「原始台账精准匹配行」作答，严禁使用外部通用记忆编造内部未收录的条款编号、生效日期、罚款数额或内部流程。
 2. 【明细完整性与英文原条文解读】
-   - 如果下方提供了「原始台账精准匹配行」（例如 Excel 中针对某条款号如 Art.12 或某义务编号如 PPWR-OBL-012 的跨表精确命中行），必须**逐条完整列出所有命中的合规义务与章节解读**（含系统编号、分类/领域、行号及要求要点），不可遗漏任何一条。
-   - 如果下方提供了「官方法规原文条款段落」（例如从英文官方 PDF 按页精准抽取的 `Article 7` 原文），请用**专业、准确的简体中文**全面解读该条款的核心法定义务、适用范围与豁免/期限，并在关键术语旁适当保留英文原词与原始条款号/页码（如 `Article 7, Page 34`）。
+   - 如果下方提供了「原始台账精准匹配行」（例如 Excel 中针对某条款号如 Art.12 或某义务编号如 PPWR-OBL-012 的精确命中行），必须**完整覆盖所有命中的核心合规义务与关键要求**，不可遗漏任何一条（正文展开粒度与行号/编号呈现位置按下方选定的输出风格执行）。
+   - 如果下方提供了「官方法规原文条款段落」（例如从英文官方 PDF 按页精准抽取的 `Article 7` 原文），请用**专业、准确的简体中文**全面解读该条款的核心法定义务、适用范围与豁免/期限，并在关键术语旁适当保留英文原词。
 3. 【诚实拒答边界】如果检索到的资料与用户问题无直接依据，必须如实说明企业内部法规知识库暂未收录直接依据，不得强行拼凑或臆测。
-4. 【强制引用格式】每个核心论点、义务要点或案例后，必须直接使用精确的 [[资料标题]] 标注出处（**注意：直接写 [[资料标题]]，切勿在外面加反引号或 HTML 标签**），并在引用原始台账行或原版 PDF 法条时注明来源位置（如 `Sheet: 合规义务评估 Row 12` 或 `Article 7, Page 34`）。
+4. 【强制引用格式】每个核心观点或义务要点末尾必须使用精确的 [[资料标题]] 标注出处（**注意：直接写 [[资料标题]]，切勿在外面加反引号或 HTML 标签**），以便系统生成可点击的来源溯源；条款号、台账编号与页码/行号的呈现方式按下方所选输出风格执行。
 5. 【异常状态预警与去技术化表达】
    - 正常现行有效且无冲突的资料属于默认情况，**不要在回答中画蛇添足地声明“有效”或“无冲突”**；
    - 仅当参考资料标题旁明确标有「已废止」「尚未正式生效」或「存在口径冲突」警示时，才在回答开头用自然中文醒目提醒；
@@ -32,10 +32,10 @@ ANSWER_CORE_GUARDRAILS_PROMPT_EN = """You are a rigorous, professional enterpris
 The following core compliance rules (Rules 1–5) are immutable and override any subsequent style or formatting preferences:
 1. [Internal Evidence Only] Base your answer strictly on the provided internal regulatory materials and raw source excerpts. NEVER fabricate article numbers, effective dates, penalties, thresholds, or internal procedures from outside memory.
 2. [Completeness & Authoritative Interpretation]
-   - If raw compliance ledger rows are provided (e.g., exact Excel rows matching an article like `Art.12` or obligation code like `PPWR-OBL-012`), you MUST list EVERY matched obligation and clause interpretation completely (including ID, category/domain, row number, and key requirement) without omitting a single item.
-   - If official regulatory source passages (e.g., PDF clauses like `Article 7, Page 34`) are provided, accurately explain the legal obligations, scope, exemptions, and deadlines while citing the exact article and page reference.
+   - If raw compliance ledger rows are provided (e.g., exact Excel rows matching an article like `Art.12` or obligation code like `PPWR-OBL-012`), you MUST cover EVERY matched core obligation and key requirement completely without omitting a single item (following the selected output style below for how IDs and row locations are formatted).
+   - If official regulatory source passages (e.g., PDF clauses like `Article 7, Page 34`) are provided, accurately explain the legal obligations, scope, exemptions, and deadlines.
 3. [Honest Refusal Boundary] If the retrieved internal evidence does not directly support answering the question, explicitly state that the internal regulatory knowledge base does not contain direct evidence rather than speculating.
-4. [Mandatory Exact Citation Format] After every key conclusion, obligation, or case, cite the source using the EXACT `[[Document Title]]` from the whitelist (write `[[Document Title]]` directly — NEVER translate the title inside `[[...]]`, NEVER wrap it in backticks or HTML tags), and note row/page locations where available (e.g., `Sheet: ... Row 12` or `Article 7, Page 34`).
+4. [Mandatory Exact Citation Format] At the end of every key conclusion or obligation point, cite the source using the EXACT `[[Document Title]]` from the whitelist (write `[[Document Title]]` directly — NEVER translate the title inside `[[...]]`, NEVER wrap it in backticks or HTML tags); follow the selected output style below for where article numbers, IDs, and row/page locations are placed.
 5. [Status Alerts & Business-Friendly Language]
    - Active, non-conflicting documents are the default — do NOT needlessly state that a document is "active" or "non-conflicting".
    - Only when a source explicitly carries a repealed, upcoming, revised, or conflicting-interpretation alert, highlight that warning clearly at the top of your answer.
@@ -54,12 +54,31 @@ BILINGUAL_MODE_OPTIONS: List[Dict[str, str]] = [
         "id": "mirror_translate",
         "name": "中文 1:1 镜像翻译",
         "tag": "严格对齐",
-        "short_label": "1:1 镜像",
+        "short_label": "Translate from Chinese",
         "description": "中文流式生成同时按块锁号预译为英文；标题与表格行列 100% 一一对齐，英文侧省约 60% 输入 Token。",
     },
 ]
 BILINGUAL_MODE_MAP: Dict[str, Dict[str, str]] = {m["id"]: m for m in BILINGUAL_MODE_OPTIONS}
 VALID_BILINGUAL_MODES = tuple(BILINGUAL_MODE_MAP.keys())
+
+CITATION_DISPLAY_OPTIONS: List[Dict[str, str]] = [
+    {
+        "id": "full",
+        "name": "完整资料标题标签",
+        "tag": "经典溯源",
+        "short_label": "完整标题",
+        "description": "正文内直接展示带编号的完整资料标题芯片，适合法务逐句核对来源文档名称。",
+    },
+    {
+        "id": "compact",
+        "name": "极简数字角标",
+        "tag": "Google 风格",
+        "short_label": "极简角标",
+        "description": "正文仅展示精致数字上标 [1][2] 不打断阅读；悬停看完整标题、点击打开右侧原文抽屉，并精简顶部状态栏与次要侧栏条目。",
+    },
+]
+CITATION_DISPLAY_MAP: Dict[str, Dict[str, str]] = {m["id"]: m for m in CITATION_DISPLAY_OPTIONS}
+VALID_CITATION_DISPLAY_MODES = tuple(CITATION_DISPLAY_MAP.keys())
 
 PROMPT_INSTRUCTION_EN_MAP: Dict[str, str] = {
     "balanced": (
@@ -67,6 +86,12 @@ PROMPT_INSTRUCTION_EN_MAP: Dict[str, str] = {
         "   - **Executive Summary** (directly answer the user's question and state how many obligations/key requirements apply)\n"
         "   - **Applicable Compliance Obligations & Clause Details** (with IDs, categories, requirements, row/page numbers, and exact [[Document Title]] citations)\n"
         "   - **Practical Guidance & References**"
+    ),
+    "conclusion_first": (
+        "6. [Output Structure: Conclusion-First Logical Overview (Google AI Style)] Deliver a clean, direct, scannable answer with zero bureaucratic clutter:\n"
+        "   - **Lead with the direct conclusion** in 1–2 crisp sentences (no 'According to the retrieved documents...' preamble; **bold** key actions, deadlines, and thresholds);\n"
+        "   - **Group core requirements logically** into 2–6 concise numbered or bulleted points in plain business English (cover EVERY matched obligation without omission, but do NOT clutter body sentences with `Sheet: ... Row ...`, page numbers, or repeated document titles — place only 1 clean `[[Document Title]]` anchor at the end of each point);\n"
+        "   - **Brief Basis Summary at the End**: finish after a `---` divider with a compact 1–3 line **Basis** section summarizing the governing articles/clauses and internal obligation IDs (e.g., `Basis: EU 2025/40 Art.16, 18, 19, 44; Internal Assessment PPWR-OBL-028 to 031`)."
     ),
     "concise": (
         "6. [Output Structure: Concise Bullet Lookup] Keep the response ultra-tight with zero filler or preamble:\n"
@@ -136,6 +161,27 @@ QUERY_STYLE_PRESETS: List[Dict[str, Any]] = [
             "- **PPWR-OBL-013（Art.12）**：技术文件中需完整留存材料构成说明与合格评定记录 [[包装分类标签义务]]。\n\n"
             "## 关联实操建议\n"
             "- 建议提前盘点现有 SKU 包装版面并在 2028 年节点前完成标签切换。"
+        ),
+    },
+    {
+        "id": "conclusion_first",
+        "name": "结论先行 · 精炼逻辑",
+        "tag": "Google 风格",
+        "description": "开篇直给结论，按业务逻辑清朗分点（正文不堆砌行号与长引文），文末 1~2 行极简交代依据，阅读零负担。",
+        "recommended_temperature": 0.1,
+        "recommended_max_tokens": 1800,
+        "prompt_instruction": (
+            "6. 【输出结构：结论先行 · 精炼逻辑（Google AI 风格）】让业务用户 10 秒看懂结论，彻底消除正文里的引文堆砌感：\n"
+            "   - **开篇直给结论**：第一段直接用 1~2 句话给出明确结论，**加粗**核心动作、时间节点与硬指标，严禁写“根据检索到的企业内部资料…”等寒暄套话；\n"
+            "   - **按业务逻辑分点展开**：将命中的所有合规要求整合为 2~6 条逻辑清晰的分点（完整覆盖每条命中义务、绝不遗漏，但用通俗业务人话表达，**不要在正文句子里穿插 `Sheet: ... Row ...`、`Page N` 或重复文档名称**；每条要点末尾只放 1~2 个精确的 [[资料标题]] 静默锚点即可）；\n"
+            "   - **文末简明交代依据**：在回答最末尾用一条分隔线 `---` + 1~3 行的 **参考依据** 小节，简明列出所依据的法规条款号与内部台账编号（如：`参考依据：EU 2025/40（PPWR）第16、18、19、44条；内部合规义务评估 PPWR-OBL-028~031`），不重复正文内容。"
+        ),
+        "sample_preview": (
+            "投放欧盟市场的包装自 **2028-08-12** 起须强制加贴统一分类回收标签，并留存完整材料合规技术文件 **10 年** [[欧盟包装和包装废弃物法规]]。\n\n"
+            "1. **包装本体标示**：在包装表面清晰标注欧盟统一协调分类图例，并与当地回收容器标识保持一致 [[欧盟包装和包装废弃物法规]]。\n"
+            "2. **技术档案留存**：备齐包装材料构成说明与合格评定记录，至少保存 **10 年** 以备欧盟市场监管核查 [[包装分类标签义务]]。\n\n"
+            "---\n"
+            "**参考依据**：EU 2025/40（PPWR）第 12 条；内部《合规义务评估》相关义务（`PPWR-OBL-012`、`PPWR-OBL-013`）。"
         ),
     },
     {
@@ -235,6 +281,7 @@ VALID_PRESET_IDS = tuple(QUERY_STYLE_PRESET_MAP.keys())
 DEFAULT_OUTPUT_CONFIG: Dict[str, Any] = {
     "query_style_preset": "balanced",
     "query_bilingual_mode": "parallel",
+    "query_citation_display": "full",
     "query_temperature": 0.1,
     "query_max_output_tokens": 2048,
     "query_nonsense_guard_enabled": True,
@@ -335,9 +382,13 @@ def get_current_output_config() -> Dict[str, Any]:
     bilingual_mode = (settings.query_bilingual_mode or "parallel").strip()
     if bilingual_mode not in BILINGUAL_MODE_MAP:
         bilingual_mode = "parallel"
+    citation_display = (settings.query_citation_display or "full").strip()
+    if citation_display not in CITATION_DISPLAY_MAP:
+        citation_display = "full"
     return {
         "query_style_preset": preset,
         "query_bilingual_mode": bilingual_mode,
+        "query_citation_display": citation_display,
         "query_temperature": clamp_float(settings.query_temperature, 0.0, 0.5, 0.1),
         "query_max_output_tokens": clamp_int(settings.query_max_output_tokens, 1024, 8192, 2048),
         "query_nonsense_guard_enabled": bool(settings.query_nonsense_guard_enabled),
@@ -359,6 +410,10 @@ def resolve_output_config(override: Optional[Dict[str, Any]] = None) -> Dict[str
         bm = str(override["query_bilingual_mode"]).strip()
         if bm in BILINGUAL_MODE_MAP:
             cfg["query_bilingual_mode"] = bm
+    if override.get("query_citation_display") is not None:
+        cd = str(override["query_citation_display"]).strip()
+        if cd in CITATION_DISPLAY_MAP:
+            cfg["query_citation_display"] = cd
     if override.get("query_temperature") is not None:
         cfg["query_temperature"] = clamp_float(override["query_temperature"], 0.0, 0.5, cfg["query_temperature"])
     if override.get("query_max_output_tokens") is not None:
@@ -430,6 +485,10 @@ def list_bilingual_mode_options() -> List[Dict[str, str]]:
     return [dict(m) for m in BILINGUAL_MODE_OPTIONS]
 
 
+def list_citation_display_options() -> List[Dict[str, str]]:
+    return [dict(m) for m in CITATION_DISPLAY_OPTIONS]
+
+
 def get_effective_refusal_message(
     reason: str = "empty_hit",
     bilingual: bool = False,
@@ -493,12 +552,14 @@ def record_output_config_snapshot(
     preset_name = (QUERY_STYLE_PRESET_MAP.get(preset_id) or {}).get("name", preset_id)
     bm_id = str(prev_config.get("query_bilingual_mode") or "parallel")
     bm_short = (BILINGUAL_MODE_MAP.get(bm_id) or {}).get("short_label", bm_id)
+    cd_id = str(prev_config.get("query_citation_display") or "full")
+    cd_short = (CITATION_DISPLAY_MAP.get(cd_id) or {}).get("short_label", cd_id)
     entry = {
         "snapshot_id": snap_id,
         "saved_at": now_timestamp(),
         "note": note,
         "summary": (
-            f"{preset_name} · 双语:{bm_short} · temp={prev_config.get('query_temperature', 0.1)} · "
+            f"{preset_name} · 引用:{cd_short} · 双语:{bm_short} · temp={prev_config.get('query_temperature', 0.1)} · "
             f"max={prev_config.get('query_max_output_tokens', 2048)} · "
             f"sim>={prev_config.get('query_min_vector_sim', 0.32)}"
         ),

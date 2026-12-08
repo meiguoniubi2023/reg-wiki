@@ -126,3 +126,29 @@ body,
   background: #ffffff;
   color: #1d4ed8;
 }
+
+.wikilink-chip.is-compact-cite {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 1px 0 3px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: super;
+  position: relative;
+  top: -1px;
+  gap: 0;
+}
+
+.wikilink-chip.is-compact-cite:hover,
+.wikilink-chip.is-compact-cite.is-cite-active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.32);
+}

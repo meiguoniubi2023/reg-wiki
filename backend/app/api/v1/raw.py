@@ -16,6 +16,10 @@ from app.services.audit_service import (
     record_admin_audit,
     record_download_audit,
 )
+from app.services.changelog_service import (
+    record_delete_raw_changelog,
+    record_ingest_batch_changelog,
+)
 from app.services.ingest_service import ingest_file_bytes
 from app.services.raw_service import (
     delete_raw_source,
@@ -70,15 +74,29 @@ def api_delete_raw(
     path: str = Query(...),
     cleanup_exclusive_wiki: bool = Query(False),
 ) -> Dict[str, Any]:
+    existing_raws = list_raw_sources(settings.vault_path, include_superseded=True)
+    matched_raw = next((r for r in existing_raws if r.get("raw_path") == path), None)
+    orig_fname = str((matched_raw or {}).get("original_filename") or path)
+
     res = delete_raw_source(settings.vault_path, path, cleanup_exclusive_wiki=cleanup_exclusive_wiki)
+    ctx = extract_request_audit_context(request, default_source="admin")
     record_admin_audit(
         settings.vault_path,
-        extract_request_audit_context(request, default_source="admin"),
+        ctx,
         action="delete_raw",
         status="ok",
         target=path,
         detail=f"cleanup_exclusive_wiki={cleanup_exclusive_wiki}",
     )
+    try:
+        record_delete_raw_changelog(
+            settings.vault_path,
+            operator=ctx.get("user_label") or "管理员",
+            filename=orig_fname,
+            raw_path=path,
+        )
+    except Exception:
+        pass
     return res
 
 
@@ -145,23 +163,50 @@ async def api_ingest(
             f"本次新增 {len(net_new_hashes)} 份（替代旧版或去重文件不占新配额）。请先清理旧文件或在「系统与模型配置」调整上限。"
         )
 
+    audit_ctx = extract_request_audit_context(request, default_source="admin")
+    uploader_name = audit_ctx.get("user_label") or ""
+    active_by_path = {r["raw_path"]: r for r in active_raws}
+
     results = []
+    changelog_batch_items: List[Dict[str, Any]] = []
     for fname, content, _digest in staged:
         try:
-            res = ingest_file_bytes(settings.vault_path, fname, content)
+            res = ingest_file_bytes(settings.vault_path, fname, content, uploaded_by=uploader_name)
             replace_target = parsed_replace_map.get(fname, "")
+            old_fname = ""
             if replace_target and not res.get("duplicate"):
                 sup_info = apply_raw_supersede(settings.vault_path, res["raw_path"], replace_target)
                 res["superseded_old_path"] = sup_info["old_raw_path"]
                 res["version_no"] = sup_info["version_no"]
                 res["swapped_wiki_count"] = len(sup_info["swapped_wiki_pages"])
+                old_fname = str((active_by_path.get(replace_target) or {}).get("original_filename") or replace_target)
+            if not res.get("duplicate"):
+                changelog_batch_items.append(
+                    {
+                        "filename": str(res.get("original_filename") or fname),
+                        "raw_path": str(res.get("raw_path") or ""),
+                        "superseded_old_filename": old_fname,
+                        "version_no": int(res.get("version_no") or 1),
+                    }
+                )
             results.append({"ok": True, **res})
         except Exception as e:
             results.append({"ok": False, "filename": fname, "error": str(e)})
+
+    if changelog_batch_items:
+        try:
+            record_ingest_batch_changelog(
+                settings.vault_path,
+                operator=uploader_name or "管理员",
+                items=changelog_batch_items,
+            )
+        except Exception:
+            pass
+
     ok_names = [str(r.get("original_filename") or r.get("raw_path") or "") for r in results if r.get("ok")]
     record_admin_audit(
         settings.vault_path,
-        extract_request_audit_context(request, default_source="admin"),
+        audit_ctx,
         action="ingest",
         status="ok" if ok_names else "failed",
         target=", ".join(ok_names[:5]),

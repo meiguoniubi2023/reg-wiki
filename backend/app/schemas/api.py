@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -103,6 +103,7 @@ class ConfigUpdateRequest(BaseModel):
     # 回答输出风格与防乱答控制（有界安全范围，不可覆盖核心合规铁律）
     query_style_preset: Optional[str] = Field(None, max_length=32)
     query_bilingual_mode: Optional[str] = Field(None, max_length=32)
+    query_citation_display: Optional[str] = Field(None, max_length=32)
     query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
     query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
     query_nonsense_guard_enabled: Optional[bool] = None
@@ -118,6 +119,7 @@ class QueryOutputPreviewRequest(BaseModel):
     include_repealed: bool = False
     query_style_preset: Optional[str] = Field(None, max_length=32)
     query_bilingual_mode: Optional[str] = Field(None, max_length=32)
+    query_citation_display: Optional[str] = Field(None, max_length=32)
     query_temperature: Optional[float] = Field(None, ge=0.0, le=0.5)
     query_max_output_tokens: Optional[int] = Field(None, ge=1024, le=8192)
     query_nonsense_guard_enabled: Optional[bool] = None
@@ -158,3 +160,37 @@ class WritebackCommitRequest(BaseModel):
 class WritebackAliasRequest(BaseModel):
     page_path: str = Field(..., min_length=1)
     aliases: List[str] = Field(..., min_length=1)
+
+
+class ChangelogScopeRequest(BaseModel):
+    scope_notice: str = Field("", max_length=300)
+
+
+class ChangelogEntryCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=180)
+    summary: str = Field("", max_length=600)
+    operator: str = Field("", max_length=64)
+    timestamp: str = Field("", max_length=32)
+    pinned: bool = False
+    visible: bool = True
+    files: List[Dict[str, str]] = Field(default_factory=list)
+
+
+class ChangelogEntryUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=180)
+    summary: Optional[str] = Field(default=None, max_length=600)
+    operator: Optional[str] = Field(default=None, max_length=64)
+    timestamp: Optional[str] = Field(default=None, max_length=32)
+    pinned: Optional[bool] = None
+    visible: Optional[bool] = None
+
+
+class RecommendedQueryItemSpec(BaseModel):
+    tone: str = Field("blue", max_length=20)
+    icon: str = Field("§", max_length=8)
+    tag: str = Field("合规检索", max_length=24)
+    query: str = Field(..., min_length=1, max_length=120)
+
+
+class RecommendedQueriesUpdateRequest(BaseModel):
+    items: List[RecommendedQueryItemSpec] = Field(default_factory=list, max_length=8)

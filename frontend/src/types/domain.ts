@@ -1,3 +1,10 @@
+export interface RecommendedQueryItem {
+  tone: 'blue' | 'emerald' | 'violet' | 'amber' | string
+  icon: string
+  tag: string
+  query: string
+}
+
 export interface StatusInfo {
   raw_count: number
   superseded_raw_count?: number
@@ -17,6 +24,8 @@ export interface StatusInfo {
   max_upload_batch?: number
   max_upload_file_mb?: number
   max_question_chars?: number
+  query_citation_display?: CitationDisplayMode
+  recommended_queries?: RecommendedQueryItem[]
 }
 
 export interface DailyUsageInfo {
@@ -35,6 +44,16 @@ export type BilingualMode = 'parallel' | 'mirror_translate'
 
 export interface BilingualModeOption {
   id: BilingualMode
+  name: string
+  tag: string
+  short_label: string
+  description: string
+}
+
+export type CitationDisplayMode = 'full' | 'compact'
+
+export interface CitationDisplayOption {
+  id: CitationDisplayMode
   name: string
   tag: string
   short_label: string
@@ -82,6 +101,7 @@ export interface AdminConfigInfo {
   audit_retention_days?: number
   query_style_preset?: string
   query_bilingual_mode?: BilingualMode
+  query_citation_display?: CitationDisplayMode
   query_temperature?: number
   query_max_output_tokens?: number
   query_nonsense_guard_enabled?: boolean
@@ -90,9 +110,12 @@ export interface AdminConfigInfo {
   query_custom_rules?: string
   query_style_presets?: QueryStylePresetInfo[]
   bilingual_mode_options?: BilingualModeOption[]
+  citation_display_options?: CitationDisplayOption[]
   default_output_config?: Record<string, any>
   output_config_history?: OutputConfigHistoryItem[]
   daily_usage?: DailyUsageInfo
+  recommended_queries?: RecommendedQueryItem[]
+  default_recommended_queries?: RecommendedQueryItem[]
 }
 
 export interface AuditSummaryKpis {
@@ -299,6 +322,7 @@ export interface RawItem {
   original_filename: string
   external_path: string
   ingested_at: string
+  uploaded_by?: string
   compiled: boolean
   version_status?: 'active' | 'superseded'
   version_no?: number
@@ -495,4 +519,50 @@ export interface CompileSnapshotItem {
   updated_count: number
   rolled_back: boolean
   rolled_back_at: string
+}
+
+export interface KbChangelogFileTag {
+  name: string
+  tag: string
+}
+
+export interface KbChangelogEntry {
+  id: string
+  kind: 'manual' | 'ingest' | 'supersede' | 'delete'
+  pinned: boolean
+  visible: boolean
+  timestamp: string
+  operator: string
+  title: string
+  summary: string
+  files: KbChangelogFileTag[]
+  raw_path: string
+}
+
+export interface KbCatalogItem {
+  raw_path: string
+  title: string
+  original_filename: string
+  file_type: string
+  version_no: number
+  ingested_at: string
+  uploaded_by: string
+  compiled: boolean
+  external_path: string
+}
+
+export interface KbChangelogPublicData {
+  raw_count: number
+  wiki_count: number
+  last_updated_at: string
+  scope_notice: string
+  changelog: KbChangelogEntry[]
+  catalog: KbCatalogItem[]
+}
+
+export interface KbChangelogAdminData {
+  raw_count: number
+  scope_notice: string
+  entries: KbChangelogEntry[]
+  catalog: KbCatalogItem[]
 }

@@ -517,6 +517,7 @@ def list_raw_sources(vault_root: Path, include_superseded: bool = False) -> List
                     "original_filename": str(meta.get("original_filename") or entry.name),
                     "external_path": str(meta.get("external_path") or ""),
                     "ingested_at": str(meta.get("ingested_at") or ""),
+                    "uploaded_by": str(meta.get("uploaded_by") or ""),
                     "compiled": bool(meta.get("compiled", False)),
                     "version_status": ver_status,
                     "version_no": ver_no,
@@ -542,6 +543,7 @@ def list_raw_sources(vault_root: Path, include_superseded: bool = False) -> List
 
         item = dict(cached)
         item["meta"] = dict(cached.get("meta") or {})
+        item["uploaded_by"] = str(cached.get("uploaded_by") or item["meta"].get("uploaded_by") or "")
         items.append(item)
 
     if disk_dirty or len(next_disk_raw) != len(disk_raw):

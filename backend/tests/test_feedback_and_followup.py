@@ -145,3 +145,62 @@ def test_public_query_feedback_and_admin_gap_board(tmp_path: Path, monkeypatch: 
         settings.vault_dir = orig_vault
         settings.audit_log_enabled = orig_audit
         reset_audit_runtime_state()
+
+
+def test_admin_enter_login_and_logout_audit_records_chinese_user_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admin entry (passwordless, cached token, password login, and logout) records user_label and source in audit logs."""
+    import urllib.parse
+
+    orig_vault = settings.vault_dir
+    orig_audit = settings.audit_log_enabled
+    settings.vault_dir = str(tmp_path)
+    settings.audit_log_enabled = True
+    reset_audit_runtime_state()
+    init_vault(tmp_path)
+    client = TestClient(app)
+
+    encoded_user = urllib.parse.quote("张三(合规部)", safe="")
+    embed_headers = {
+        "X-RegWiki-Source": "vue2_embed",
+        "X-RegWiki-User": encoded_user,
+    }
+
+    try:
+        # 1) Passwordless mode: entering admin via /auth/status?record_enter=true logs admin_login with decoded Chinese user_label
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+        r_enter = client.get("/api/auth/status?record_enter=true", headers=embed_headers)
+        assert r_enter.status_code == 200
+        assert r_enter.json() == {"auth_enabled": False, "authenticated": True}
+
+        # 2) Password-protected mode: login & session reuse & logout all record user_label
+        monkeypatch.setenv("ADMIN_PASSWORD", "AuditPass#2026")
+        r_login = client.post(
+            "/api/auth/login",
+            json={"password": "AuditPass#2026"},
+            headers=embed_headers,
+        )
+        assert r_login.status_code == 200
+        token = r_login.json()["token"]
+
+        auth_headers = {**embed_headers, "X-Admin-Token": token}
+        r_reuse = client.get("/api/auth/status?record_enter=true", headers=auth_headers)
+        assert r_reuse.status_code == 200 and r_reuse.json()["authenticated"] is True
+
+        r_out = client.post("/api/auth/logout", headers=auth_headers)
+        assert r_out.status_code == 200
+
+        r_ev = client.get("/api/audit/events?days=7&event_type=admin_action", headers=auth_headers)
+        assert r_ev.status_code == 200
+        items = r_ev.json()["items"]
+        assert len(items) == 4
+        assert all(it["user_label"] == "张三(合规部)" for it in items)
+        assert all(it["source"] == "vue2_embed" for it in items)
+        actions = [it["action"] for it in items]
+        assert actions.count("admin_login") == 3
+        assert actions.count("admin_logout") == 1
+    finally:
+        settings.vault_dir = orig_vault
+        settings.audit_log_enabled = orig_audit
+        reset_audit_runtime_state()

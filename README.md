@@ -4,10 +4,12 @@
 
 ## 核心项目文档（随代码持续同步维护）
 - **用户操作手册（推荐首次使用必读 · 覆盖全部前后台与运维功能）**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)
+- **常见问题汇总（持续更新 · 配置原理与高频实操答疑）**：[docs/FAQ.md](./docs/FAQ.md)
 - **项目分享与宣讲指南（推荐对外/跨部门讲解）**：[docs/PRESENTATION.md](./docs/PRESENTATION.md)
+- **预研与落地培训总结（从 0 到 1 演进复盘 · 含 18 页 PPT 蓝图）**：[docs/TRAINING_TIMELINE_SUMMARY.md](./docs/TRAINING_TIMELINE_SUMMARY.md)
 - **系统设计与架构说明**：[docs/DESIGN.md](./docs/DESIGN.md)
 - **需求规格与功能变更日志**：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md)
-- **Vue 2 外部业务系统独立集成指南**：[integrations/vue2/README.md](./integrations/vue2/README.md)
+- **Vue 2 / 业务系统 Iframe 嵌入集成指南**：[integrations/vue2/README.md](./integrations/vue2/README.md)
 
 ## 目录结构
 
@@ -15,7 +17,7 @@
 reg-wiki-Antigravity/
 ├── backend/       # Python 3.11 + FastAPI 6 层后端（零数据库，内存常驻 BM25/图/向量 + Single-Flight + 柔和排队 + 本地离线 OCR + 4层限流熔断）
 ├── frontend/      # Vue 3 + Vite + TypeScript + Element Plus 员工智搜门户（含双语流式与 👍/👎 反馈）与合规治理后台
-├── integrations/  # 外部系统独立集成导出（Vue 2 零依赖单文件搜索页，与主站首页 1:1 同步）
+├── integrations/  # 外部业务系统 Iframe 嵌入式集成壳（Vue 2 纯 ES5 零依赖 RegWikiIframePage.vue，免发版自动跟随主站升级）
 ├── ops/           # Windows 原生高可用运维套件（开机静默自启 + 5 秒自愈 + 每日定时备份）
 ├── docs/          # 项目分享宣讲指南、系统设计文档与需求变更活文档
 └── vault/         # 标准 LLMWiki 知识库目录（启动自动初始化，已由 .gitignore 隔离）

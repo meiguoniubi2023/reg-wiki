@@ -2,7 +2,7 @@
 
 > **维护铁律（活文档规范）**：
 > 1. 本文档与 [USER_MANUAL.md](./USER_MANUAL.md)、[DESIGN.md](./DESIGN.md)、[PRESENTATION.md](./PRESENTATION.md) 为项目长期维护的核心真相文档。**今后任何新增需求、功能修改、接口变更或架构优化，必须在代码修改的同一轮同步更新本文档的「功能状态矩阵」与「需求变更日志」。**
-> 2. **双端 1:1 同步约定（已恢复启用）**：`integrations/vue2/RegWikiSearchPage.vue` 为嵌入业务系统的零依赖 Vue 2 独立单页，今后对主站首页 `frontend/src/views/SearchPortalView.vue` 的交互、接口或视觉改动，须同步保持 1:1 对齐。
+> 2. **外部系统统一 Iframe 嵌入约定**：当前外部 Vue 2 / 业务系统统一采用极简壳组件 `integrations/vue2/RegWikiIframePage.vue` + 主站 `/?embed=1&user=xxx` 嵌入，自动随主站 Vue 3 升级（零重复维护，已移除独立副本 `RegWikiSearchPage.vue`）。
 
 ---
 
@@ -42,7 +42,7 @@
 | **FR-14** | 搜索性能提速、前台高并发与大库规模化优化 | 启动预热 `jieba` 与内存检索索引（BM25Plus/图谱/向量矩阵常驻内存 + `mtime` 自动热重载，单查 ~3ms）、同步重计算与审计 I/O 卸载至线程池、全局 `httpx.AsyncClient` 长连接池复用、Single-Flight 同题并发合并、512 条 / 30 分钟热点缓存、柔和 FIFO 排队（满员不直接 429）、大库 Top 35 本地初筛防 Token 爆炸、前端虚拟树与独立滚动 | ✅ 已上线 | `backend/app/services/indexer_service.py`<br/>`backend/app/services/query_service.py`<br/>`backend/app/core/guard.py`<br/>`backend/app/clients/ark_client.py` |
 | **FR-15** | Windows 离线便携打包与高可用运维 | 一键构建约 215 MB 完全离线免安装绿色便携包（含 Embeddable Python 3.11.9、匹配版 VC++ DLL、RapidOCR ONNX 模型与前端 `dist`）；配套原生 PowerShell 开机静默自启、5 秒自愈、日志轮转与每日 02:00 自动定时备份 | ✅ 已上线 | `build_portable.ps1`<br/>`ops/*.ps1` |
 | **FR-16** | 管理后台口令锁、涉密红线与 4 层熔断 | 后台口令锁（`ADMIN_PASSWORD` + HMAC-SHA256 令牌）；上传区涉密红线警示与强制确认勾选；4 层防刷限流与每日预算熔断（字数/IP 滑窗/并发/`usage_daily.json`）及 9 项限额免重启在线热修改 | ✅ 已上线 | `backend/app/core/auth.py`<br/>`backend/app/core/guard.py`<br/>`SettingsView.vue` / `PipelineView.vue` |
-| **FR-17** | Vue 2 / 华为灵雀低代码双方案外部集成与全域跨域放行 | 提供双路径集成：**方案 A**（`RegWikiSearchPage.vue` 灵雀低代码 JSON 安全版：纯 ES5、0 正则字面量、0 顶层声明、0 `>>>`、0 非空自闭合标签、原生 `fetch`、`:user-label` 审计透传与 `👍/👎` 反馈）与 **方案 B**（主站 `/?embed=1&user=xxx` 纯净嵌入模式 + 极简 `RegWikiIframePage.vue` iframe 壳）；后端开启无凭证 CORS + Chrome PNA 预检 | ✅ 已上线 | `integrations/vue2/RegWikiSearchPage.vue`<br/>`integrations/vue2/RegWikiIframePage.vue`<br/>`frontend/src/App.vue` / `backend/app/main.py` |
+| **FR-17** | Vue 2 / 业务系统 Iframe 嵌入式集成与全域跨域放行 | 统一采用极简纯 ES5 壳组件 `RegWikiIframePage.vue` + 主站 `/?embed=1&user=xxx` 嵌入模式（自动读取业务系统 `userCN` 并通过 URL/`postMessage` 透传至前台搜索、`👍/👎` 反馈与后台管理审计，业务系统零发版自动跟随主站升级）；后端开启无凭证 CORS + Chrome PNA 预检 | ✅ 已上线 | `integrations/vue2/RegWikiIframePage.vue`<br/>`frontend/src/App.vue` / `backend/app/main.py` |
 | **FR-18** | 文档版本生命周期（自动识别与修订归档） | 拖入新版文档零 LLM 自动识别同格式疑似旧版（主干名/Sheet 指纹/法规编号）；一键替代归档旧原件为 `superseded`（不占现行配额）、旧独占摘要标 `repealed`、共用百科 `sources` 原子新换旧；修订编译自动生成 `## 版本修订记录` | ✅ 已上线 | `backend/app/services/version_service.py`<br/>`backend/app/api/v1/raw.py`<br/>`PipelineView.vue` / `RawLibraryView.vue` |
 | **FR-19** | 白盒编译规划、事实审计与一键回滚 | 编译前支持「规划预览与微调」（含可选提取重点提示、本地 Top 35 防建重与模糊/别名归并、保底摘要页）并保留「一键直出」；超长文档按页主题定向抽取原件板块且既有正文上限扩至 10,000 字；写盘前自动留档快照至 `vault/.snapshots/` 支持一键回滚；写盘后零 Token 自动输出板块覆盖率、事实锚点回验、防缩水预警与红绿行级 Diff；单页失败自动重试隔离 | ✅ 已上线 | `backend/app/services/compile_audit_service.py`<br/>`backend/app/services/compiler_service.py`<br/>`backend/app/api/v1/wiki.py`<br/>`PipelineView.vue` |
 | **FR-20** | 批量顺序编译队列与口语评测回归（二期规划） | 支持一键批量排队顺序编译多份 `raw/`（带进度条与断点续跑）、内置口语黄金评测集自动跑分、对接内部平台 API | ⏳ 待规划 | 二期迭代 |

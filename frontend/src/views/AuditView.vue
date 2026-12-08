@@ -376,7 +376,7 @@
             <div class="expand-box">
               <div class="expand-row">
                 <span class="exp-k">请求追踪：</span>
-                <span>ID <code>{{ row.req_id }}</code> · 客户端 IP <code>{{ row.client_ip }}</code> · 直连 IP <code>{{ row.remote_ip }}</code> · 终端 {{ row.client_agent || '-' }}</span>
+                <span>ID <code>{{ row.req_id }}</code> · 客户端 IP <code>{{ row.client_ip }}</code> · 直连 IP <code>{{ row.remote_ip }}</code><template v-if="row.user_label"> · 用户 <strong>{{ row.user_label }}</strong></template> · 终端 {{ row.client_agent || '-' }}</span>
               </div>
               <template v-if="row.event_type === 'query'">
                 <div class="expand-row">
@@ -889,6 +889,8 @@ function sourceLabel(s: string): string {
 function adminActionLabel(a?: string): string {
   const map: Record<string, string> = {
     admin_login: '管理员登录',
+    admin_logout: '退出管理后台',
+    changelog_update: '维护更新日志',
     config_update: '修改系统配置',
     config_rollback: '回退回答配置',
     config_reset: '复位回答配置',

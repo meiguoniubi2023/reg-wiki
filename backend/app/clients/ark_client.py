@@ -2,19 +2,67 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from typing import Any, AsyncIterator, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
+from app.clients.proxy_auth import refresh_windows_proxy_auth
 from app.core.config import settings
 from app.core.exceptions import ModelGatewayError
+from app.core.logging import logger
 
 _HTTP_POOL_LIMITS = httpx.Limits(
     max_connections=100,
     max_keepalive_connections=30,
     keepalive_expiry=60.0,
 )
+
+# Short backoff retries for transient corporate proxy 407 / stale keep-alive tunnel resets
+_PROXY_RETRY_DELAYS = (0.6, 1.5)
+_PROXY_407_FRIENDLY_MSG = (
+    "服务端出网代理认证暂时失效 (HTTP 407 Proxy Authentication Required)："
+    "智能检索服务当前无法通过公司代理访问外部模型，请稍后重试，或联系系统管理员在部署服务器上检查/刷新公司代理认证状态。"
+)
+
+
+def _redacted_proxy_summary() -> str:
+    """Return host:port summary of configured env proxies without EVER logging credentials."""
+    parts: List[str] = []
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        raw = (os.environ.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            u = urlsplit(raw if "://" in raw else f"http://{raw}")
+            host = u.hostname or ""
+            port = f":{u.port}" if u.port else ""
+            if host:
+                parts.append(f"{key}={u.scheme}://{host}{port}")
+        except Exception:
+            parts.append(f"{key}=<configured>")
+    return ", ".join(parts) if parts else "system/direct"
+
+
+def _is_proxy_407_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    if isinstance(exc, httpx.ProxyError) and ("407" in msg or "authentication" in msg):
+        return True
+    return "407" in msg and "proxy" in msg
+
+
+def _is_retryable_transport_error(exc: BaseException) -> bool:
+    return isinstance(exc, (httpx.ProxyError, httpx.ConnectError, httpx.RemoteProtocolError))
+
+
+def _format_transport_error(exc: BaseException) -> ModelGatewayError:
+    if _is_proxy_407_error(exc):
+        return ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+    if isinstance(exc, httpx.ProxyError):
+        return ModelGatewayError(f"服务端出网代理连接异常：{exc}（请联系系统管理员检查部署服务器的代理状态）")
+    return ModelGatewayError(f"模型网关网络连接异常：{exc}")
 
 
 def _extract_json_block(text: str) -> Any:
@@ -95,6 +143,8 @@ class LLMClient:
     def __init__(self) -> None:
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._inflight: Dict[int, int] = {}
+        self._retired_clients: Dict[int, httpx.AsyncClient] = {}
 
     def _get_http_client(self) -> httpx.AsyncClient:
         cur_loop = asyncio.get_running_loop()
@@ -108,17 +158,59 @@ class LLMClient:
         self._http_loop = cur_loop
         return self._http_client
 
+    def _acquire_client(self) -> httpx.AsyncClient:
+        client = self._get_http_client()
+        cid = id(client)
+        self._inflight[cid] = self._inflight.get(cid, 0) + 1
+        return client
+
+    async def _release_client(self, client: httpx.AsyncClient) -> None:
+        cid = id(client)
+        left = self._inflight.get(cid, 0) - 1
+        if left > 0:
+            self._inflight[cid] = left
+            return
+        self._inflight.pop(cid, None)
+        retired = self._retired_clients.pop(cid, None)
+        if retired is not None and not retired.is_closed:
+            try:
+                await retired.aclose()
+            except Exception:
+                pass
+
+    async def _retire_http_client(self, client: httpx.AsyncClient) -> None:
+        """Detach a suspect HTTP pool so retries get a fresh proxy transport without killing sibling streams."""
+        cid = id(client)
+        if self._http_client is client:
+            self._http_client = None
+            self._http_loop = None
+        if self._inflight.get(cid, 0) <= 0:
+            self._retired_clients.pop(cid, None)
+            if not client.is_closed:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
+        else:
+            self._retired_clients[cid] = client
+
     async def aclose(self) -> None:
         client = self._http_client
         loop = self._http_loop
         self._http_client = None
         self._http_loop = None
-        if client is not None and not client.is_closed:
-            try:
-                if loop is None or loop is asyncio.get_running_loop():
-                    await client.aclose()
-            except Exception:
-                pass
+        to_close = list(self._retired_clients.values())
+        self._retired_clients.clear()
+        self._inflight.clear()
+        if client is not None:
+            to_close.append(client)
+        for c in to_close:
+            if not c.is_closed:
+                try:
+                    if loop is None or loop is asyncio.get_running_loop():
+                        await c.aclose()
+                except Exception:
+                    pass
 
     def _endpoint_url(self) -> str:
         url = settings.llm_base_url.strip().rstrip("/")
@@ -185,12 +277,51 @@ class LLMClient:
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=False)
 
-        client = self._get_http_client()
-        resp = await client.post(url, headers=headers, json=payload)
-        if resp.status_code == 400 and "thinking" in payload:
-            payload.pop("thinking", None)
-            payload["max_output_tokens"] = max(max_tokens, 16384)
-            resp = await client.post(url, headers=headers, json=payload)
+        resp: Optional[httpx.Response] = None
+        for attempt in range(len(_PROXY_RETRY_DELAYS) + 1):
+            client = self._acquire_client()
+            retry_exc: Optional[BaseException] = None
+            retry_407 = False
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code == 400 and "thinking" in payload:
+                    payload.pop("thinking", None)
+                    payload["max_output_tokens"] = max(max_tokens, 16384)
+                    resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code == 407:
+                    retry_407 = True
+            except Exception as exc:
+                if _is_retryable_transport_error(exc):
+                    retry_exc = exc
+                else:
+                    raise
+            finally:
+                await self._release_client(client)
+
+            if retry_407 or retry_exc is not None:
+                if attempt < len(_PROXY_RETRY_DELAYS):
+                    delay = _PROXY_RETRY_DELAYS[attempt]
+                    reason = "HTTP 407" if retry_407 else f"{type(retry_exc).__name__}: {retry_exc}"
+                    logger.warning(
+                        "LLM gateway transient proxy/network error (%s) [proxy=%s], resetting HTTP pool and retrying (%s/%s) in %.1fs",
+                        reason,
+                        _redacted_proxy_summary(),
+                        attempt + 1,
+                        len(_PROXY_RETRY_DELAYS),
+                        delay,
+                    )
+                    await self._retire_http_client(client)
+                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                        await refresh_windows_proxy_auth(url)
+                    await asyncio.sleep(delay)
+                    continue
+                if retry_407:
+                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                assert retry_exc is not None
+                raise _format_transport_error(retry_exc) from retry_exc
+            break
+
+        assert resp is not None
         if resp.status_code != 200:
             raise ModelGatewayError(f"HTTP {resp.status_code}: {resp.text[:320]}")
         data = resp.json()
@@ -220,51 +351,95 @@ class LLMClient:
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=True)
 
-        client = self._get_http_client()
-        for attempt in range(2):
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                if resp.status_code == 400 and "thinking" in payload and attempt == 0:
-                    await resp.aread()
-                    payload.pop("thinking", None)
-                    payload["max_output_tokens"] = max(max_tokens, 16384)
+        emitted = False
+        thinking_stripped = False
+        for attempt in range(len(_PROXY_RETRY_DELAYS) + 1):
+            client = self._acquire_client()
+            retry_exc: Optional[BaseException] = None
+            retry_407 = False
+            try:
+                for _compat_try in range(2):
+                    async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                        if resp.status_code == 400 and "thinking" in payload and not thinking_stripped:
+                            await resp.aread()
+                            payload.pop("thinking", None)
+                            payload["max_output_tokens"] = max(max_tokens, 16384)
+                            thinking_stripped = True
+                            continue
+                        if resp.status_code == 407:
+                            await resp.aread()
+                            retry_407 = True
+                            break
+                        if resp.status_code != 200:
+                            err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                            raise ModelGatewayError(f"HTTP {resp.status_code}: {err_body[:320]}")
+
+                        async for raw_line in resp.aiter_lines():
+                            line = raw_line.strip()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                evt = json.loads(data_str)
+                            except json.JSONDecodeError:
+                                continue
+
+                            delta_txt = ""
+                            evt_type = evt.get("type") or ""
+                            # 1) Volcengine Ark / OpenAI Responses API delta
+                            if evt_type == "response.output_text.delta" and isinstance(evt.get("delta"), str):
+                                delta_txt = evt["delta"]
+                            # 2) OpenAI /chat/completions delta
+                            elif isinstance(evt.get("choices"), list) and evt["choices"]:
+                                delta_obj = evt["choices"][0].get("delta") or {}
+                                if isinstance(delta_obj.get("content"), str):
+                                    delta_txt = delta_obj["content"]
+                            # 3) Fallback completed event if no deltas were streamed
+                            elif evt_type == "response.completed" and not emitted:
+                                full = _extract_responses_text(evt.get("response") or {})
+                                if full:
+                                    delta_txt = full
+
+                            if delta_txt:
+                                emitted = True
+                                yield delta_txt
+                        return
+            except Exception as exc:
+                if _is_retryable_transport_error(exc):
+                    if not emitted:
+                        retry_exc = exc
+                    else:
+                        # Stream already emitted visible text — NEVER retry to avoid duplicated output
+                        raise _format_transport_error(exc) from exc
+                else:
+                    raise
+            finally:
+                await self._release_client(client)
+
+            if retry_407 or retry_exc is not None:
+                if not emitted and attempt < len(_PROXY_RETRY_DELAYS):
+                    delay = _PROXY_RETRY_DELAYS[attempt]
+                    reason = "HTTP 407" if retry_407 else f"{type(retry_exc).__name__}: {retry_exc}"
+                    logger.warning(
+                        "LLM stream transient proxy/network error (%s) [proxy=%s], resetting HTTP pool and retrying (%s/%s) in %.1fs",
+                        reason,
+                        _redacted_proxy_summary(),
+                        attempt + 1,
+                        len(_PROXY_RETRY_DELAYS),
+                        delay,
+                    )
+                    await self._retire_http_client(client)
+                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                        await refresh_windows_proxy_auth(url)
+                    await asyncio.sleep(delay)
                     continue
-                if resp.status_code != 200:
-                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                    raise ModelGatewayError(f"HTTP {resp.status_code}: {err_body[:320]}")
-
-                emitted = False
-                async for raw_line in resp.aiter_lines():
-                    line = raw_line.strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        evt = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-
-                    delta_txt = ""
-                    evt_type = evt.get("type") or ""
-                    # 1) Volcengine Ark / OpenAI Responses API delta
-                    if evt_type == "response.output_text.delta" and isinstance(evt.get("delta"), str):
-                        delta_txt = evt["delta"]
-                    # 2) OpenAI /chat/completions delta
-                    elif isinstance(evt.get("choices"), list) and evt["choices"]:
-                        delta_obj = evt["choices"][0].get("delta") or {}
-                        if isinstance(delta_obj.get("content"), str):
-                            delta_txt = delta_obj["content"]
-                    # 3) Fallback completed event if no deltas were streamed
-                    elif evt_type == "response.completed" and not emitted:
-                        full = _extract_responses_text(evt.get("response") or {})
-                        if full:
-                            delta_txt = full
-
-                    if delta_txt:
-                        emitted = True
-                        yield delta_txt
-                return
+                if retry_407:
+                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                assert retry_exc is not None
+                raise _format_transport_error(retry_exc) from retry_exc
+            return
 
     async def chat_json(
         self,
@@ -319,6 +494,8 @@ class EmbeddingClient:
     def __init__(self) -> None:
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._inflight: Dict[int, int] = {}
+        self._retired_clients: Dict[int, httpx.AsyncClient] = {}
 
     def _get_http_client(self) -> httpx.AsyncClient:
         cur_loop = asyncio.get_running_loop()
@@ -332,17 +509,58 @@ class EmbeddingClient:
         self._http_loop = cur_loop
         return self._http_client
 
+    def _acquire_client(self) -> httpx.AsyncClient:
+        client = self._get_http_client()
+        cid = id(client)
+        self._inflight[cid] = self._inflight.get(cid, 0) + 1
+        return client
+
+    async def _release_client(self, client: httpx.AsyncClient) -> None:
+        cid = id(client)
+        left = self._inflight.get(cid, 0) - 1
+        if left > 0:
+            self._inflight[cid] = left
+            return
+        self._inflight.pop(cid, None)
+        retired = self._retired_clients.pop(cid, None)
+        if retired is not None and not retired.is_closed:
+            try:
+                await retired.aclose()
+            except Exception:
+                pass
+
+    async def _retire_http_client(self, client: httpx.AsyncClient) -> None:
+        cid = id(client)
+        if self._http_client is client:
+            self._http_client = None
+            self._http_loop = None
+        if self._inflight.get(cid, 0) <= 0:
+            self._retired_clients.pop(cid, None)
+            if not client.is_closed:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
+        else:
+            self._retired_clients[cid] = client
+
     async def aclose(self) -> None:
         client = self._http_client
         loop = self._http_loop
         self._http_client = None
         self._http_loop = None
-        if client is not None and not client.is_closed:
-            try:
-                if loop is None or loop is asyncio.get_running_loop():
-                    await client.aclose()
-            except Exception:
-                pass
+        to_close = list(self._retired_clients.values())
+        self._retired_clients.clear()
+        self._inflight.clear()
+        if client is not None:
+            to_close.append(client)
+        for c in to_close:
+            if not c.is_closed:
+                try:
+                    if loop is None or loop is asyncio.get_running_loop():
+                        await c.aclose()
+                except Exception:
+                    pass
 
     def is_configured(self) -> bool:
         return bool(
@@ -383,8 +601,47 @@ class EmbeddingClient:
                 "input": clipped,
             }
 
-        client = self._get_http_client()
-        r = await client.post(url, headers=headers, json=payload)
+        r: Optional[httpx.Response] = None
+        for attempt in range(len(_PROXY_RETRY_DELAYS) + 1):
+            client = self._acquire_client()
+            retry_exc: Optional[BaseException] = None
+            retry_407 = False
+            try:
+                r = await client.post(url, headers=headers, json=payload)
+                if r.status_code == 407:
+                    retry_407 = True
+            except Exception as exc:
+                if _is_retryable_transport_error(exc):
+                    retry_exc = exc
+                else:
+                    raise
+            finally:
+                await self._release_client(client)
+
+            if retry_407 or retry_exc is not None:
+                if attempt < len(_PROXY_RETRY_DELAYS):
+                    delay = _PROXY_RETRY_DELAYS[attempt]
+                    reason = "HTTP 407" if retry_407 else f"{type(retry_exc).__name__}: {retry_exc}"
+                    logger.warning(
+                        "Embedding gateway transient proxy/network error (%s) [proxy=%s], resetting HTTP pool and retrying (%s/%s) in %.1fs",
+                        reason,
+                        _redacted_proxy_summary(),
+                        attempt + 1,
+                        len(_PROXY_RETRY_DELAYS),
+                        delay,
+                    )
+                    await self._retire_http_client(client)
+                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                        await refresh_windows_proxy_auth(url)
+                    await asyncio.sleep(delay)
+                    continue
+                if retry_407:
+                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                assert retry_exc is not None
+                raise _format_transport_error(retry_exc) from retry_exc
+            break
+
+        assert r is not None
         if r.status_code == 200:
             vec = self._extract_vector(r.json())
             if vec:

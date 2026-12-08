@@ -736,6 +736,40 @@ def _build_guard_short_circuit_response(
     }
 
 
+def _truncate_table_evidence_block(item: Dict[str, Any], max_tokens: int) -> Optional[str]:
+    """Gracefully truncate trailing rows of a structured table evidence block to fit remaining budget."""
+    rows = item.get("rows") or []
+    header = str(item.get("header") or "").strip()
+    sep = str(item.get("sep") or "").strip()
+    if not rows or not header or not sep or max_tokens < 220:
+        return None
+    full_lines = str(item.get("text") or "").splitlines()
+    prefix_lines: List[str] = []
+    for ln in full_lines:
+        if ln.strip() == header:
+            break
+        prefix_lines.append(ln)
+    base_lines = prefix_lines + [header, sep]
+    base_text = "\n".join(base_lines)
+    used = estimate_tokens(base_text)
+    if used + 40 >= max_tokens:
+        return None
+    kept_rows: List[str] = []
+    for r in rows:
+        rtok = estimate_tokens(r) + 2
+        if used + rtok > max_tokens - 30:
+            break
+        kept_rows.append(r)
+        used += rtok
+    if not kept_rows:
+        return None
+    if len(kept_rows) < len(rows):
+        base_lines.extend(kept_rows)
+        base_lines.append(f"...（受上下文预算限制，当前展示最相关的前 {len(kept_rows)}/{len(rows)} 行）")
+        return "\n".join(base_lines).strip()
+    return str(item.get("text") or "").strip()
+
+
 def _drilldown_and_pack_context_sync(
     vault_root: Path,
     question: str,
@@ -745,16 +779,55 @@ def _drilldown_and_pack_context_sync(
     t_prep_start: float,
     rewrite_ms: float,
     search_ms: float,
+    style_preset: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Thread-pool worker: raw-source drilldown + wiki page disk reads + context packing."""
     t_dd = time.perf_counter()
     linked_raw_paths: List[str] = []
-    for item in candidates[:6]:
+    for item in candidates[:10]:
         for src in item.get("sources") or []:
             if src not in linked_raw_paths:
                 linked_raw_paths.append(src)
+
+    # Ensure active (non-superseded) structured Excel compliance ledgers are never silently skipped
+    # when official PDF wiki pages occupy the top Wiki candidates.
+    active_raws = [
+        r
+        for r in list_raw_sources(vault_root)
+        if str(r.get("version_status") or "active").lower() != "superseded"
+    ]
+    user_clauses_only = extract_clause_numbers(question)
+    excel_raws = [r for r in active_raws if str(r.get("file_type") or "").lower() == "xlsx"]
+    excel_raws.sort(key=lambda r: (0 if r.get("compiled") else 1))
+
+    if not user_clauses_only:
+        for r in excel_raws[:15]:
+            rp = r.get("raw_path")
+            if rp and rp not in linked_raw_paths:
+                linked_raw_paths.append(rp)
+    else:
+        # When the user explicitly queried a clause number (e.g. "第7条"), only add unlinked Excels
+        # that share a regulation/topic token with the query or top wiki titles to avoid cross-regulation Art.N mixing.
+        scope_text = " ".join(
+            [question]
+            + list(rewrite_info.get("search_queries") or [])[:3]
+            + [str(c.get("title") or "") for c in candidates[:3]]
+        ).lower()
+        for r in excel_raws[:15]:
+            rp = r.get("raw_path")
+            if not rp or rp in linked_raw_paths:
+                continue
+            r_label = f"{r.get('title', '')} {r.get('original_filename', '')}".lower()
+            r_tokens = [
+                tok
+                for tok in re.findall(r"[a-z]{2,16}|\d{4}/\d{1,4}|[\u4e00-\u9fff]{2,8}", r_label)
+                if tok not in {"xlsx", "example", "test", "法规", "解读", "模板", "合规", "评估"}
+            ]
+            if any(tok in scope_text for tok in r_tokens):
+                linked_raw_paths.append(rp)
+
     if not linked_raw_paths:
-        linked_raw_paths = [r["raw_path"] for r in list_raw_sources(vault_root)[:10]]
+        linked_raw_paths = [r["raw_path"] for r in active_raws[:10]]
 
     drilldown = drilldown_raw_sources(
         vault_root=vault_root,
@@ -785,12 +858,25 @@ def _drilldown_and_pack_context_sync(
     packed_pages: List[Dict[str, Any]] = []
     injected_stale_raws: set[str] = set()
     used_tokens = 0
+    raw_budget = int(budget * 0.60)
 
-    for raw_block in drilldown["evidence_blocks"]:
+    evidence_items = drilldown.get("evidence_items") or [
+        {"kind": "passage", "text": blk} for blk in drilldown["evidence_blocks"]
+    ]
+    for ev in evidence_items:
+        raw_block = str(ev.get("text") or "").strip()
+        if not raw_block:
+            continue
         btok = estimate_tokens(raw_block)
-        if used_tokens + btok <= int(budget * 0.55) or not packed_blocks:
+        if used_tokens + btok <= raw_budget or not packed_blocks:
             packed_blocks.append(raw_block)
             used_tokens += btok
+        elif ev.get("kind") == "table":
+            remaining = raw_budget - used_tokens
+            trimmed = _truncate_table_evidence_block(ev, remaining)
+            if trimmed:
+                packed_blocks.append(trimmed)
+                used_tokens += estimate_tokens(trimmed)
 
     for item in candidates:
         page_file = resolve_vault_path(vault_root, item["path"])
@@ -873,6 +959,20 @@ def _drilldown_and_pack_context_sync(
 
     context_str = "\n\n".join(packed_blocks)
     allowed_titles_str = "\n".join(f"- [[{p['title']}]]" for p in packed_pages) or "_无_"
+    eff_preset = (style_preset or resolve_output_config().get("query_style_preset") or "balanced").strip()
+    has_explicit_lookup_id = bool(user_clauses_only or extract_code_ids(question))
+    if eff_preset == "conclusion_first" and not has_explicit_lookup_id:
+        closing_instruction = (
+            "请严格依据以上内部证据给出结论先行、逻辑清朗的合规解答：首段直给核心结论，随后按业务逻辑分点说明全部命中义务的核心要求（不可遗漏任何一条），"
+            "正文句中不要堆砌 Sheet 名、Row 行号或重复文档长标题（每条要点末尾仅保留白名单中的精确 [[资料标题]] 静默锚点，不要加反引号）；"
+            "所依据的法规条款号与内部台账编号统一在文末「参考依据」中用 1~3 行简明汇总。切勿在正文中输出任何系统内部英文字段名。"
+        )
+    else:
+        closing_instruction = (
+            "请严格依据以上内部证据给出专业、易懂的合规解答；若有命中原始台账中的具体合规义务与章节解读，请逐条完整列出（含编号、分类、要求与行号），"
+            "并直接用白名单中的 [[资料标题]]（不要加反引号）标注出处。切勿在正文中输出任何系统内部英文字段名。"
+        )
+
     user_prompt = (
         f"用户提问：{question}\n"
         f"规范化问题：{rewrite_info['normalized_intent']}\n\n"
@@ -880,7 +980,7 @@ def _drilldown_and_pack_context_sync(
         f"{context_str}\n\n"
         f"【本次允许引用的精确 [[资料标题]] 白名单】（引用时必须一字不差地使用以下精确标题，切勿自行修改括号内容或省略后缀）：\n"
         f"{allowed_titles_str}\n\n"
-        f"请严格依据以上内部证据给出专业、易懂的合规解答；若有命中原始台账中的具体合规义务与章节解读，请逐条完整列出（含编号、分类、要求与行号），并直接用白名单中的 [[资料标题]]（不要加反引号）标注出处。切勿在正文中输出任何系统内部英文字段名。"
+        f"{closing_instruction}"
     )
 
     enriched_retrieved = [
@@ -917,6 +1017,7 @@ async def _prepare_query_context(
     budget: int,
     *,
     min_vector_sim: Optional[float] = None,
+    style_preset: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Shared retrieval + raw drill-down + context packing pipeline for both sync & SSE query."""
     t_prep_start = time.perf_counter()
@@ -996,6 +1097,7 @@ async def _prepare_query_context(
         t_prep_start,
         rewrite_ms,
         search_ms,
+        style_preset,
     )
 
 
@@ -1265,6 +1367,7 @@ async def preview_query_with_output_override(
         include_repealed,
         budget,
         min_vector_sim=eff_cfg["query_min_vector_sim"],
+        style_preset=eff_cfg["query_style_preset"],
     )
     if prep["empty"]:
         res = _build_guard_short_circuit_response(

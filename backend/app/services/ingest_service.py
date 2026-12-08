@@ -480,10 +480,12 @@ def _finalize_ingest_record(
     slug: str,
     stored_binary_name: str,
     extracted: Dict[str, Any],
+    uploaded_by: str = "",
 ) -> Dict[str, Any]:
     raw_dir = vault_root / "raw"
     external_rel = f"raw/files/{stored_binary_name}"
     raw_md_path = raw_dir / f"{slug}.md"
+    clean_uploader = (uploaded_by or "").strip()[:64]
 
     meta: Dict[str, Any] = {
         "title": stem_safe,
@@ -496,6 +498,8 @@ def _finalize_ingest_record(
         "ingested_at": now_timestamp(),
         "compiled": False,
     }
+    if clean_uploader:
+        meta["uploaded_by"] = clean_uploader
     meta.update(extracted.get("extra_meta", {}))
 
     raw_md_path.write_text(
@@ -504,15 +508,18 @@ def _finalize_ingest_record(
     )
 
     raw_rel = raw_md_path.relative_to(vault_root).as_posix()
+    log_details = [
+        f"规范化来源：`{raw_rel}`",
+        f"原件指针 (`kind: ref`)：`{external_rel}`",
+        f"文件类型：`{ext.lstrip('.')}` | SHA256：`{file_hash[:12]}...`",
+    ]
+    if clean_uploader:
+        log_details.append(f"上传人：`{clean_uploader}`")
     append_daily_log(
         vault_root,
         action="ingest",
         title=f"摄入原始资料：{orig_path.name}",
-        details=[
-            f"规范化来源：`{raw_rel}`",
-            f"原件指针 (`kind: ref`)：`{external_rel}`",
-            f"文件类型：`{ext.lstrip('.')}` | SHA256：`{file_hash[:12]}...`",
-        ],
+        details=log_details,
     )
 
     return {
@@ -521,8 +528,10 @@ def _finalize_ingest_record(
         "external_path": external_rel,
         "slug": slug,
         "title": stem_safe,
+        "original_filename": orig_path.name,
         "file_type": ext.lstrip("."),
         "sha256": file_hash,
+        "uploaded_by": clean_uploader,
         "compiled": False,
         "extra_meta": extracted.get("extra_meta", {}),
     }
@@ -599,7 +608,12 @@ def _prepare_and_extract_sync(vault_root: Path, filename: str, content: bytes) -
     }
 
 
-def ingest_file_bytes(vault_root: Path, filename: str, content: bytes) -> Dict[str, Any]:
+def ingest_file_bytes(
+    vault_root: Path,
+    filename: str,
+    content: bytes,
+    uploaded_by: str = "",
+) -> Dict[str, Any]:
     """Step 2: Pure-local deterministic ingest (zero LLM, schema-free Excel, enhanced Word, SHA256 dedup)."""
     dup, ctx = _prepare_and_extract_sync(vault_root, filename, content)
     if dup is not None:
@@ -640,4 +654,5 @@ def ingest_file_bytes(vault_root: Path, filename: str, content: bytes) -> Dict[s
         ctx["slug"],
         ctx["stored_binary_name"],
         extracted,
+        uploaded_by=uploaded_by,
     )

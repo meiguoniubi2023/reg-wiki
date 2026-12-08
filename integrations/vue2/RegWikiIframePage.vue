@@ -41,6 +41,21 @@ export default {
       }
       var query = '?embed=1'
       var u = String(this.userLabel || '').trim()
+      if (!u) {
+        try {
+          if (
+            this.$service &&
+            this.$service.base &&
+            typeof this.$service.base.getUserInfoSync === 'function'
+          ) {
+            var info = this.$service.base.getUserInfoSync()
+            var hostName = info && (info.userCN || info.userName || info.name)
+            u = String(hostName || '').trim()
+          }
+        } catch (_e) {
+          // ignore if host platform $service is unavailable
+        }
+      }
       if (u) {
         query = query + '&user=' + encodeURIComponent(u.slice(0, 64))
       }
@@ -61,7 +76,23 @@ export default {
     syncUserToFrame: function () {
       var frame = this.$refs.frameRef
       if (!frame || !frame.contentWindow || !frame.contentWindow.postMessage) return
-      var u = String(this.userLabel || '').trim().slice(0, 64)
+      var u = String(this.userLabel || '').trim()
+      if (!u) {
+        try {
+          if (
+            this.$service &&
+            this.$service.base &&
+            typeof this.$service.base.getUserInfoSync === 'function'
+          ) {
+            var info = this.$service.base.getUserInfoSync()
+            var hostName = info && (info.userCN || info.userName || info.name)
+            u = String(hostName || '').trim()
+          }
+        } catch (_e) {
+          // ignore if host platform $service is unavailable
+        }
+      }
+      u = u.slice(0, 64)
       if (!u) return
       try {
         frame.contentWindow.postMessage(

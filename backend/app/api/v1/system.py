@@ -18,11 +18,24 @@ from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
 from app.schemas.api import (
     AdminLoginRequest,
+    ChangelogEntryCreateRequest,
+    ChangelogEntryUpdateRequest,
+    ChangelogScopeRequest,
     ConfigRollbackRequest,
     ConfigUpdateRequest,
     QueryOutputPreviewRequest,
+    RecommendedQueriesUpdateRequest,
 )
 from app.services.audit_service import extract_request_audit_context, record_admin_audit
+from app.services.portal_config_service import save_recommended_queries
+from app.services.changelog_service import (
+    create_manual_entry,
+    delete_changelog_entry,
+    get_admin_changelog,
+    get_public_changelog,
+    update_changelog_entry,
+    update_scope_notice,
+)
 from app.services.init_service import init_vault
 from app.services.query_service import preview_query_with_output_override
 from app.services.wiki_service import (
@@ -42,11 +55,25 @@ def api_status() -> Dict[str, Any]:
 
 
 @router.get("/auth/status")
-def api_auth_status(x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token")) -> Dict[str, Any]:
+def api_auth_status(
+    request: Request,
+    record_enter: bool = False,
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
     enabled = is_admin_auth_enabled()
+    authenticated = (not enabled) or verify_admin_token(x_admin_token)
+    if record_enter and authenticated:
+        ctx = extract_request_audit_context(request, default_source="admin")
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="ok",
+            detail="免密进入管理后台（未开启口令锁）" if not enabled else "凭有效会话进入管理后台",
+        )
     return {
         "auth_enabled": enabled,
-        "authenticated": (not enabled) or verify_admin_token(x_admin_token),
+        "authenticated": authenticated,
     }
 
 
@@ -54,6 +81,13 @@ def api_auth_status(x_admin_token: Optional[str] = Header(default=None, alias="X
 def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
     ctx = extract_request_audit_context(request, default_source="admin")
     if not is_admin_auth_enabled():
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="ok",
+            detail="进入管理后台（未开启口令锁）",
+        )
         return {"ok": True, "auth_enabled": False, "token": "", "expires_in": 0}
     if not verify_admin_password(req.password):
         record_admin_audit(
@@ -81,7 +115,15 @@ def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
 
 
 @router.post("/auth/logout")
-def api_auth_logout() -> Dict[str, Any]:
+def api_auth_logout(request: Request) -> Dict[str, Any]:
+    ctx = extract_request_audit_context(request, default_source="admin")
+    record_admin_audit(
+        settings.vault_path,
+        ctx,
+        action="admin_logout",
+        status="ok",
+        detail="管理员退出管理后台",
+    )
     return {"ok": True}
 
 
@@ -154,3 +196,113 @@ def api_reset_query_output(request: Request) -> Dict[str, Any]:
         detail="恢复回答输出配置为系统出厂默认基线",
     )
     return res
+
+
+@router.get("/changelog")
+def api_public_changelog(limit: int = 60) -> Dict[str, Any]:
+    return get_public_changelog(settings.vault_path, limit=limit)
+
+
+@router.get("/changelog/admin", dependencies=[Depends(require_admin)])
+def api_admin_changelog() -> Dict[str, Any]:
+    return get_admin_changelog(settings.vault_path)
+
+
+@router.put("/changelog/scope", dependencies=[Depends(require_admin)])
+def api_update_changelog_scope(req: ChangelogScopeRequest, request: Request) -> Dict[str, Any]:
+    res = update_scope_notice(settings.vault_path, req.scope_notice)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="changelog_update",
+        status="ok",
+        target="scope_notice",
+        detail=f"更新知识库收录范围说明（{len(req.scope_notice.strip())} 字）",
+    )
+    return res
+
+
+@router.post("/changelog/entries", dependencies=[Depends(require_admin)])
+def api_create_changelog_entry(req: ChangelogEntryCreateRequest, request: Request) -> Dict[str, Any]:
+    ctx = extract_request_audit_context(request, default_source="admin")
+    operator = req.operator.strip() or ctx.get("user_label") or "管理员"
+    res = create_manual_entry(
+        settings.vault_path,
+        title=req.title,
+        summary=req.summary,
+        operator=operator,
+        timestamp=req.timestamp,
+        pinned=req.pinned,
+        visible=req.visible,
+        files=req.files,
+    )
+    record_admin_audit(
+        settings.vault_path,
+        ctx,
+        action="changelog_update",
+        status="ok",
+        target=res["entry"]["id"],
+        detail=f"发布前台更新公告：{req.title.strip()[:80]}",
+    )
+    return res
+
+
+@router.put("/changelog/entries/{entry_id}", dependencies=[Depends(require_admin)])
+def api_update_changelog_entry(
+    entry_id: str,
+    req: ChangelogEntryUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    res = update_changelog_entry(
+        settings.vault_path,
+        entry_id,
+        title=req.title,
+        summary=req.summary,
+        operator=req.operator,
+        timestamp=req.timestamp,
+        pinned=req.pinned,
+        visible=req.visible,
+    )
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="changelog_update",
+        status="ok",
+        target=entry_id,
+        detail=f"编辑前台更新日志：{res['entry']['title'][:80]}",
+    )
+    return res
+
+
+@router.delete("/changelog/entries/{entry_id}", dependencies=[Depends(require_admin)])
+def api_delete_changelog_entry(entry_id: str, request: Request) -> Dict[str, Any]:
+    res = delete_changelog_entry(settings.vault_path, entry_id)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="changelog_update",
+        status="ok",
+        target=entry_id,
+        detail=f"删除前台更新日志条目：{entry_id}",
+    )
+    return res
+
+
+@router.put("/config/recommended-queries", dependencies=[Depends(require_admin)])
+def api_update_recommended_queries(
+    req: RecommendedQueriesUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    saved = save_recommended_queries(
+        settings.vault_path,
+        [it.model_dump() for it in req.items],
+    )
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_update",
+        status="ok",
+        target="recommended_queries",
+        detail=f"更新首页推荐搜索词（共 {len(saved)} 条）",
+    )
+    return {"saved": True, "recommended_queries": saved}

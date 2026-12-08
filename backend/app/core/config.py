@@ -58,9 +58,13 @@ class Settings(BaseSettings):
     audit_log_enabled: bool = True
     audit_retention_days: int = 90
 
+    # 企业域代理无人值守自动续期保活间隔（分钟，仅 Windows 生效；0=关闭后台定时保活，遇 407 瞬时自愈始终开启）
+    proxy_keepalive_interval_minutes: int = 10
+
     # 回答输出风格与防乱答门禁（程序守底线 + 参数/表达层热可配 + 历史快照一键回退）
     query_style_preset: str = "balanced"
     query_bilingual_mode: str = "parallel"  # parallel (独立同源英文生成) | mirror_translate (中文 1:1 镜像翻译)
+    query_citation_display: str = "full"    # full (完整资料标题标签) | compact (极简数字角标)
     query_temperature: float = 0.1
     query_max_output_tokens: int = 2048
     query_nonsense_guard_enabled: bool = True
