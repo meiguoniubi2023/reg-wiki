@@ -234,14 +234,20 @@ if ($RunAsDomainUser) {
 Sync-SecretEnvToMachine -VarName "ARK_API_KEY"
 Sync-SecretEnvToMachine -VarName "ADMIN_PASSWORD"
 
-# 2. 先停止旧桌面窗与旧服务实例
-$StopScript = Join-Path $RootDir "stop.ps1"
-if (Test-Path $StopScript) {
-    & $StopScript -NoPause
-}
-$UninstallScript = Join-Path $OpsDir "uninstall_service.ps1"
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    & $UninstallScript -Quiet
+# 2. 先卸载旧后台守护任务（防旧守护进程抢着拉起），再清理可能残留的桌面窗与服务进程
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $UninstallScript = Join-Path $OpsDir "uninstall_service.ps1"
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        & $UninstallScript -Quiet
+    }
+    $StopScript = Join-Path $RootDir "stop.ps1"
+    if (Test-Path $StopScript) {
+        & $StopScript -NoPause
+    }
+} finally {
+    $ErrorActionPreference = $prevEap
 }
 
 # 3. 注册开机自启后台任务（永不超时终止，异常自动重启，脱离任何 RDP 交互会话）
@@ -273,11 +279,13 @@ if ($RunAsDomainUser) {
             -InputObject $TaskObj `
             -User $TargetRunUser `
             -Password $plainPwd `
-            -Force | Out-Null
+            -Force `
+            -ErrorAction Stop | Out-Null
     } catch {
         Write-Host "[错误] 注册指定域账号后台任务失败：$($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "  请排查：① 账号格式是否正确（例如 DOMAIN\username）及密码是否正确；" -ForegroundColor Yellow
-        Write-Host "          ② 该账号是否具有本机「作为批处理作业登录 (SeBatchLogonRight)」策略权限。" -ForegroundColor Yellow
+        Write-Host "  请排查：① 此处需填写该 Windows/域账号本身的登录密码（不是 RegWiki 管理后台口令，且不支持空密码或 PIN 码）；" -ForegroundColor Yellow
+        Write-Host "          ② 账号格式是否正确（例如 DOMAIN\username）；" -ForegroundColor Yellow
+        Write-Host "          ③ 该账号是否具有本机「作为批处理作业登录 (SeBatchLogonRight)」策略权限。" -ForegroundColor Yellow
         exit 1
     } finally {
         $plainPwd = $null
@@ -295,7 +303,8 @@ if ($RunAsDomainUser) {
         -Principal $Principal `
         -Settings $Settings `
         -Description "RegWiki 企业法规知识库后台单端口常驻服务（SYSTEM 开机自启 + 崩溃自愈）" `
-        -Force | Out-Null
+        -Force `
+        -ErrorAction Stop | Out-Null
     Write-Host "[1/3] 已注册 Windows 后台开机自启任务：$TaskName（运行身份：NT AUTHORITY\SYSTEM）" -ForegroundColor Green
 }
 
@@ -309,7 +318,7 @@ if (-not (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContin
 }
 
 # 5. 立即启动并探活验证
-Start-ScheduledTask -TaskName $TaskName
+Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 Write-Host "[3/3] 正在启动后台服务并等待端口 $BackendPort 就绪..." -ForegroundColor Cyan
 
 $ready = $false

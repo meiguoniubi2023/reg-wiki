@@ -84,7 +84,7 @@ _STATUTE_ARTICLE_RE = re.compile(r"^(Article\s+[0-9]+[A-Za-z]?)\s*$", re.IGNOREC
 _STATUTE_ANNEX_RE = re.compile(r"^(ANNEX\s+[IVXLCDM0-9]+)\b.*", re.IGNORECASE)
 
 
-_EXCEL_CAT_COL_HINTS = ("分类", "类别", "角色", "主体", "领域", "类型", "category", "role", "type")
+_EXCEL_CAT_COL_HINTS = ("分类", "类别", "大类", "小类", "角色", "主体", "领域", "类型", "category", "role", "type")
 
 
 def _summarize_sheet_category_values(sheet_body: str) -> List[str]:

@@ -60,13 +60,49 @@ function Get-PortValue {
 }
 
 $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
+$AppMode = (Get-ConfigValue -EnvMap $EnvMap -Name "APP_MODE" -Default "dev").ToLowerInvariant()
 $BackendPort = Get-PortValue -EnvMap $EnvMap -Name "BACKEND_PORT" -DefaultPort 8000
 $FrontendPort = Get-PortValue -EnvMap $EnvMap -Name "FRONTEND_PORT" -DefaultPort 5173
+$RootDirNorm = $RootDir.TrimEnd("\").ToLowerInvariant()
+
+function Test-IsRegWikiProcess {
+    param([int]$TargetPid)
+    if ($TargetPid -le 0 -or $TargetPid -eq $PID) { return $false }
+    $current = $TargetPid
+    for ($depth = 0; $depth -lt 5; $depth++) {
+        $pObj = Get-Process -Id $current -ErrorAction SilentlyContinue
+        if ($pObj) {
+            if ($pObj.MainWindowTitle -like "RegWiki*") {
+                return $true
+            }
+            $pPath = try { ($pObj.Path -as [string]) } catch { "" }
+            if ($pPath -and $pPath.ToLowerInvariant().StartsWith("$RootDirNorm\")) {
+                return $true
+            }
+        }
+        $info = try { Get-CimInstance Win32_Process -Filter "ProcessId = $current" -ErrorAction SilentlyContinue } catch { $null }
+        if (-not $info) { break }
+        $exePath = ($info.ExecutablePath -as [string])
+        if ($exePath -and $exePath.ToLowerInvariant().StartsWith("$RootDirNorm\")) {
+            return $true
+        }
+        $cmdLine = ($info.CommandLine -as [string])
+        if ($cmdLine -and $cmdLine.ToLowerInvariant().Contains($RootDirNorm) -and ($cmdLine -match "service_runner\.ps1|uvicorn|vite|RegWiki")) {
+            return $true
+        }
+        if (-not $info.ParentProcessId -or $info.ParentProcessId -le 4 -or $info.ParentProcessId -eq $current) {
+            break
+        }
+        $current = [int]$info.ParentProcessId
+    }
+    return $false
+}
 
 function Stop-ProcessTreeById {
     param(
         [int]$TargetPid,
-        [string]$Label
+        [string]$Label,
+        [switch]$SkipOwnershipCheck
     )
     if ($TargetPid -le 0 -or $TargetPid -eq $PID) {
         return $false
@@ -75,8 +111,16 @@ function Stop-ProcessTreeById {
     if (-not $proc) {
         return $false
     }
+    if (-not $SkipOwnershipCheck -and -not (Test-IsRegWikiProcess -TargetPid $TargetPid)) {
+        Write-Host "[安全保护] $Label 对应 PID=$TargetPid ($($proc.ProcessName)) 不属于当前 RegWiki 目录，已跳过终止，绝不误伤其他项目！" -ForegroundColor Yellow
+        return $false
+    }
     Write-Host "[停止] $Label (PID=$TargetPid，关闭整个进程树及窗口)" -ForegroundColor Yellow
-    & taskkill.exe /PID $TargetPid /T /F 2>$null | Out-Null
+    try {
+        Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$TargetPid", "/T", "/F") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue | Out-Null
+    } catch {
+        # 进程可能已随父进程树一并退出，安全忽略
+    }
     return $true
 }
 
@@ -157,19 +201,27 @@ foreach ($win in $titledWindows) {
     }
 }
 
-# 3. 端口兜底清理（按当前配置端口清理，防止手动启动或父子进程脱离）
+# 3. 端口兜底清理（严格校验归属权：仅终止属于当前 RegWiki 目录的进程；prod 模式绝不触碰前端 5173 端口）
 $portEntries = @(
     @{ Port = $BackendPort; Label = "后端 FastAPI" }
 )
-if ($FrontendPort -ne $BackendPort) {
+if ($AppMode -eq "dev" -and $FrontendPort -ne $BackendPort) {
     $portEntries += @{ Port = $FrontendPort; Label = "前端 Vite" }
 }
+$ForeignPortConflict = @{}
 foreach ($pEntry in $portEntries) {
     $conns = Get-NetTCPConnection -LocalPort $pEntry.Port -State Listen -ErrorAction SilentlyContinue
     if ($conns) {
         $leafPids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
         foreach ($leafPid in $leafPids) {
             if ($leafPid -gt 0) {
+                if (-not (Test-IsRegWikiProcess -TargetPid $leafPid)) {
+                    $pObj = Get-Process -Id $leafPid -ErrorAction SilentlyContinue
+                    $pName = if ($pObj) { $pObj.ProcessName } else { "unknown" }
+                    Write-Host "[安全保护] 端口 $($pEntry.Port) 当前被其他项目进程占用 (PID=$leafPid, 进程=$pName)，已跳过终止！请修改 backend\.env 更换空闲端口。" -ForegroundColor Red
+                    $ForeignPortConflict[$pEntry.Port] = $true
+                    continue
+                }
                 $rootPid = Find-ServiceRootPid -LeafPid $leafPid
                 if (Stop-ProcessTreeById -TargetPid $rootPid -Label "$($pEntry.Label) (Port $($pEntry.Port))") {
                     $StoppedAny = $true
@@ -182,8 +234,11 @@ foreach ($pEntry in $portEntries) {
     }
 }
 
-# 4. 等待配置端口彻底释放，避免重启时端口冲突
+# 4. 等待配置端口彻底释放，避免重启时端口冲突（跳过明确被其他项目占用的端口）
 foreach ($pEntry in $portEntries) {
+    if ($ForeignPortConflict.ContainsKey($pEntry.Port)) {
+        continue
+    }
     $isFree = Wait-PortReleased -Port $pEntry.Port -TimeoutSeconds 5
     if (-not $isFree) {
         Write-Host "[警告] 端口 $($pEntry.Port) 仍未完全释放，请检查是否有其他程序占用。" -ForegroundColor Red

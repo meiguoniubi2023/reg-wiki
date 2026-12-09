@@ -274,3 +274,43 @@ def test_multisheet_excel_compile_digest_preserves_middle_obligations_sheet_and_
     assert "制造商义务(27行)" in digest
     assert "PPWR-OBL-028" in digest
     assert "PPWR-OBL-031" in digest
+
+
+def test_yiwu_dalei_column_3_importer_rows_recall_and_compile_summary(tmp_path: Path):
+    """Real-world column header '义务大类' with 3 '进口商义务' rows must be 3/3 recalled AND summarized during compile."""
+    (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
+    raw_md = _build_ppwr_excel_raw_md(extra_interp_rows=95, long_interp_padding=True)
+    # Replace header '合规义务分类' with '义务大类' and keep exact 3 importer rows
+    raw_md = raw_md.replace("| 行号 | 合规义务分类 |", "| 行号 | 义务大类 |")
+    raw_md = "\n".join(ln for ln in raw_md.splitlines() if "PPWR-OBL-031" not in ln)
+    raw_rel = "raw/20261209-ppwr-yiwu-dalei.md"
+    (tmp_path / raw_rel).write_text(raw_md, encoding="utf-8")
+
+    # 1) Runtime search drilldown with realistic LLM rewrite traps
+    dd = drilldown_raw_sources(
+        tmp_path,
+        [raw_rel],
+        question="进口商合规义务有哪些？",
+        rewrite_queries=[
+            "进口商合规义务有哪些？",
+            "PPWR 进口商义务 Article 18 欧盟包装和包装废弃物法规",
+            "PPWR-OBL 经济经营者 包装 合规要求",
+        ],
+    )
+    obl_hits = [h for h in dd["hits"] if "合规义务评估" in h["section"]]
+    assert len(obl_hits) == 1
+    rows = obl_hits[0]["rows"]
+    assert len(rows) == 3, f"Expected exact 3 rows for 义务大类=进口商义务, got {len(rows)}"
+    for code in ("PPWR-OBL-028", "PPWR-OBL-029", "PPWR-OBL-030"):
+        assert any(code in r for r in rows), f"Missing {code}"
+    assert not any("制造商义务" in r for r in rows)
+    interp_hits = [h for h in dd["hits"] if "章节解读" in h["section"]]
+    assert len(interp_hits) == 1
+    assert "Art.18" in "\n".join(interp_hits[0]["rows"])
+
+    # 2) Compile-time multi-sheet digest must explicitly summarize '义务大类' with '进口商义务(3行)'
+    _, _, raw_body = raw_md.partition("\n---\n")
+    assert len(raw_body) > 35000
+    digest = _build_smart_compile_excerpt(raw_body, max_chars=28000)
+    assert "【义务大类 全量分类分布】" in digest
+    assert "进口商义务(3行)" in digest

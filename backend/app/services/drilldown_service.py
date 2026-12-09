@@ -25,7 +25,7 @@ _EN_STOPWORDS = {
 }
 
 _CATEGORY_COL_HINTS = (
-    "分类", "类别", "角色", "主体", "领域", "主题", "类型", "义务", "子项", "章节名称",
+    "分类", "类别", "大类", "小类", "角色", "主体", "领域", "主题", "类型", "义务", "子项", "章节名称",
     "category", "role", "type", "subject", "obligation",
 )
 _OBLIGATION_SHEET_HINTS = ("义务", "评估", "obligation", "assessment", "compliance")

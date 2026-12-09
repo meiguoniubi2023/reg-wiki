@@ -25,8 +25,39 @@ if (-not $IsAdmin) {
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $OpsDir
+$RootDirNorm = $RootDir.TrimEnd("\").ToLowerInvariant()
 $RunDir = Join-Path $RootDir ".run"
 $TaskName = "RegWiki-Server"
+
+function Test-IsRegWikiServicePid {
+    param([int]$TargetPid)
+    if ($TargetPid -le 0 -or $TargetPid -eq $PID) { return $false }
+    $current = $TargetPid
+    for ($depth = 0; $depth -lt 4; $depth++) {
+        $pObj = Get-Process -Id $current -ErrorAction SilentlyContinue
+        if ($pObj) {
+            $pPath = try { ($pObj.Path -as [string]) } catch { "" }
+            if ($pPath -and $pPath.ToLowerInvariant().StartsWith("$RootDirNorm\")) {
+                return $true
+            }
+        }
+        $info = try { Get-CimInstance Win32_Process -Filter "ProcessId = $current" -ErrorAction SilentlyContinue } catch { $null }
+        if (-not $info) { break }
+        $exePath = ($info.ExecutablePath -as [string])
+        if ($exePath -and $exePath.ToLowerInvariant().StartsWith("$RootDirNorm\")) {
+            return $true
+        }
+        $cmdLine = ($info.CommandLine -as [string])
+        if ($cmdLine -and $cmdLine.ToLowerInvariant().Contains($RootDirNorm) -and ($cmdLine -match "service_runner\.ps1|uvicorn")) {
+            return $true
+        }
+        if (-not $info.ParentProcessId -or $info.ParentProcessId -le 4 -or $info.ParentProcessId -eq $current) {
+            break
+        }
+        $current = [int]$info.ParentProcessId
+    }
+    return $false
+}
 
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -42,7 +73,13 @@ foreach ($pidFile in @("service_supervisor.pid", "service_child.pid")) {
         $raw = (Get-Content $p -ErrorAction SilentlyContinue | Select-Object -First 1)
         $targetPid = 0
         if ($raw -and [int]::TryParse($raw.Trim(), [ref]$targetPid) -and $targetPid -gt 0) {
-            & taskkill.exe /PID $targetPid /T /F 2>$null | Out-Null
+            if (Test-IsRegWikiServicePid -TargetPid $targetPid) {
+                try {
+                    Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$targetPid", "/T", "/F") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue | Out-Null
+                } catch {}
+            } elseif (-not $Quiet) {
+                Write-Host "[安全保护] $pidFile 中的 PID=$targetPid 已非当前 RegWiki 进程（可能被系统复用），已跳过终止。" -ForegroundColor DarkYellow
+            }
         }
         Remove-Item -Path $p -Force -ErrorAction SilentlyContinue
     }
