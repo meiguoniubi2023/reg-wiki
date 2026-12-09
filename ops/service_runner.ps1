@@ -69,9 +69,24 @@ function Get-ConfigValue {
     return $Default
 }
 
-# 记录守护进程 PID
+function Get-RedactedProxyDisplay {
+    param([string]$RawUrl)
+    if ([string]::IsNullOrWhiteSpace($RawUrl)) { return "system/direct" }
+    try {
+        $s = $RawUrl.Trim()
+        if ($s -notmatch "^[a-zA-Z][a-zA-Z0-9+.-]*://") { $s = "http://$s" }
+        $u = [System.Uri]$s
+        $portPart = if ($u.IsDefaultPort) { "" } else { ":$($u.Port)" }
+        return "$($u.Scheme)://$($u.Host)$portPart"
+    } catch {
+        return "<configured>"
+    }
+}
+
+# 记录守护进程 PID 与实际运行身份
+$RunAsUser = try { (& whoami.exe 2>$null | Select-Object -First 1).Trim() } catch { $env:USERNAME }
 Set-Content -Path (Join-Path $RunDir "service_supervisor.pid") -Value $PID -Encoding ASCII
-Write-SupervisorLog "RegWiki 后台守护进程启动 (SupervisorPID=$PID, RootDir=$RootDir)"
+Write-SupervisorLog "RegWiki 后台守护进程启动 (SupervisorPID=$PID, RunAs=$RunAsUser, RootDir=$RootDir)"
 
 while ($true) {
     $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
@@ -98,7 +113,22 @@ while ($true) {
     $env:BIND_HOST = $BindHost
     $env:BACKEND_PORT = $BackendPort
 
-    Write-SupervisorLog "正在拉起 uvicorn 单端口服务 (host=$BindHost, port=$BackendPort, python=$PyExe)"
+    # 后台 Session 0 代理透传：优先沿用系统环境变量，若未设则从 backend/.env 补齐无密码代理地址
+    $EffHttpProxy = Get-ConfigValue -EnvMap $EnvMap -Name "HTTP_PROXY" -Default ""
+    $EffHttpsProxy = Get-ConfigValue -EnvMap $EnvMap -Name "HTTPS_PROXY" -Default ""
+    $EffNoProxy = Get-ConfigValue -EnvMap $EnvMap -Name "NO_PROXY" -Default ""
+    if (-not [string]::IsNullOrWhiteSpace($EffHttpProxy)) { $env:HTTP_PROXY = $EffHttpProxy }
+    if (-not [string]::IsNullOrWhiteSpace($EffHttpsProxy)) { $env:HTTPS_PROXY = $EffHttpsProxy }
+    if (-not [string]::IsNullOrWhiteSpace($EffNoProxy)) { $env:NO_PROXY = $EffNoProxy }
+
+    $ProxySummary = Get-RedactedProxyDisplay -RawUrl $(if ($EffHttpsProxy) { $EffHttpsProxy } else { $EffHttpProxy })
+    $RestartFlag = Join-Path $RunDir "restart.flag"
+    if (Test-Path -LiteralPath $RestartFlag) {
+        Remove-Item -LiteralPath $RestartFlag -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-SupervisorLog "正在拉起 uvicorn 单端口服务 (RunAs=$RunAsUser, host=$BindHost, port=$BackendPort, proxy=$ProxySummary, python=$PyExe)"
+    $manualRestart = $false
     try {
         $proc = Start-Process -FilePath $PyExe `
             -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", $BackendPort, "--no-use-colors") `
@@ -109,10 +139,30 @@ while ($true) {
             -PassThru
         Set-Content -Path (Join-Path $RunDir "service_child.pid") -Value $proc.Id -Encoding ASCII
         Write-SupervisorLog "uvicorn 已启动 (ChildPID=$($proc.Id))"
-        $proc.WaitForExit()
-        Write-SupervisorLog "[WARN] uvicorn 进程已退出 (ExitCode=$($proc.ExitCode))，5 秒后自动拉起..."
+
+        while (-not $proc.HasExited) {
+            if (Test-Path -LiteralPath $RestartFlag) {
+                $manualRestart = $true
+                Remove-Item -LiteralPath $RestartFlag -Force -ErrorAction SilentlyContinue
+                Write-SupervisorLog "[热重启] 检测到 .run\restart.flag，正在重启 uvicorn (ChildPID=$($proc.Id)) 以加载新版本代码..."
+                & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+                try { $proc.WaitForExit(5000) | Out-Null } catch {}
+                break
+            }
+            Start-Sleep -Milliseconds 1000
+        }
+
+        if ($manualRestart) {
+            Write-SupervisorLog "[热重启] 旧 uvicorn 已停止，1 秒后自动拉起新实例..."
+        } else {
+            Write-SupervisorLog "[WARN] uvicorn 进程已退出 (ExitCode=$($proc.ExitCode))，5 秒后自动拉起..."
+        }
     } catch {
         Write-SupervisorLog "[ERROR] 拉起 uvicorn 异常：$($_.Exception.Message)，5 秒后重试..."
     }
-    Start-Sleep -Seconds 5
+    if ($manualRestart) {
+        Start-Sleep -Seconds 1
+    } else {
+        Start-Sleep -Seconds 5
+    }
 }

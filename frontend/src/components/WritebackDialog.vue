@@ -137,16 +137,18 @@
               </div>
               <div v-if="draft.grounding.unverified_items.length" class="wb-warn-list">
                 <div class="wb-warn-hint">以下事实项未在所绑原件文本中直接匹配，请人工复核：</div>
-                <el-tag
-                  v-for="(item, idx) in draft.grounding.unverified_items"
-                  :key="`${item.kind}-${idx}`"
-                  size="small"
-                  type="warning"
-                  effect="plain"
-                  style="margin: 3px 4px 0 0;"
-                >
-                  {{ item.value }}
-                </el-tag>
+                <div class="wb-tag-wrap">
+                  <el-tag
+                    v-for="(item, idx) in draft.grounding.unverified_items"
+                    :key="`${item.kind}-${idx}`"
+                    size="small"
+                    type="warning"
+                    effect="plain"
+                    :title="item.value"
+                  >
+                    {{ item.value }}
+                  </el-tag>
+                </div>
               </div>
               <div v-else class="wb-ok-hint">
                 全部法规文号、条款号、年份与百分比均在原始依据中校验通过。
@@ -171,7 +173,7 @@
                   :key="t"
                   size="small"
                   effect="plain"
-                  style="margin: 0 5px 5px 0;"
+                  :title="t"
                 >{{ t }}</el-tag>
               </div>
             </div>
@@ -347,6 +349,7 @@ async function handleCommit() {
 .wb-merge-path {
   font-size: 12.5px;
   color: #374151;
+  word-break: break-all;
 }
 .wb-similar-box {
   margin-bottom: 12px;
@@ -368,6 +371,20 @@ async function handleCommit() {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+.wb-sim-list :deep(.el-button) {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 4px 10px;
+  margin-left: 0;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.4;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .wb-editor-head {
   display: flex;
@@ -419,6 +436,8 @@ async function handleCommit() {
   padding: 12px;
   margin-bottom: 12px;
   background: #fafcff;
+  min-width: 0;
+  overflow: hidden;
 }
 .wb-side-title {
   font-size: 13px;
@@ -460,6 +479,25 @@ async function handleCommit() {
 .wb-tag-wrap {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.wb-tag-wrap :deep(.el-tag) {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 3px 8px;
+  white-space: normal;
+  line-height: 1.45;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  align-items: flex-start;
+}
+.wb-tag-wrap :deep(.el-tag__content) {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .wb-footer {
   display: flex;
