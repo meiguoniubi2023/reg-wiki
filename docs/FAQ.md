@@ -16,6 +16,7 @@
 | **[Q4](#q4)** | 二、员工搜索、双语对照与引用溯源 | 用户搜索的时候，系统的整个检索逻辑是什么？ |
 | **[Q5](#q5)** | 三、资料上传、版本替代与 AI 编译 | 导入资料后，编译为百科的逻辑和依据是什么？五类不同百科在搜索时分别起什么作用？ |
 | **[Q6](#q6)** | 三、资料上传、版本替代与 AI 编译 | 知识回补中，「补别名」和「专题沉淀」的逻辑是什么？对后续搜索分别有什么影响？ |
+| **[Q7](#q7)** | 一、回答输出控制与系统配置 | 系统哪些地方、哪些场景调用了两个外部模型（对话大模型与向量模型）？成本与降级机制如何？ |
 
 ---
 
@@ -55,6 +56,87 @@ flowchart LR
 2. 点击右上角 **「套用推荐参数」**，让 `Temperature` 与 `最大长度` 与所选预设匹配；
 3. 如需公司专属排版习惯（如“截止日期与罚款比例加粗”），在右下角 **「补充表达要求」** 补 1~2 句即可；
 4. 点击右上角 **「沙箱试问预览」** 用真实问题验证效果（0 影响在线员工），满意后再点击保存生效（每次保存均自动保留历史快照，支持随时「撤销至上一版」）。
+
+---
+
+<a id="q7"></a>
+### Q7：系统哪些地方、哪些场景调用了两个外部模型（对话大模型与向量模型）？成本与降级机制如何？
+
+#### 一句话结论
+系统通过 `backend/app/clients/ark_client.py` 统一封装两个外部模型客户端（共享长连接池、复用 WinHTTP `407` 域代理保活，密钥仅走系统环境变量）：
+* **模型 1：对话/推理/编译大模型（`LLM_MODEL` / `llm_client`）是核心必需模型**，用于 **7 个业务场景（11 处调用点）**——覆盖编译规划与写页、问答改写/中英文生成、沙箱试问、问答沉淀草稿、可选深度语义质检与连通性测试；
+* **模型 2：语义向量模型（`EMBEDDING_MODEL` / `embedding_client`）是可选增强模型**，仅用于 **3 个场景（3 处调用点）**——百科增量向量化、搜索提问实时向量化与连通性测试；未配置或接口异常时**零报错静默降级**为 `BM25 + 2 跳图谱 + Layer 1 原件下钻`；
+* **所有文档解析、Word 长图离线 OCR、版本自动探测、Layer 1 原件精准下钻、编译事实审计回滚、0 Token 补别名、乱码拦截与缓存命中**均纯本地执行，**0 外部模型调用**。
+
+#### 双外部模型调用全景图
+
+```mermaid
+flowchart LR
+    subgraph SC["业务触发场景"]
+        C1["1. 文档编译\n/compile/plan & /compile"]
+        C2["2. 员工智搜问答\n/query & /query/stream"]
+        C3["3. 设置页沙箱预览\n/config/preview-query"]
+        C4["4. 问答专题沉淀\n/writeback/draft & commit"]
+        C5["5. 索引构建同步\n/api/index"]
+        C6["6. 深度语义质检\n/api/lint (use_llm=true)"]
+        C7["7. 连通性测试\n/api/test-models"]
+    end
+
+    subgraph M1["模型 1: LLM_MODEL (核心必需)"]
+        L1["规划 JSON + 并发写 4~6 篇百科"]
+        L2["改写路由 + 中文回答 + 英文双语"]
+        L3["沉淀草稿 / 语义巡检 / 探活"]
+    end
+
+    subgraph M2["模型 2: EMBEDDING_MODEL (可选增强)"]
+        E1["百科增量向量化 (按内容哈希)"]
+        E2["提问向量化 (进程内 LRU 缓存)"]
+        E3["向量连通性探活"]
+    end
+
+    C1 --> L1
+    C2 --> L2
+    C2 -. "可选 · 失败自动降级" .-> E2
+    C3 --> L2
+    C3 -. "可选" .-> E2
+    C4 --> L3
+    C4 -. "commit 且 sync_vectors=true" .-> E1
+    C5 -. "include_vectors=true" .-> E1
+    C6 -. "仅勾选深度检查" .-> L3
+    C7 --> L3 & E3
+```
+
+#### 1. 对话/推理/编译大模型（`LLM_MODEL`）调用清单
+
+| 场景 | 触发入口 | 核心代码位置 | 单次调用次数 | 跳过 / 缓存 / 隔离机制 |
+| :--- | :--- | :--- | :---: | :--- |
+| **入库白盒编译规划** | `POST /api/compile/plan` | `compiler_service.py` (`chat_json`) | **1 次** | 读 `SCHEMA.md` + 既有目录 + ≤28,000 字抽纲；预览确认后提交 `approved_plan` 不再重复调规划 |
+| **入库并发写百科正文** | `POST /api/compile` | `compiler_service.py` (`chat_text`) | **4~6 次**（每页 1 次） | 异步并发 + 单页重试 1 次 + 单页失败隔离不毁整批 |
+| **问答：意图改写与路由** | `POST /api/query` / `/query/stream` | `query_service.py` (`chat_json`) | **0 或 1 次** | 乱码拦截 / 30 分钟热点缓存 / Single-Flight 合并 / **精确编号短问（≤45 字）**均直接跳过；异常降级用原问 |
+| **问答：权威中文生成** | `POST /api/query` / `/query/stream` | `query_service.py` (`chat_text` / `stream`) | **1 次**（缓存或空命中为 **0 次**） | 检索完全无命中直接模板拒答，不调 LLM；受 4 层限流与 FIFO 排队保护 |
+| **问答：英文双语生成** | 开启 `bilingual=true` | `query_service.py` | `parallel`：**1 次**并发；`mirror_translate`：同步 **1 次** / 流式按块 **N 次** | 英文路异常严格隔离，不影响中文展示且不污染缓存 |
+| **设置页沙箱试问预览** | `POST /api/config/preview-query` | `query_service.py` | **1~2 次**（单语中文） | 仅管理员可调，不写线上缓存、不影响前台员工 |
+| **知识回补：专题沉淀草稿** | `POST /api/wiki/writeback/draft` | `writeback_service.py` (`chat_json`) | **1 次** | 另一通道「补口语别名」（`/writeback/alias`）为 **0 调用** |
+| **深度语义质检（可选）** | `POST /api/lint`（`use_llm=true`） | `linter_service.py` (`chat_json`) | **0 或 1 次** | 默认结构化 Lint 为 **0 调用**；仅勾选深度巡检时抽查前 30 篇百科 |
+| **模型连通性测试** | `POST /api/test-models` | `ark_client.py` (`test_connection`) | **1 次** | 极短探活，不写业务数据 |
+
+#### 2. 语义向量模型（`EMBEDDING_MODEL`）调用清单
+
+| 场景 | 触发入口 | 核心代码位置 | 调用次数 | 增量省钱与容错机制 |
+| :--- | :--- | :--- | :---: | :--- |
+| **百科增量向量化** | ① `POST /api/index`（`include_vectors=true`）<br>② `POST /api/wiki/writeback/commit`（`sync_vectors=true`） | `indexer_service.py` (`embed_text`) | **仅新增/变更的百科篇数** | ① 按每页内容哈希 `embed_hash` 增量复用旧向量；② 切换 `EMBEDDING_MODEL` 自动全量重算防维度冲突；③ 编译本身只刷 BM25+图谱，不强制跑全量向量 |
+| **提问实时向量化** | `hybrid_search`（搜索与沙箱预览） | `indexer_service.py` (`embed_text`) | **0 或 1 次 / 次搜索** | 进程内 **Query 向量 LRU 缓存**复用相同查询词；无 `vectors.npz` 或接口失败时静默降级（`q_arr = None`） |
+| **向量连通性测试** | `POST /api/test-models` | `ark_client.py` (`test_connection`) | **1 次** | 返回可用状态与向量维度 |
+
+#### 3. 典型动作调用次数与 0 Token 本地边界速查
+
+| 典型动作 | `LLM_MODEL` | `EMBEDDING_MODEL` | 说明 |
+| :--- | :---: | :---: | :--- |
+| 上传文档（含动态 Excel / Word 长图本地离线 OCR / 版本探测） | **0 次** | **0 次** | 纯本地确定性解析 |
+| 编译 1 份原件（生成 5 篇百科）+ 事后事实锚点审计/回滚 | **6 次**（1 规划 + 5 写页） | **0 次** | 审计、Diff、快照均为 0 Token；点「构建索引」才增量算向量 |
+| 员工单语搜索（未命中缓存）/ 精确编号短查 | **2 次** / **1 次** | **1 次**（可选） | Layer 1 原件精准下钻全程 0 Token |
+| 员工双语搜索（同源直出 · 未命中缓存） | **3 次**（1 改写 + 中/英并发） | **1 次**（可选） | 20 人并发问同题经 Single-Flight 合并仅消耗 1 份 |
+| 热点缓存命中 / 乱码拦截 / 补口语别名 / 默认结构化 Lint | **0 次** | **0 次** | 零模型消耗、毫秒级响应 |
 
 ---
 
