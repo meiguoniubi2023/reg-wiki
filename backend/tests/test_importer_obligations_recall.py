@@ -314,3 +314,80 @@ def test_yiwu_dalei_column_3_importer_rows_recall_and_compile_summary(tmp_path: 
     digest = _build_smart_compile_excerpt(raw_body, max_chars=28000)
     assert "【义务大类 全量分类分布】" in digest
     assert "进口商义务(3行)" in digest
+
+
+def test_generic_sheet1_arbitrary_header_statistical_discovery_and_1hop_join(tmp_path: Path):
+    """Zero-hint Excel (Sheet1/Sheet2 + header '适用对象' + trivial boolean col '是否适用') must still recall 3/3, 1-hop join Sheet2, and summarize '适用对象'."""
+    (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
+    pad = " 需核验产品包装合规技术文档与全生命周期追溯台账并按年度抽检归档。" * 10
+    lines = [
+        "---",
+        "title: 通用台账泛化验证",
+        "slug: 20261210-generic-sheet1",
+        "kind: ref",
+        "file_type: xlsx",
+        "original_filename: generic_ledger.xlsx",
+        "external_path: raw/files/generic_ledger.xlsx",
+        "version_status: active",
+        "compiled: true",
+        "---",
+        "# 通用台账泛化验证",
+        "",
+        "## Sheet: Sheet2",
+        "| 行号 | 编号 | 条文 | 详情 |",
+        "| :--- | :--- | :--- | :--- |",
+    ]
+    for idx in range(1, 95):
+        lines.append(f"| Row {idx + 1} | REF-{idx:03d} | Art.{idx} | 第{idx}条详细说明内容。{pad} |")
+
+    lines.extend(
+        [
+            "",
+            "## Sheet: Sheet1",
+            "| 行号 | 是否适用 | 适用对象 | 具体事项 | 关联条文 | 编号 |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for idx in range(1, 25):
+        yn = "是" if idx % 2 == 0 else "否"
+        lines.append(f"| Row {idx + 1} | {yn} | 制造商 | 开展欧盟包装设计与合规核验任务{idx} | Art.{idx} | GEN-{idx:03d} |")
+    lines.extend(
+        [
+            "| Row 26 | 是 | 进口商 | 投放市场前核验非欧盟生产方技术档案 | Art.16 | GEN-101 |",
+            "| Row 27 | 是 | 进口商 | 包装标识进口商名称及邮政电子联系地址 | Art.18 | GEN-102 |",
+            "| Row 28 | 是 | 进口商 | 留存符合性声明并配合市场监管纠偏 | Art.19 | GEN-103 |",
+        ]
+    )
+
+    raw_md = "\n".join(lines)
+    raw_rel = "raw/20261210-generic-sheet1.md"
+    (tmp_path / raw_rel).write_text(raw_md, encoding="utf-8")
+
+    # 1) Runtime drilldown: 3/3 exact recall in Sheet1 + automatic 1-hop join into Sheet2 (zero sheet-name hints!)
+    dd = drilldown_raw_sources(
+        tmp_path,
+        [raw_rel],
+        question="进口商合规义务有哪些？",
+        rewrite_queries=["进口商合规义务有哪些？", "欧盟包装 进口商 Article 18 事项"],
+    )
+    s1_hits = [h for h in dd["hits"] if "Sheet1" in h["section"]]
+    assert len(s1_hits) == 1
+    s1_rows = s1_hits[0]["rows"]
+    assert len(s1_rows) == 3
+    for code in ("GEN-101", "GEN-102", "GEN-103"):
+        assert any(code in r for r in s1_rows)
+    assert not any("制造商" in r for r in s1_rows)
+
+    s2_hits = [h for h in dd["hits"] if "Sheet2" in h["section"]]
+    assert len(s2_hits) == 1
+    s2_text = "\n".join(s2_hits[0]["rows"])
+    for art in ("Art.16", "Art.18", "Art.19"):
+        assert art in s2_text
+
+    # 2) Compile-time digest: statistically discover '适用对象' while filtering out trivial boolean '是否适用'
+    _, _, raw_body = raw_md.partition("\n---\n")
+    assert len(raw_body) > 35000
+    digest = _build_smart_compile_excerpt(raw_body, max_chars=28000)
+    assert "【适用对象 全量分类分布】" in digest
+    assert "进口商(3行)" in digest
+    assert "【是否适用 全量分类分布】" not in digest

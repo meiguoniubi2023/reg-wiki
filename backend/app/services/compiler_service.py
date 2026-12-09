@@ -85,10 +85,15 @@ _STATUTE_ANNEX_RE = re.compile(r"^(ANNEX\s+[IVXLCDM0-9]+)\b.*", re.IGNORECASE)
 
 
 _EXCEL_CAT_COL_HINTS = ("分类", "类别", "大类", "小类", "角色", "主体", "领域", "类型", "category", "role", "type")
+_EXCEL_TRIVIAL_BOOL_VALUES = {
+    "是", "否", "有", "无", "y", "n", "yes", "no", "true", "false",
+    "适用", "不适用", "待评估", "待确认", "无影响", "-", "/", "n/a", "na", "none",
+}
+_EXCEL_NUM_DATE_RE = re.compile(r"^[\d\-/.:\s%]+$")
 
 
 def _summarize_sheet_category_values(sheet_body: str) -> List[str]:
-    """Extract distinct value counts for key classification/role columns inside a Markdown sheet table."""
+    """Extract distinct value counts for key classification/role columns via header hints + low-cardinality statistics."""
     lines = sheet_body.splitlines()
     header_cells: List[str] = []
     data_start = -1
@@ -102,22 +107,57 @@ def _summarize_sheet_category_values(sheet_body: str) -> List[str]:
     if not header_cells or data_start < 0:
         return []
 
-    target_cols: List[tuple[int, str]] = []
-    for idx, h in enumerate(header_cells):
-        hl = h.lower()
-        if idx == 0 and hl in ("行号", "row"):
-            continue
-        if any(hint in hl for hint in _EXCEL_CAT_COL_HINTS):
-            target_cols.append((idx, h))
-    if not target_cols:
-        return []
-
-    col_counts: Dict[str, Dict[str, int]] = {h: {} for _, h in target_cols}
+    parsed_rows: List[List[str]] = []
     for ln in lines[data_start:]:
         s = ln.strip()
         if not s.startswith("|"):
             break
-        cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", s.strip("|"))]
+        parsed_rows.append([c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", s.strip("|"))])
+    if not parsed_rows:
+        return []
+
+    hint_cols: List[tuple[int, str]] = []
+    hint_idx_set: set[int] = set()
+    for idx, h in enumerate(header_cells):
+        hl = h.lower().strip()
+        if idx == 0 and hl in ("行号", "row"):
+            continue
+        if any(hint in hl for hint in _EXCEL_CAT_COL_HINTS):
+            hint_cols.append((idx, h))
+            hint_idx_set.add(idx)
+
+    stat_cols: List[tuple[int, str]] = []
+    if len(parsed_rows) >= 4:
+        for idx, h in enumerate(header_cells):
+            if idx in hint_idx_set:
+                continue
+            hl = h.lower().strip()
+            if idx == 0 and hl in ("行号", "row"):
+                continue
+            vals = [cells[idx].strip() for cells in parsed_rows if idx < len(cells) and cells[idx].strip()]
+            if len(vals) < 4:
+                continue
+            distinct = set(vals)
+            if not (2 <= len(distinct) <= 20):
+                continue
+            if (len(distinct) / len(vals)) > 0.45:
+                continue
+            if {v.lower() for v in distinct} <= _EXCEL_TRIVIAL_BOOL_VALUES:
+                continue
+            if all(_EXCEL_NUM_DATE_RE.match(v) for v in distinct):
+                continue
+            avg_len = sum(len(v) for v in distinct) / len(distinct)
+            max_len = max(len(v) for v in distinct)
+            if avg_len <= 24.0 and max_len <= 60:
+                stat_cols.append((idx, h))
+
+    # Keep hint-matched columns first so existing sheet summaries stay 100% deterministic
+    target_cols = hint_cols + stat_cols
+    if not target_cols:
+        return []
+
+    col_counts: Dict[str, Dict[str, int]] = {h: {} for _, h in target_cols}
+    for cells in parsed_rows:
         for col_idx, col_name in target_cols:
             if col_idx < len(cells):
                 val = cells[col_idx].strip()

@@ -29,6 +29,49 @@ _CATEGORY_COL_HINTS = (
     "category", "role", "type", "subject", "obligation",
 )
 _OBLIGATION_SHEET_HINTS = ("义务", "评估", "obligation", "assessment", "compliance")
+_TRIVIAL_BOOL_VALUES = {
+    "是", "否", "有", "无", "y", "n", "yes", "no", "true", "false",
+    "适用", "不适用", "待评估", "待确认", "无影响", "-", "/", "n/a", "na", "none",
+}
+_NUMERIC_OR_DATE_RE = re.compile(r"^[\d\-/.:\s%]+$")
+
+
+def _detect_categorical_col_indices(headers: List[str], parsed_rows: List[List[str]]) -> Set[int]:
+    """Identify classification/role columns via both general header hints and low-cardinality statistics."""
+    cat_cols: Set[int] = set()
+    for idx, h in enumerate(headers):
+        hl = h.lower().strip()
+        if idx == 0 and hl in ("行号", "row"):
+            continue
+        if any(hint in hl for hint in _CATEGORY_COL_HINTS):
+            cat_cols.add(idx)
+
+    if len(parsed_rows) < 4:
+        return cat_cols
+
+    for idx, h in enumerate(headers):
+        if idx in cat_cols:
+            continue
+        hl = h.lower().strip()
+        if idx == 0 and hl in ("行号", "row"):
+            continue
+        vals = [cells[idx].strip() for cells in parsed_rows if idx < len(cells) and cells[idx].strip()]
+        if len(vals) < 4:
+            continue
+        distinct = set(vals)
+        if not (2 <= len(distinct) <= 20):
+            continue
+        if (len(distinct) / len(vals)) > 0.45:
+            continue
+        if {v.lower() for v in distinct} <= _TRIVIAL_BOOL_VALUES:
+            continue
+        if all(_NUMERIC_OR_DATE_RE.match(v) for v in distinct):
+            continue
+        avg_len = sum(len(v) for v in distinct) / len(distinct)
+        max_len = max(len(v) for v in distinct)
+        if avg_len <= 24.0 and max_len <= 60:
+            cat_cols.add(idx)
+    return cat_cols
 
 
 def _cn_to_int(cn: str) -> int | None:
@@ -341,11 +384,8 @@ def _score_table_rows_by_keywords(
         return [], 0, 0.0
 
     headers = _parse_md_row_cells(tbl.get("header") or "")
-    cat_col_indices: Set[int] = set()
-    for idx, h in enumerate(headers):
-        hl = h.lower()
-        if any(hint in hl for hint in _CATEGORY_COL_HINTS):
-            cat_col_indices.add(idx)
+    parsed_rows = [_parse_md_row_cells(r) for r in rows]
+    cat_col_indices = _detect_categorical_col_indices(headers, parsed_rows)
 
     n_rows = len(rows)
     if core_patterns:
@@ -381,7 +421,7 @@ def _score_table_rows_by_keywords(
             if specific_core_terms and not any(t in specific_core_terms for t in hit_core_terms):
                 continue
 
-            cells = _parse_md_row_cells(row)
+            cells = parsed_rows[row_idx]
             score = 0.0
             for term in hit_core_terms:
                 df_ratio = term_dfs[term] / max(1, n_rows)
@@ -557,9 +597,9 @@ def drilldown_raw_sources(
                         sec_low = tbl["section"].lower()
                         obl_bonus = 15.0 if any(h in sec_low for h in _OBLIGATION_SHEET_HINTS) else 0.0
                         score_by_table[t_idx] = kw_score + obl_bonus
-                        # 1-hop cross-sheet join: if a focused set of obligation/assessment rows matched,
-                        # pull referenced Art.N rows from sibling sheets (e.g. Sheet: 章节解读) automatically.
-                        if obl_bonus > 0 and kw_total <= 15:
+                        # 1-hop cross-sheet join: if a focused set of rows in any structured sheet (>=4 rows) matched,
+                        # pull referenced Art.N rows from sibling sheets automatically (without depending on sheet name).
+                        if (obl_bonus > 0 or len(tbl["rows"]) >= 4) and 1 <= kw_total <= 15:
                             keyword_join_source_tables.add(t_idx)
                             for row in kw_rows:
                                 for c_num in extract_clause_numbers(row):
