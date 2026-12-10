@@ -91,7 +91,7 @@ Write-SupervisorLog "RegWiki 后台守护进程启动 (SupervisorPID=$PID, RunAs
 while ($true) {
     $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
     $BindHost = Get-ConfigValue -EnvMap $EnvMap -Name "BIND_HOST" -Default "0.0.0.0"
-    $BackendPort = Get-ConfigValue -EnvMap $EnvMap -Name "BACKEND_PORT" -Default "8000"
+    $BackendPort = Get-ConfigValue -EnvMap $EnvMap -Name "BACKEND_PORT" -Default "18801"
 
     $PortablePy = Join-Path $RootDir "runtime\python\python.exe"
     $VenvPy = Join-Path $BackendDir ".venv\Scripts\python.exe"
@@ -112,6 +112,19 @@ while ($true) {
     $env:APP_MODE = "prod"
     $env:BIND_HOST = $BindHost
     $env:BACKEND_PORT = $BackendPort
+
+    # 每次拉起 uvicorn 前同步系统实时敏感环境变量，清理已被移除的旧环境变量快照（防止热重启继续继承旧密码）
+    foreach ($secVar in @("ADMIN_PASSWORD", "ARK_API_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY", "REGWIKI_PROXY_USER", "REGWIKI_PROXY_PASSWORD")) {
+        $liveVal = [Environment]::GetEnvironmentVariable($secVar, "User")
+        if ([string]::IsNullOrWhiteSpace($liveVal)) {
+            $liveVal = [Environment]::GetEnvironmentVariable($secVar, "Machine")
+        }
+        if ([string]::IsNullOrWhiteSpace($liveVal)) {
+            Remove-Item -Path ("Env:\" + $secVar) -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -Path ("Env:\" + $secVar) -Value $liveVal
+        }
+    }
 
     # 后台 Session 0 代理透传：优先沿用系统环境变量，若未设则从 backend/.env 补齐无密码代理地址
     $EffHttpProxy = Get-ConfigValue -EnvMap $EnvMap -Name "HTTP_PROXY" -Default ""

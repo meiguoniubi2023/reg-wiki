@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 
 :: Check Administrator privileges; auto-prompt UAC elevation if needed

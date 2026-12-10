@@ -15,8 +15,14 @@ ADMIN_TOKEN_TTL_SECONDS = 24 * 3600
 
 
 def get_configured_admin_password() -> str:
-    """Strictly read admin password from OS env (never stored in code or .env)."""
-    return os.environ.get("ADMIN_PASSWORD", "").strip()
+    """
+    Read admin password strictly from Windows DPAPI secret vault or OS env (never stored in code or .env).
+    DPAPI vault takes priority over OS env so password rotations via ops/manage.bat [1] take effect
+    immediately without being shadowed by stale inherited Windows process environment blocks.
+    """
+    from app.core.secret_vault import get_secret
+
+    return (get_secret("admin_password") or os.environ.get("ADMIN_PASSWORD") or "").strip()
 
 
 def is_admin_auth_enabled() -> bool:

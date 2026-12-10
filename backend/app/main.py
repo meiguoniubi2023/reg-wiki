@@ -17,6 +17,7 @@ from app.clients.proxy_auth import is_winhttp_available, refresh_windows_proxy_a
 from app.core.config import settings
 from app.core.exceptions import RegWikiError
 from app.core.logging import logger
+from app.core.secret_vault import resolve_outbound_proxy_config
 from app.repositories.vault_repo import list_raw_sources, list_wiki_pages
 from app.services.indexer_service import warm_index_cache
 from app.services.init_service import init_vault
@@ -58,14 +59,20 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     keepalive_task: asyncio.Task | None = None
-    if is_winhttp_available() and int(settings.proxy_keepalive_interval_minutes or 0) > 0:
+    proxy_cfg = resolve_outbound_proxy_config(settings.outbound_proxy_url)
+    if (
+        is_winhttp_available()
+        and int(settings.proxy_keepalive_interval_minutes or 0) > 0
+        and not proxy_cfg.get("has_explicit_auth")
+    ):
         keepalive_task = asyncio.create_task(_proxy_keepalive_loop())
     logger.info(
-        "RegWiki started | mode=%s | bind=%s:%s | vault=%s | proxy_keepalive=%smin",
+        "RegWiki started | mode=%s | bind=%s:%s | vault=%s | outbound_proxy=%s | proxy_keepalive=%smin",
         settings.app_mode,
         settings.bind_host,
         settings.backend_port,
         settings.vault_path,
+        proxy_cfg.get("redacted_summary") or "system/direct",
         settings.proxy_keepalive_interval_minutes if keepalive_task else 0,
     )
     try:

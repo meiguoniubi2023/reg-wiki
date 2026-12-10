@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 
 :: Trigger zero-admin graceful restart of RegWiki background service via .run\restart.flag

@@ -7,6 +7,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+try {
+    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
+} catch {}
+
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
@@ -36,7 +42,13 @@ if ([string]::IsNullOrWhiteSpace($BackupDir)) {
 
 $argStr = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$BackupScript`" -BackupDir `"$BackupDir`" -KeepDays $KeepDays"
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argStr -WorkingDirectory $RootDir
-$Trigger = New-ScheduledTaskTrigger -Daily -At $Time
+# 使用 InvariantCulture 解析时间，避免部分欧洲地区系统时间分隔符差异导致报错
+$triggerAt = try {
+    [datetime]::Today.Add([TimeSpan]::ParseExact($Time, "hh\:mm", [System.Globalization.CultureInfo]::InvariantCulture))
+} catch {
+    [datetime]::Today.AddHours(2)
+}
+$Trigger = New-ScheduledTaskTrigger -Daily -At $triggerAt
 $Principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 

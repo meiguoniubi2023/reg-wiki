@@ -19,13 +19,13 @@
 <RegWikiIframePage src-base="/regwiki" height="calc(100vh - 84px)" />
 
 <!-- 情况 2：HTTP 内网直连（也支持手动显式传入 user-label） -->
-<RegWikiIframePage src-base="http://192.168.0.108:8000" :user-label="currentUser.name" />
+<RegWikiIframePage src-base="http://192.168.0.108:18801" :user-label="currentUser.name" />
 ```
 
 ### 2. HTTPS 业务系统 Nginx 透传配置（代理 RegWiki `prod` 单端口站点）
 ```nginx
 location /regwiki/ {
-    proxy_pass http://192.168.0.108:8000/;
+    proxy_pass http://192.168.0.108:18801/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;

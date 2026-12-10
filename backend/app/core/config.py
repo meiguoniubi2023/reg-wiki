@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     # 部署模式与网络监听（统一通过 backend/.env 或环境变量配置，迁移新机器无需改代码）
     app_mode: str = "dev"          # dev | prod (prod 单端口直出 frontend/dist)
     bind_host: str = "0.0.0.0"     # 0.0.0.0=允许内网访问 | 127.0.0.1=仅本机 | 或指定内网 IP
-    backend_port: int = 8000
-    frontend_port: int = 5173
+    backend_port: int = 18801
+    frontend_port: int = 15173
     public_host: str = ""          # 可选：展示给内网同事的访问 IP/域名（留空自动探测）
     frontend_dist_dir: str = "../frontend/dist"
 
@@ -60,6 +60,8 @@ class Settings(BaseSettings):
 
     # 企业域代理无人值守自动续期保活间隔（分钟，仅 Windows 生效；0=关闭后台定时保活，遇 407 瞬时自愈始终开启）
     proxy_keepalive_interval_minutes: int = 10
+    # RegWiki 专属显式出向代理地址（仅协议+主机+端口，不含账密；凭据从 DPAPI 加密库或 REGWIKI_PROXY_* 环境变量读取）
+    outbound_proxy_url: str = ""
 
     # 回答输出风格与防乱答门禁（程序守底线 + 参数/表达层热可配 + 历史快照一键回退）
     query_style_preset: str = "balanced"
@@ -78,27 +80,51 @@ class Settings(BaseSettings):
 
     @property
     def resolved_llm_api_key(self) -> str:
-        return (os.environ.get("LLM_API_KEY") or os.environ.get("ARK_API_KEY") or "").strip()
+        from app.core.secret_vault import get_secret
+
+        return (
+            get_secret("llm_api_key")
+            or get_secret("ark_api_key")
+            or os.environ.get("LLM_API_KEY")
+            or os.environ.get("ARK_API_KEY")
+            or ""
+        ).strip()
 
     @property
     def resolved_embedding_api_key(self) -> str:
-        return (os.environ.get("EMBEDDING_API_KEY") or os.environ.get("ARK_API_KEY") or "").strip()
+        from app.core.secret_vault import get_secret
+
+        return (
+            get_secret("embedding_api_key")
+            or get_secret("ark_api_key")
+            or os.environ.get("EMBEDDING_API_KEY")
+            or os.environ.get("ARK_API_KEY")
+            or ""
+        ).strip()
 
     @property
     def llm_key_source(self) -> str:
+        from app.core.secret_vault import get_secret
+
+        if get_secret("llm_api_key") or get_secret("ark_api_key"):
+            return "DPAPI 加密凭据库 (secrets.dpapi)"
         if os.environ.get("LLM_API_KEY", "").strip():
             return "ENV: LLM_API_KEY"
         if os.environ.get("ARK_API_KEY", "").strip():
             return "ENV: ARK_API_KEY"
-        return "未检测到系统环境变量 (ARK_API_KEY)"
+        return "未检测到密钥 (DPAPI 加密库或 ENV)"
 
     @property
     def embedding_key_source(self) -> str:
+        from app.core.secret_vault import get_secret
+
+        if get_secret("embedding_api_key") or get_secret("ark_api_key"):
+            return "DPAPI 加密凭据库 (secrets.dpapi)"
         if os.environ.get("EMBEDDING_API_KEY", "").strip():
             return "ENV: EMBEDDING_API_KEY"
         if os.environ.get("ARK_API_KEY", "").strip():
             return "ENV: ARK_API_KEY"
-        return "未检测到系统环境变量 (ARK_API_KEY)"
+        return "未检测到密钥 (DPAPI 加密库或 ENV)"
 
     @property
     def vault_path(self) -> Path:

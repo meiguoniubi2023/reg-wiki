@@ -17,7 +17,7 @@
 export default {
   name: 'RegWikiIframePage',
   props: {
-    // RegWiki 主站访问根路径：HTTPS 业务系统建议由 Nginx 反向代理为 '/regwiki'；HTTP 内网可直接填 'http://服务器IP:8000'
+    // RegWiki 主站访问根路径：HTTPS 业务系统建议由 Nginx 反向代理为 '/regwiki'；HTTP 内网可直接填 'http://服务器IP:18801'
     srcBase: {
       type: String,
       default: '/regwiki',

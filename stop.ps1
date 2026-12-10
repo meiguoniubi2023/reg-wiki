@@ -61,8 +61,8 @@ function Get-PortValue {
 
 $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
 $AppMode = (Get-ConfigValue -EnvMap $EnvMap -Name "APP_MODE" -Default "dev").ToLowerInvariant()
-$BackendPort = Get-PortValue -EnvMap $EnvMap -Name "BACKEND_PORT" -DefaultPort 8000
-$FrontendPort = Get-PortValue -EnvMap $EnvMap -Name "FRONTEND_PORT" -DefaultPort 5173
+$BackendPort = Get-PortValue -EnvMap $EnvMap -Name "BACKEND_PORT" -DefaultPort 18801
+$FrontendPort = Get-PortValue -EnvMap $EnvMap -Name "FRONTEND_PORT" -DefaultPort 15173
 $RootDirNorm = $RootDir.TrimEnd("\").ToLowerInvariant()
 
 function Test-IsRegWikiProcess {
@@ -201,7 +201,7 @@ foreach ($win in $titledWindows) {
     }
 }
 
-# 3. 端口兜底清理（严格校验归属权：仅终止属于当前 RegWiki 目录的进程；prod 模式绝不触碰前端 5173 端口）
+# 3. 端口兜底清理（严格校验归属权：仅终止属于当前 RegWiki 目录的进程；prod 模式绝不触碰前端 15173 端口）
 $portEntries = @(
     @{ Port = $BackendPort; Label = "后端 FastAPI" }
 )

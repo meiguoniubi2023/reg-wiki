@@ -6,6 +6,12 @@ param(
 
 $ErrorActionPreference = "Continue"
 
+try {
+    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
+} catch {}
+
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )

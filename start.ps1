@@ -164,8 +164,8 @@ $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
 $AppMode = (Get-ConfigValue -EnvMap $EnvMap -Name "APP_MODE" -Default "dev").ToLowerInvariant()
 if ($AppMode -notin @("dev", "prod")) { $AppMode = "dev" }
 $BindHost = Get-ConfigValue -EnvMap $EnvMap -Name "BIND_HOST" -Default "0.0.0.0"
-$BackendPort = Get-PortValue -EnvMap $EnvMap -Name "BACKEND_PORT" -DefaultPort 8000
-$FrontendPort = Get-PortValue -EnvMap $EnvMap -Name "FRONTEND_PORT" -DefaultPort 5173
+$BackendPort = Get-PortValue -EnvMap $EnvMap -Name "BACKEND_PORT" -DefaultPort 18801
+$FrontendPort = Get-PortValue -EnvMap $EnvMap -Name "FRONTEND_PORT" -DefaultPort 15173
 $PublicHost = Get-ConfigValue -EnvMap $EnvMap -Name "PUBLIC_HOST" -Default ""
 
 $IsWildcardBind = ($BindHost -in @("0.0.0.0", "::", "*"))

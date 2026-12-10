@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import re
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -13,6 +13,7 @@ from app.clients.proxy_auth import refresh_windows_proxy_auth
 from app.core.config import settings
 from app.core.exceptions import ModelGatewayError
 from app.core.logging import logger
+from app.core.secret_vault import resolve_outbound_proxy_config
 
 _HTTP_POOL_LIMITS = httpx.Limits(
     max_connections=100,
@@ -26,10 +27,33 @@ _PROXY_407_FRIENDLY_MSG = (
     "服务端出网代理认证暂时失效 (HTTP 407 Proxy Authentication Required)："
     "智能检索服务当前无法通过公司代理访问外部模型，请稍后重试，或联系系统管理员在部署服务器上检查/刷新公司代理认证状态。"
 )
+_PROXY_EXPLICIT_407_MSG = (
+    "显式出向代理账号或密码鉴权失败 (HTTP 407 Proxy Authentication Required)："
+    "请管理员在部署机器运行 ops\\manage.bat 选择 [1] 检查或更新公共代理账号与密码。"
+)
+
+
+def _current_proxy_cfg() -> Dict[str, Any]:
+    return resolve_outbound_proxy_config(settings.outbound_proxy_url)
+
+
+def _build_async_http_client(timeout: float) -> Tuple[httpx.AsyncClient, str]:
+    cfg = _current_proxy_cfg()
+    kwargs: Dict[str, Any] = {
+        "timeout": timeout,
+        "limits": _HTTP_POOL_LIMITS,
+        "trust_env": cfg["trust_env"],
+    }
+    if cfg["proxy_url_with_auth"]:
+        kwargs["proxy"] = cfg["proxy_url_with_auth"]
+    return httpx.AsyncClient(**kwargs), str(cfg["signature"])
 
 
 def _redacted_proxy_summary() -> str:
-    """Return host:port summary of configured env proxies without EVER logging credentials."""
+    """Return host:port summary of configured proxies without EVER logging credentials."""
+    cfg = _current_proxy_cfg()
+    if cfg["enabled"] and cfg["redacted_summary"]:
+        return f"OUTBOUND_PROXY_URL={cfg['redacted_summary']}"
     parts: List[str] = []
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         raw = (os.environ.get(key) or "").strip()
@@ -57,12 +81,18 @@ def _is_retryable_transport_error(exc: BaseException) -> bool:
     return isinstance(exc, (httpx.ProxyError, httpx.ConnectError, httpx.RemoteProtocolError))
 
 
+def _sanitize_error_text(text: str) -> str:
+    """Strip any accidental http(s)://user:pass@ credentials from exception messages."""
+    return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@", r"\1***@", text)
+
+
 def _format_transport_error(exc: BaseException) -> ModelGatewayError:
     if _is_proxy_407_error(exc):
-        return ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+        msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
+        return ModelGatewayError(msg)
     if isinstance(exc, httpx.ProxyError):
-        return ModelGatewayError(f"服务端出网代理连接异常：{exc}（请联系系统管理员检查部署服务器的代理状态）")
-    return ModelGatewayError(f"模型网关网络连接异常：{exc}")
+        return ModelGatewayError(f"服务端出网代理连接异常（proxy={_redacted_proxy_summary()}）：请联系系统管理员检查部署服务器的代理状态")
+    return ModelGatewayError(f"模型网关网络连接异常：{_sanitize_error_text(str(exc))}")
 
 
 def _extract_json_block(text: str) -> Any:
@@ -143,18 +173,21 @@ class LLMClient:
     def __init__(self) -> None:
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._http_proxy_sig: str = ""
         self._inflight: Dict[int, int] = {}
         self._retired_clients: Dict[int, httpx.AsyncClient] = {}
 
     def _get_http_client(self) -> httpx.AsyncClient:
         cur_loop = asyncio.get_running_loop()
+        cur_sig = str(_current_proxy_cfg()["signature"])
         if (
             self._http_client is not None
             and not self._http_client.is_closed
             and self._http_loop is cur_loop
+            and self._http_proxy_sig == cur_sig
         ):
             return self._http_client
-        self._http_client = httpx.AsyncClient(timeout=180.0, limits=_HTTP_POOL_LIMITS)
+        self._http_client, self._http_proxy_sig = _build_async_http_client(timeout=180.0)
         self._http_loop = cur_loop
         return self._http_client
 
@@ -311,12 +344,13 @@ class LLMClient:
                         delay,
                     )
                     await self._retire_http_client(client)
-                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                    if (retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError))) and not _current_proxy_cfg().get("has_explicit_auth"):
                         await refresh_windows_proxy_auth(url)
                     await asyncio.sleep(delay)
                     continue
                 if retry_407:
-                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                    msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
+                    raise ModelGatewayError(msg)
                 assert retry_exc is not None
                 raise _format_transport_error(retry_exc) from retry_exc
             break
@@ -431,12 +465,13 @@ class LLMClient:
                         delay,
                     )
                     await self._retire_http_client(client)
-                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                    if (retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError))) and not _current_proxy_cfg().get("has_explicit_auth"):
                         await refresh_windows_proxy_auth(url)
                     await asyncio.sleep(delay)
                     continue
                 if retry_407:
-                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                    msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
+                    raise ModelGatewayError(msg)
                 assert retry_exc is not None
                 raise _format_transport_error(retry_exc) from retry_exc
             return
@@ -494,18 +529,21 @@ class EmbeddingClient:
     def __init__(self) -> None:
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._http_proxy_sig: str = ""
         self._inflight: Dict[int, int] = {}
         self._retired_clients: Dict[int, httpx.AsyncClient] = {}
 
     def _get_http_client(self) -> httpx.AsyncClient:
         cur_loop = asyncio.get_running_loop()
+        cur_sig = str(_current_proxy_cfg()["signature"])
         if (
             self._http_client is not None
             and not self._http_client.is_closed
             and self._http_loop is cur_loop
+            and self._http_proxy_sig == cur_sig
         ):
             return self._http_client
-        self._http_client = httpx.AsyncClient(timeout=45.0, limits=_HTTP_POOL_LIMITS)
+        self._http_client, self._http_proxy_sig = _build_async_http_client(timeout=45.0)
         self._http_loop = cur_loop
         return self._http_client
 
@@ -631,12 +669,13 @@ class EmbeddingClient:
                         delay,
                     )
                     await self._retire_http_client(client)
-                    if retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError)):
+                    if (retry_407 or (retry_exc is not None and isinstance(retry_exc, httpx.ProxyError))) and not _current_proxy_cfg().get("has_explicit_auth"):
                         await refresh_windows_proxy_auth(url)
                     await asyncio.sleep(delay)
                     continue
                 if retry_407:
-                    raise ModelGatewayError(_PROXY_407_FRIENDLY_MSG)
+                    msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
+                    raise ModelGatewayError(msg)
                 assert retry_exc is not None
                 raise _format_transport_error(retry_exc) from retry_exc
             break

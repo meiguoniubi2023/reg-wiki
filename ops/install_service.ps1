@@ -10,6 +10,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+try {
+    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
+} catch {}
+
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
@@ -54,11 +60,40 @@ function Read-BackendEnv {
     return $map
 }
 
+function Get-DpapiConfiguredKeys {
+    $secretsPath = Join-Path $RootDir "backend\.secrets\secrets.dpapi"
+    $map = @{}
+    if (-not (Test-Path -LiteralPath $secretsPath)) { return $map }
+    try {
+        $obj = Get-Content -LiteralPath $secretsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($obj -and $obj.configured_keys) {
+            foreach ($k in @($obj.configured_keys)) {
+                $nk = ([string]$k).Trim().ToLowerInvariant()
+                if ($nk) { $map[$nk] = $true }
+            }
+        }
+    } catch {}
+    return $map
+}
+
 function Sync-SecretEnvToMachine {
-    param([string]$VarName)
+    param(
+        [string]$VarName,
+        [string]$VaultKeyName = ""
+    )
+    $vaultKeys = Get-DpapiConfiguredKeys
+    $inVault = (-not [string]::IsNullOrWhiteSpace($VaultKeyName)) -and ($null -ne $vaultKeys) -and $vaultKeys.ContainsKey($VaultKeyName.ToLowerInvariant())
     $machineVal = [Environment]::GetEnvironmentVariable($VarName, "Machine")
+    if ($inVault) {
+        if (-not [string]::IsNullOrWhiteSpace($machineVal)) {
+            Write-Host "[加密凭据] 已在 DPAPI 加密库检测到 $VarName（同时存在系统明文环境变量，建议在控制台选 [1] 清理明文）" -ForegroundColor Green
+        } else {
+            Write-Host "[加密凭据] 已在 DPAPI 加密库检测到 $VarName（零明文环境变量，后台服务自动安全解密）" -ForegroundColor Green
+        }
+        return
+    }
     if (-not [string]::IsNullOrWhiteSpace($machineVal)) {
-        Write-Host "[环境变量] 已检测到系统级环境变量 $VarName" -ForegroundColor Green
+        Write-Host "[环境变量] 已检测到系统级环境变量 $VarName（建议在控制台选 [1] 迁入 DPAPI 加密库以隐藏明文）" -ForegroundColor Green
         return
     }
     $userVal = [Environment]::GetEnvironmentVariable($VarName, "User")
@@ -67,9 +102,9 @@ function Sync-SecretEnvToMachine {
     }
     if (-not [string]::IsNullOrWhiteSpace($userVal)) {
         [Environment]::SetEnvironmentVariable($VarName, $userVal, "Machine")
-        Write-Host "[环境变量] 已将当前用户的 $VarName 同步提升为系统级变量（确保 SYSTEM 后台服务可见）" -ForegroundColor Green
+        Write-Host "[环境变量] 已将当前用户的 $VarName 同步提升为系统级变量（确保 SYSTEM 后台服务可见；建议后续选 [1] 迁入 DPAPI）" -ForegroundColor Green
     } else {
-        Write-Host "[提示] 未检测到环境变量 $VarName（如需要可在系统环境变量中配置后重启服务）" -ForegroundColor Yellow
+        Write-Host "[提示] 未检测到 $VarName（建议在控制台选 [1] 写入 DPAPI 加密库后再重启服务）" -ForegroundColor Yellow
     }
 }
 
@@ -167,7 +202,7 @@ function Upsert-BackendEnvKeys {
 }
 
 $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
-$BackendPort = if ($EnvMap.ContainsKey("BACKEND_PORT") -and $EnvMap["BACKEND_PORT"]) { [int]$EnvMap["BACKEND_PORT"] } else { 8000 }
+$BackendPort = if ($EnvMap.ContainsKey("BACKEND_PORT") -and $EnvMap["BACKEND_PORT"]) { [int]$EnvMap["BACKEND_PORT"] } else { 18801 }
 
 $ModeTitle = if ($RunAsDomainUser) { "指定域账号后台常驻模式" } else { "SYSTEM 后台常驻模式" }
 Write-Host "=====================================================" -ForegroundColor Cyan
@@ -201,8 +236,9 @@ if ($RunAsDomainUser) {
         exit 1
     }
 
-    # 检查 Session 0 代理地址配置：若系统环境与 .env 均未显式配置代理，但当前桌面开启了 Windows 代理，提示一键同步无密码地址至 backend/.env
+    # 检查 Session 0 代理地址配置：若已配置 OUTBOUND_PROXY_URL 或系统/env 代理，则跳过桌面代理同步
     $hasProxyEnv = (
+        ($EnvMap.ContainsKey("OUTBOUND_PROXY_URL") -and -not [string]::IsNullOrWhiteSpace($EnvMap["OUTBOUND_PROXY_URL"])) -or
         -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable("HTTPS_PROXY", "Machine")) -or
         -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable("HTTP_PROXY", "Machine")) -or
         ($EnvMap.ContainsKey("HTTPS_PROXY") -and -not [string]::IsNullOrWhiteSpace($EnvMap["HTTPS_PROXY"])) -or
@@ -230,9 +266,9 @@ if ($RunAsDomainUser) {
     }
 }
 
-# 1. 确保后台服务能读到密钥与管理员口令（绝不回显明文）
-Sync-SecretEnvToMachine -VarName "ARK_API_KEY"
-Sync-SecretEnvToMachine -VarName "ADMIN_PASSWORD"
+# 1. 确保后台服务能读到密钥与管理员口令（优先识别 DPAPI 加密库，绝不回显明文）
+Sync-SecretEnvToMachine -VarName "ARK_API_KEY" -VaultKeyName "ark_api_key"
+Sync-SecretEnvToMachine -VarName "ADMIN_PASSWORD" -VaultKeyName "admin_password"
 
 # 2. 先卸载旧后台守护任务（防旧守护进程抢着拉起），再清理可能残留的桌面窗与服务进程
 $prevEap = $ErrorActionPreference
@@ -294,6 +330,11 @@ if ($RunAsDomainUser) {
         }
     }
     Write-Host "[1/3] 已注册 Windows 后台开机自启任务：$TaskName（运行身份：$TargetRunUser，脱离交互桌面）" -ForegroundColor Green
+    $secretsDir = Join-Path $RootDir "backend\.secrets"
+    if (Test-Path -LiteralPath $secretsDir) {
+        Start-Process -FilePath "icacls.exe" -ArgumentList @($secretsDir, "/grant:r", "${TargetRunUser}:(OI)(CI)R") -NoNewWindow -Wait | Out-Null
+        Write-Host "[权限同步] 已授予后台域账号 $TargetRunUser 对 backend\.secrets 的只读权限。" -ForegroundColor DarkGray
+    }
 } else {
     $Principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask `

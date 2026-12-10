@@ -2,6 +2,12 @@
 # 说明：无需 UAC 管理员权限，适合管理员首次安装完后台服务后，普通用户日常更新代码后一键重启生效
 $ErrorActionPreference = "Stop"
 
+try {
+    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
+} catch {}
+
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $OpsDir
 $BackendDir = Join-Path $RootDir "backend"
@@ -32,7 +38,7 @@ function Read-BackendPort {
             }
         }
     }
-    return 8000
+    return 18801
 }
 
 function Read-PidFile {

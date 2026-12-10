@@ -5,6 +5,8 @@ backend/.venv/
 *$py.class
 backend/.pytest_cache/
 backend/.env
+backend/.secrets/
+*.dpapi
 
 # Frontend
 frontend/node_modules/

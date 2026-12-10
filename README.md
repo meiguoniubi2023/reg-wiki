@@ -68,7 +68,7 @@ reg-wiki-Antigravity/
 ```powershell
 # 1. 启动后端
 cd backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 0.0.0.0 --port 18801
 
 # 2. 启动前端
 cd frontend
