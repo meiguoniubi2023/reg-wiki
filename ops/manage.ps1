@@ -1,12 +1,11 @@
 ﻿# RegWiki Windows 运维控制台（由 ops/manage.bat 自动以管理员权限 + Bypass 策略拉起）
 $ErrorActionPreference = "Continue"
 
-# 强制 UTF-8 控制台编码（兼容英文版 Windows 默认 CP437 代码页，避免中文乱码）
-try {
-    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
-} catch {}
+$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $OpsDir
+$BackendEnvPath = Join-Path $RootDir "backend\.env"
+. (Join-Path $OpsDir "common.ps1")
+Initialize-Utf8Console
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -24,8 +23,6 @@ if (-not $IsAdmin) {
     exit 0
 }
 
-$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RootDir = Split-Path -Parent $OpsDir
 $Host.UI.RawUI.WindowTitle = "RegWiki Ops Console (Admin)"
 
 function Get-TaskStatusLabel {
@@ -47,43 +44,6 @@ function Get-TaskPrincipalLabel {
         return "-"
     }
     return [string]$t.Principal.UserId
-}
-
-function Get-DpapiConfiguredKeys {
-    $secretsPath = Join-Path $RootDir "backend\.secrets\secrets.dpapi"
-    $map = @{}
-    if (-not (Test-Path -LiteralPath $secretsPath)) { return $map }
-    try {
-        $obj = Get-Content -LiteralPath $secretsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($obj -and $obj.configured_keys) {
-            foreach ($k in @($obj.configured_keys)) {
-                $nk = ([string]$k).Trim().ToLowerInvariant()
-                if ($nk) { $map[$nk] = $true }
-            }
-        }
-    } catch {}
-    return $map
-}
-
-function Read-BackendEnvValue {
-    param([string]$KeyName)
-    $envPath = Join-Path $RootDir "backend\.env"
-    if (-not (Test-Path -LiteralPath $envPath)) { return "" }
-    foreach ($line in Get-Content -LiteralPath $envPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
-        $eqIdx = $trimmed.IndexOf("=")
-        if ($eqIdx -le 0) { continue }
-        $k = $trimmed.Substring(0, $eqIdx).Trim()
-        if ($k -eq $KeyName) {
-            $v = $trimmed.Substring($eqIdx + 1).Trim()
-            if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
-                $v = $v.Substring(1, $v.Length - 2)
-            }
-            return $v
-        }
-    }
-    return ""
 }
 
 function Get-SecretStateLabel {
@@ -161,10 +121,10 @@ while ($true) {
     $srvStatus = Get-TaskStatusLabel -TaskName "RegWiki-Server"
     $srvUser = Get-TaskPrincipalLabel -TaskName "RegWiki-Server"
     $bakStatus = Get-TaskStatusLabel -TaskName "RegWiki-DailyBackup"
-    $vaultKeys = Get-DpapiConfiguredKeys
+    $vaultKeys = Get-DpapiConfiguredKeys -RootDir $RootDir
     $arkState = Get-SecretStateLabel -EnvName "ARK_API_KEY" -VaultKey "ark_api_key" -VaultKeys $vaultKeys
     $pwdState = Get-SecretStateLabel -EnvName "ADMIN_PASSWORD" -VaultKey "admin_password" -VaultKeys $vaultKeys
-    $proxyUrl = Read-BackendEnvValue -KeyName "OUTBOUND_PROXY_URL"
+    $proxyUrl = Read-BackendEnvValue -EnvPath $BackendEnvPath -KeyName "OUTBOUND_PROXY_URL"
     $proxyState = if (-not [string]::IsNullOrWhiteSpace($proxyUrl)) {
         $authTag = if (($null -ne $vaultKeys) -and $vaultKeys.ContainsKey("proxy_user") -and $vaultKeys.ContainsKey("proxy_password")) {
             "DPAPI Auth OK"

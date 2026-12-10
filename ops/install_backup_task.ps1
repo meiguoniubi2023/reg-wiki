@@ -7,11 +7,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-try {
-    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
-} catch {}
+$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $OpsDir
+. (Join-Path $OpsDir "common.ps1")
+Initialize-Utf8Console
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -31,8 +30,6 @@ if (-not $IsAdmin) {
     exit 0
 }
 
-$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RootDir = Split-Path -Parent $OpsDir
 $BackupScript = Join-Path $OpsDir "backup_vault.ps1"
 $TaskName = "RegWiki-DailyBackup"
 

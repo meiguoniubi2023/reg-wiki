@@ -442,22 +442,10 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **双击 `start.bat`（交互桌面）** | 桌面看不到（Session 隔离），任务管理器管理员可见 | **风险高**：多人顶号/断开超时自动注销、合盖休眠、重启均会中断 | 易因会话注销或他人在本机刷新代理导致 `407` |
 | **`ops\manage.bat [1]`（`SYSTEM` 模式）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | **不具备用户域权限**（仅适合 IT 已开固定 IP/域名白名单的服务器） |
-| **`ops\manage.bat [2]`（指定域账号模式 · 推荐）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | **始终自带指定域账号 LSA 票据**，配合 WinHTTP 自动过代理 |
+| **`ops\manage.bat`：`[1]` DPAPI 加密库与显式代理 + `[2]` SYSTEM 常驻服务（推荐）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | **所有密钥与公共代理账密经 Windows DPAPI 加密存于 `backend\.secrets\secrets.dpapi`**（普通 RDP 用户不可见、不可读），且仅本程序走 `OUTBOUND_PROXY_URL` 不污染公用机全局代理 |
 
-#### 指定域账号后台运行与域代理认证链路
-
-```mermaid
-flowchart LR
-    TS["Windows 任务计划程序\nRegWiki-Server (Session 0)\n身份: DOMAIN\\指定域账号\n密码: Windows LSA 加密托管"] --> SR["ops/service_runner.ps1\n透传 backend/.env 无密码代理\n崩溃 5 秒自动拉起"]
-    SR --> PY["uvicorn (python.exe)\n继承指定域账号内核票据"]
-    PY --> WH["proxy_auth.py (winhttp.dll)\n每 10 分钟静默保活 + 遇 407 自愈"]
-    WH -->|"LSA 自动完成 Kerberos/NTLM 握手"| PX["公司外网代理"]
-    PY -->|"httpx 长连接池直连"| PX --> LLM["外部大模型 API"]
-```
-
-#### 公用便携机标准部署与防坑清单（5 步）
-1. **以指定域账号注册后台服务（仅首次需管理员）**：管理员双击 `ops\manage.bat` → 选择 **`[2]`** → 输入 `DOMAIN\指定账号` 与掩码密码 → 同意将检测到的无密码代理地址写入 `backend/.env`；启动后在控制台顶部确认显示 `已安装 (运行中) | 身份: DOMAIN\指定账号`。
-2. **普通用户后续免管理员发版热重启**：以后你自己用普通账号远程登录更新代码后——若仅更新 `frontend/dist/` 刷新浏览器即生效；若更新了 `backend/app/` 后端代码，**直接双击 `ops\restart_service.bat`（无需管理员密码、无 UAC 弹窗）**，脚本会写入 `.run\restart.flag`，后台守护进程 1 秒内自动重启 `uvicorn` 加载新版并探活确认。
-3. **关闭便携机自动睡眠与合盖休眠**：在 Windows 电源选项中，将「接通电源时使计算机进入睡眠状态」设为 **从不**，「关闭盖子时」设为 **不采取任何操作**（可正常锁屏或关闭显示器）。
-4. **防止他人误删程序目录（A/B/C 三角色一键授权）**：建议部署在独立目录（如 `D:\RegWiki`），由管理员运行 `ops\manage.bat` 选择 **`[8]`**（调用 `ops\grant_deploy_access.ps1`），输入运行服务的公共域账号 B 与负责发版的普通账号 C，一键完成目录读写授权并隔离无关普通用户。
-5. **域密码定期轮换处理**：若使用的是个人域账号（如每 60~90 天强制改密），改密后只需重新双击 `ops\manage.bat` → 选择 **`[2]`** 重新输入新密码即可 10 秒刷新 Windows LSA 凭据（无需重导数据；若长期生产使用，更推荐向 IT 申请**专用域服务账号**或**机器固定 IP 免代理认证白名单**）。
+#### 公用便携机标准部署与防坑清单（4 步）
+1. **配置加密凭据与显式代理**：双击 `ops\manage.bat` → 选择 **`[1]`**，依次录入 `ARK_API_KEY`、`ADMIN_PASSWORD`、`OUTBOUND_PROXY_URL`（仅 `http://host:port`，不含账密）及公共外网账号 `proxy_user` / `proxy_password`，并按提示一键清理残留明文环境变量与执行 0-Token 代理连通实测（`backend\.secrets` 目录会自动收紧为仅 `SYSTEM` 与 `Administrators` 可读）。
+2. **注册 SYSTEM 后台开机自启服务**：在控制台选择 **`[2]`**，一键注册 `NT AUTHORITY\SYSTEM` 无黑框后台服务（开机自启 + 崩溃 5 秒自愈 + 自动放行防火墙端口）。
+3. **日常发版一键热重启**：以后更新代码或修改 `.env` 后，在控制台选 **`[3]`** 或直接双击 `ops\restart_service.bat`，守护进程 1 秒内自动重启 `uvicorn` 加载新版并探活确认；单独轮换 DPAPI 中的密钥/口令/代理密码甚至无需重启即热生效。
+4. **关闭便携机自动睡眠与合盖休眠**：在 Windows 电源选项中，将「接通电源时使计算机进入睡眠状态」设为 **从不**，「关闭盖子时」设为 **不采取任何操作**（可正常锁屏或关闭显示器）。

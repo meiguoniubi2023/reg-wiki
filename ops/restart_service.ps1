@@ -2,44 +2,17 @@
 # 说明：无需 UAC 管理员权限，适合管理员首次安装完后台服务后，普通用户日常更新代码后一键重启生效
 $ErrorActionPreference = "Stop"
 
-try {
-    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
-} catch {}
-
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $OpsDir
+. (Join-Path $OpsDir "common.ps1")
+Initialize-Utf8Console
+
 $BackendDir = Join-Path $RootDir "backend"
 $BackendEnvPath = Join-Path $BackendDir ".env"
 $RunDir = Join-Path $RootDir ".run"
 $SupPidFile = Join-Path $RunDir "service_supervisor.pid"
 $ChildPidFile = Join-Path $RunDir "service_child.pid"
 $RestartFlag = Join-Path $RunDir "restart.flag"
-
-function Read-BackendPort {
-    param([string]$EnvPath)
-    $osVal = [Environment]::GetEnvironmentVariable("BACKEND_PORT")
-    $p = 0
-    if ($osVal -and [int]::TryParse($osVal.Trim(), [ref]$p) -and $p -gt 0 -and $p -le 65535) {
-        return $p
-    }
-    if (Test-Path -LiteralPath $EnvPath) {
-        foreach ($line in Get-Content -LiteralPath $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
-            $t = $line.Trim()
-            if (-not $t -or $t.StartsWith("#")) { continue }
-            $eq = $t.IndexOf("=")
-            if ($eq -le 0) { continue }
-            if ($t.Substring(0, $eq).Trim() -eq "BACKEND_PORT") {
-                $v = $t.Substring($eq + 1).Trim().Trim('"').Trim("'")
-                if ([int]::TryParse($v, [ref]$p) -and $p -gt 0 -and $p -le 65535) {
-                    return $p
-                }
-            }
-        }
-    }
-    return 18801
-}
 
 function Read-PidFile {
     param([string]$Path)

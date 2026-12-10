@@ -11,11 +11,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-try {
-    [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $OutputEncoding           = New-Object System.Text.UTF8Encoding($false)
-} catch {}
+$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $OpsDir
+. (Join-Path $OpsDir "common.ps1")
+Initialize-Utf8Console
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -35,77 +34,11 @@ if ($Scope -eq "LocalMachine" -and -not $IsAdmin) {
 
 Add-Type -AssemblyName System.Security
 
-$OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RootDir = Split-Path -Parent $OpsDir
 $BackendDir = Join-Path $RootDir "backend"
 $BackendEnvPath = Join-Path $BackendDir ".env"
 $SecretsDir = Join-Path $BackendDir ".secrets"
 $SecretsFile = Join-Path $SecretsDir "secrets.dpapi"
 $EntropyBytes = [System.Text.Encoding]::UTF8.GetBytes("regwiki-secret-vault-v1")
-
-function Read-BackendEnv {
-    param([string]$EnvPath)
-    $map = @{}
-    if (-not (Test-Path -LiteralPath $EnvPath)) { return $map }
-    foreach ($line in Get-Content -LiteralPath $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
-        $eqIdx = $trimmed.IndexOf("=")
-        if ($eqIdx -le 0) { continue }
-        $k = $trimmed.Substring(0, $eqIdx).Trim()
-        $v = $trimmed.Substring($eqIdx + 1).Trim()
-        if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
-            $v = $v.Substring(1, $v.Length - 2)
-        }
-        $map[$k] = $v
-    }
-    return $map
-}
-
-function Upsert-BackendEnvKeys {
-    param(
-        [string]$EnvPath,
-        [hashtable]$Updates
-    )
-    if (-not $Updates -or $Updates.Count -eq 0) { return }
-    $lines = @()
-    if (Test-Path -LiteralPath $EnvPath) {
-        $lines = @(Get-Content -LiteralPath $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue)
-    }
-    $remaining = @{}
-    foreach ($k in $Updates.Keys) { $remaining[$k] = [string]$Updates[$k] }
-
-    $newLines = New-Object System.Collections.Generic.List[string]
-    foreach ($ln in $lines) {
-        $trimmed = $ln.Trim()
-        $matchedKey = $null
-        if ($trimmed -and -not $trimmed.StartsWith("#")) {
-            $eqIdx = $trimmed.IndexOf("=")
-            if ($eqIdx -gt 0) {
-                $k = $trimmed.Substring(0, $eqIdx).Trim()
-                if ($remaining.ContainsKey($k)) {
-                    $matchedKey = $k
-                }
-            }
-        }
-        if ($matchedKey) {
-            $newLines.Add("$matchedKey=$($remaining[$matchedKey])")
-            $remaining.Remove($matchedKey) | Out-Null
-        } else {
-            $newLines.Add($ln)
-        }
-    }
-    if ($remaining.Count -gt 0) {
-        if ($newLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($newLines[$newLines.Count - 1])) {
-            $newLines.Add("")
-        }
-        foreach ($k in ($remaining.Keys | Sort-Object)) {
-            $newLines.Add("$k=$($remaining[$k])")
-        }
-    }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllLines($EnvPath, $newLines, $utf8NoBom)
-}
 
 function ConvertFrom-SecureStringPlain {
     param([System.Security.SecureString]$Sec)

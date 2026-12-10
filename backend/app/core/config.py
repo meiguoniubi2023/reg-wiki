@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     proxy_keepalive_interval_minutes: int = 10
     # RegWiki 专属显式出向代理地址（仅协议+主机+端口，不含账密；凭据从 DPAPI 加密库或 REGWIKI_PROXY_* 环境变量读取）
     outbound_proxy_url: str = ""
+    # 单次发往外部模型的 JSON 请求体字节硬上限（KB，默认 850 确保严格 < 1MB 代理限额；0=不限制，可按实测权限阈值调低）
+    outbound_max_payload_kb: int = 850
 
     # 回答输出风格与防乱答门禁（程序守底线 + 参数/表达层热可配 + 历史快照一键回退）
     query_style_preset: str = "balanced"
@@ -136,22 +138,6 @@ class Settings(BaseSettings):
     @property
     def raw_dir(self) -> Path:
         return self.vault_path / "raw"
-
-    @property
-    def raw_files_dir(self) -> Path:
-        return self.raw_dir / "files"
-
-    @property
-    def wiki_dir(self) -> Path:
-        return self.vault_path / "wiki"
-
-    @property
-    def index_dir(self) -> Path:
-        return self.vault_path / ".index"
-
-    @property
-    def schema_file(self) -> Path:
-        return self.vault_path / "SCHEMA.md"
 
     @property
     def frontend_dist_path(self) -> Path:

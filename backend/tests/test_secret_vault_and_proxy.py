@@ -291,3 +291,188 @@ def test_ark_client_explicit_proxy_redaction_and_407_handling(
                 assert "[1]" in str(exc_info.value)
 
     asyncio.run(_check_407())
+
+
+def test_probe_outbound_payload_tiers_detects_single_and_cumulative_caps(
+    _isolate_secret_vault: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import json
+
+    secret_vault.save_secrets_dpapi(
+        {
+            "ark_api_key": "ark-probe-secret-key",
+            "proxy_user": "pub_probe_user",
+            "proxy_password": "ProbeSecret!@#Password",
+        },
+        scope="LocalMachine",
+        path=_isolate_secret_vault,
+    )
+    monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid/api/v3")
+    monkeypatch.setenv("LLM_MODEL", "demo-model")
+    monkeypatch.setenv("OUTBOUND_PROXY_URL", "http://proxy.corp.local:8080")
+
+    # Scenario 1: Corporate basic permission blocks single POST > 64 KB with HTTP 403
+    class _SingleCapClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, headers=None, json=None):
+            raw = __import__("json").dumps(json, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            status = 403 if len(raw) > 64 * 1024 else 200
+            return httpx.Response(status, request=httpx.Request("POST", url))
+
+    with patch.object(httpx, "Client", _SingleCapClient):
+        rep1 = secret_vault.probe_outbound_payload_tiers(
+            tiers_kb=(2, 20, 65, 140, 300),
+            cumulative_rounds=10,
+            cumulative_kb=140,
+        )
+    assert rep1["ok"] is False
+    assert rep1["max_passed_kb"] == 20
+    assert [r["ok"] for r in rep1["tiers"]] == [True, True, False, False, False]
+    assert rep1["cumulative"]["skipped"] is True
+    assert "65 KB" in rep1["verdict"]
+    # Report must NEVER leak API key or proxy credentials
+    dumped1 = json.dumps(rep1, ensure_ascii=False)
+    assert "ark-probe-secret-key" not in dumped1
+    assert "pub_probe_user" not in dumped1
+    assert "ProbeSecret" not in dumped1
+
+    # Scenario 2: Single shots pass up to 300 KB, but keep-alive tunnel drops after 1 MB cumulative
+    class _TunnelCapClient:
+        def __init__(self, **kwargs):
+            self.sent_bytes = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, headers=None, json=None):
+            raw = __import__("json").dumps(json, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.sent_bytes += len(raw)
+            if self.sent_bytes > 1024 * 1024:
+                raise httpx.ProxyError("Tunnel byte limit exceeded")
+            return httpx.Response(200, request=httpx.Request("POST", url))
+
+    with patch.object(httpx, "Client", _TunnelCapClient):
+        rep2 = secret_vault.probe_outbound_payload_tiers(
+            tiers_kb=(2, 20, 65, 140, 300),
+            cumulative_rounds=10,
+            cumulative_kb=140,
+        )
+    assert rep2["ok"] is False
+    assert all(r["ok"] for r in rep2["tiers"])
+    assert rep2["cumulative"]["skipped"] is False
+    assert rep2["cumulative"]["ok"] is False
+    assert rep2["cumulative"]["failed_at_round"] == 8
+    assert "累计" in rep2["verdict"]
+
+
+def test_outbound_payload_byte_guardrail_preserves_head_and_whitelist():
+    import json
+
+    head_marker = "用户提问：进口商有哪些核心合规义务？"
+    whitelist_marker = "【本次允许引用的精确 [[资料标题]] 白名单】\n- [[欧盟PPWR包装法规解读]]"
+    huge_middle = "这是一段用于测试外发字节硬护栏的超长法规正文内容。" * 25000  # ~1.8 MB UTF-8
+    prompt = f"{head_marker}\n\n{huge_middle}\n\n{whitelist_marker}"
+
+    llm = ark_client.LLMClient()
+    payload = llm._build_payload(
+        "https://example.invalid/api/v3/responses",
+        "你是企业法规助手。",
+        prompt,
+        0.1,
+        2048,
+        stream=False,
+    )
+    assert ark_client._payload_utf8_bytes(payload) > 1_200_000
+
+    # Enforce default 850 KB guardrail
+    trimmed_850, bytes_850, did_trim = ark_client._enforce_outbound_payload_limit(payload, max_kb=850)
+    assert did_trim is True
+    assert bytes_850 <= 850 * 1024
+    # Must serialize as valid UTF-8 JSON and preserve both opening question AND closing whitelist
+    encoded = json.dumps(trimmed_850, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(encoded) == bytes_850
+    out_text = ark_client._get_payload_user_text(trimmed_850) or ""
+    assert head_marker in out_text
+    assert whitelist_marker in out_text
+
+    # Also verify tight 64 KB cap (e.g. strict basic-permission proxy)
+    trimmed_64, bytes_64, did_trim_64 = ark_client._enforce_outbound_payload_limit(payload, max_kb=64)
+    assert did_trim_64 is True
+    assert bytes_64 <= 64 * 1024
+    out_text_64 = ark_client._get_payload_user_text(trimmed_64) or ""
+    assert head_marker in out_text_64
+    assert whitelist_marker in out_text_64
+
+
+def test_query_service_first_block_oversized_evidence_and_wiki_truncation(tmp_path: Path):
+    from app.services import query_service
+    from app.services.init_service import init_vault
+
+    estimate_tokens = query_service.estimate_tokens
+
+    vault_root = tmp_path / "vault"
+    init_vault(vault_root)
+
+    # Create an abnormally huge 300 KB wiki page (e.g., manual paste)
+    huge_wiki_text = "欧盟包装法规合规条款详细说明与义务分析。" * 6000
+    wiki_rel = "wiki/concepts/huge-manual-page.md"
+    wiki_file = vault_root / wiki_rel
+    wiki_file.write_text(
+        "---\n"
+        "title: 超大测试法规百科\n"
+        "type: concept\n"
+        "status: active\n"
+        "---\n\n"
+        f"{huge_wiki_text}\n",
+        encoding="utf-8",
+    )
+
+    huge_raw_block = "=== 原始台账精准定位 ===\n| 编号 | 说明 |\n|---|---|\n| ROW-1 | " + ("极长单元格义务描述" * 4000) + " |"
+    fake_drilldown = {
+        "anchors": {"clauses": [], "code_ids": []},
+        "hits": [],
+        "evidence_blocks": [huge_raw_block],
+        "evidence_items": [{"kind": "passage", "text": huge_raw_block}],
+    }
+    fake_candidate = {
+        "path": wiki_rel,
+        "title": "超大测试法规百科",
+        "category": "concepts",
+        "status": "active",
+        "contested": False,
+        "sources": [],
+    }
+    fake_rewrite = {
+        "normalized_intent": "进口商义务",
+        "search_queries": ["进口商义务"],
+        "selected_titles": [],
+        "fast_path": True,
+    }
+
+    with patch.object(query_service, "drilldown_raw_sources", return_value=fake_drilldown):
+        ctx = query_service._drilldown_and_pack_context_sync(
+            vault_root=vault_root,
+            question="进口商义务有哪些？",
+            rewrite_info=fake_rewrite,
+            candidates=[fake_candidate],
+            budget=4000,
+            t_prep_start=0.0,
+            rewrite_ms=0.0,
+            search_ms=0.0,
+        )
+    # Neither oversized first raw block nor oversized first wiki page may blow past budget
+    assert ctx["used_tokens"] <= 4800
+    assert estimate_tokens(ctx["user_prompt"]) <= 5400
+    assert "自动安全截断" in ctx["user_prompt"]
+

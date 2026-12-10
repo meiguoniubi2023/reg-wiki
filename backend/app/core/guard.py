@@ -99,18 +99,6 @@ def check_and_consume_query_rate_limit(client_ip: str) -> None:
                 _IP_QUERY_TIMESTAMPS.pop(ip, None)
 
 
-def acquire_llm_concurrency_slot() -> None:
-    """Immediate global concurrency guard (non-blocking; used by sync endpoints & direct tests)."""
-    global _ACTIVE_LLM_QUERIES
-    limit = int(settings.max_concurrent_llm_queries or 0)
-    with _STATE_LOCK:
-        if limit > 0 and _ACTIVE_LLM_QUERIES >= limit:
-            raise RateLimitError(
-                f"当前同时咨询人数较多（并发上限 {limit}），请稍候几秒后重试。"
-            )
-        _ACTIVE_LLM_QUERIES += 1
-
-
 def reserve_llm_concurrency_slot() -> Optional[Tuple[Tuple[asyncio.AbstractEventLoop, asyncio.Future], int]]:
     """Try to acquire an LLM slot immediately; if full, enqueue a FIFO waiter and return (waiter, queue_pos).
 

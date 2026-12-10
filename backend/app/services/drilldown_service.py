@@ -207,12 +207,6 @@ def _extract_tiered_keywords(question: str, rewrite_queries: List[str]) -> Tuple
     return core_terms, expand_terms
 
 
-def _extract_bilingual_fallback_terms(question: str, rewrite_queries: List[str]) -> List[str]:
-    """Backward-compatible combined list of core + expansion terms."""
-    core_terms, expand_terms = _extract_tiered_keywords(question, rewrite_queries)
-    return (core_terms + expand_terms)[:12]
-
-
 def _clause_regex(num: str) -> re.Pattern:
     escaped = re.escape(num)
     return re.compile(

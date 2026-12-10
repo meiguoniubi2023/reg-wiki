@@ -3,6 +3,7 @@ $ErrorActionPreference = "Continue"
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $OpsDir
+. (Join-Path $OpsDir "common.ps1")
 $BackendDir = Join-Path $RootDir "backend"
 $BackendEnvPath = Join-Path $BackendDir ".env"
 $RunDir = Join-Path $RootDir ".run"
@@ -40,33 +41,6 @@ function Rotate-LogIfNeeded {
     } catch {
         # 文件正被占用时跳过本次轮转
     }
-}
-
-function Read-BackendEnv {
-    param([string]$EnvPath)
-    $map = @{}
-    if (-not (Test-Path $EnvPath)) { return $map }
-    foreach ($line in Get-Content -Path $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
-        $eqIdx = $trimmed.IndexOf("=")
-        if ($eqIdx -le 0) { continue }
-        $k = $trimmed.Substring(0, $eqIdx).Trim()
-        $v = $trimmed.Substring($eqIdx + 1).Trim()
-        if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
-            $v = $v.Substring(1, $v.Length - 2)
-        }
-        $map[$k] = $v
-    }
-    return $map
-}
-
-function Get-ConfigValue {
-    param([hashtable]$EnvMap, [string]$Name, [string]$Default = "")
-    $osVal = [Environment]::GetEnvironmentVariable($Name)
-    if (-not [string]::IsNullOrWhiteSpace($osVal)) { return $osVal.Trim() }
-    if ($EnvMap.ContainsKey($Name) -and -not [string]::IsNullOrWhiteSpace($EnvMap[$Name])) { return $EnvMap[$Name].Trim() }
-    return $Default
 }
 
 function Get-RedactedProxyDisplay {
@@ -126,15 +100,8 @@ while ($true) {
         }
     }
 
-    # 后台 Session 0 代理透传：优先沿用系统环境变量，若未设则从 backend/.env 补齐无密码代理地址
-    $EffHttpProxy = Get-ConfigValue -EnvMap $EnvMap -Name "HTTP_PROXY" -Default ""
-    $EffHttpsProxy = Get-ConfigValue -EnvMap $EnvMap -Name "HTTPS_PROXY" -Default ""
-    $EffNoProxy = Get-ConfigValue -EnvMap $EnvMap -Name "NO_PROXY" -Default ""
-    if (-not [string]::IsNullOrWhiteSpace($EffHttpProxy)) { $env:HTTP_PROXY = $EffHttpProxy }
-    if (-not [string]::IsNullOrWhiteSpace($EffHttpsProxy)) { $env:HTTPS_PROXY = $EffHttpsProxy }
-    if (-not [string]::IsNullOrWhiteSpace($EffNoProxy)) { $env:NO_PROXY = $EffNoProxy }
-
-    $ProxySummary = Get-RedactedProxyDisplay -RawUrl $(if ($EffHttpsProxy) { $EffHttpsProxy } else { $EffHttpProxy })
+    $EffOutboundProxy = Get-ConfigValue -EnvMap $EnvMap -Name "OUTBOUND_PROXY_URL" -Default ""
+    $ProxySummary = Get-RedactedProxyDisplay -RawUrl $EffOutboundProxy
     $RestartFlag = Join-Path $RunDir "restart.flag"
     if (Test-Path -LiteralPath $RestartFlag) {
         Remove-Item -LiteralPath $RestartFlag -Force -ErrorAction SilentlyContinue

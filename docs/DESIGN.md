@@ -69,13 +69,15 @@ reg-wiki-Antigravity/
 ├── stop.bat  / stop.ps1         # Windows 一键停止服务（读取动态端口并关闭对应进程树与窗口）
 ├── build_portable.bat / build_portable.ps1 # Windows 完全离线绿色便携包一键打包（双击即用，产出 release/RegWiki-Portable.zip）
 ├── ops/                         # Windows 多人高可用生产运维套件（纯原生 PowerShell，零第三方依赖）
-│   ├── manage.bat / manage.ps1  # 双击自动 UAC 提权 + Bypass 执行策略的交互式中文运维控制台（统一入口）
-│   ├── install_service.ps1      # 注册开机静默自启服务 + 提升密钥变量 + 放行防火墙端口（支持内部自动 UAC 提权）
-│   ├── uninstall_service.ps1    # 停止并卸载后台自启服务（可选 -RemoveFirewall，支持内部自动 UAC 提权）
-│   ├── service_runner.ps1       # 无黑框守护进程（崩溃 5 秒自愈 + 日志 10MB 自动轮转）
+│   ├── common.ps1               # 运维公共工具库（UTF-8 控制台初始化、.env 读写、DPAPI 状态检测）
+│   ├── manage.bat / manage.ps1  # 双击自动 UAC 提权 + Bypass 的交互式中文运维控制台（[1]-[5] 精简主入口）
+│   ├── set_secrets.ps1          # DPAPI 零明文加密凭据库 + 显式出向代理配置 + 清理明文环境变量 + 0-Token 代理探活
+│   ├── install_service.ps1      # 注册 SYSTEM 开机静默自启服务 + 放行防火墙端口
+│   ├── uninstall_service.ps1    # 停止并卸载后台自启服务（可选 -RemoveFirewall）
+│   ├── restart_service.bat / .ps1 # 一键热重启后台 uvicorn 加载新代码或 .env 配置
+│   ├── service_runner.ps1       # 无黑框守护进程（崩溃 5 秒自愈 + 实时刷新敏感环境变量 + 日志 10MB 轮转）
 │   ├── backup_vault.ps1         # vault/ 与非敏感配置一键压缩快照 + 按保留天数自动清理旧包
-│   ├── install_backup_task.ps1  # 注册每日 02:00 自动定时备份任务（支持内部自动 UAC 提权）
-│   └── uninstall_backup_task.ps1 # 卸载每日自动备份定时任务（不删历史备份文件，支持内部自动 UAC 提权）
+│   └── install_backup_task.ps1  # 注册每日 02:00 自动定时备份任务（由 manage.ps1 [5] 统一开关）
 ├── README.md                    # 项目总览与快速部署指南
 ├── docs/
 │   ├── USER_MANUAL.md           # 全角色用户操作手册（员工智搜 / 管理员治理 / IT 运维）
@@ -354,8 +356,9 @@ updated: "YYYY-MM-DD"
 * **开发 / 单机一键启停**：双击根目录 `start.bat`（或 `.\start.ps1`）自动读取 `.env` 并优先识别内置绿色 Python；`APP_MODE=dev` 拉起前后端双日志窗，`APP_MODE=prod` 仅拉起 1 个单端口 `RegWiki Server`；`stop.bat` / `.\stop.ps1` 按 PID 树与窗口标题彻底清理进程。
 * **完全离线 Windows 绿色便携包（`build_portable.ps1`）**：一键构建 `release/RegWiki-Portable.zip`（约 215 MB），内嵌官方 Python 3.11.9 Embeddable（`python311._pth` + `PYTHONNOUSERSITE=1` 环境隔离）、全部运行时依赖、4 个版本匹配 VC++ DLL（`vcruntime140*.dll` / `msvcp140*.dll`）、本地 RapidOCR 3 个 ONNX 模型、前端 `dist` 与 `ops/` 脚本，并内置**版本 + 15 条关键 API 路由（全量 36 条路由）+ SPA/API 实测分发门禁**，拷贝至无外网、无 Python/Node 的新 Win10 电脑解压即用。
 * **Windows 原生高可用运维套件（`ops/`）**：
-  * `install_service.ps1` / `uninstall_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、自动提升密钥变量至系统级并放行防火墙端口；
-  * `backup_vault.ps1` + `install_backup_task.ps1` / `uninstall_backup_task.ps1`：与后端 `config.py` 同规则解析 `VAULT_DIR`（`ENV:VAULT_DIR` > `backend/.env` > `../vault`），每日 02:00 自动压缩备份真实在用知识库与非敏感配置，并在包内写入含源路径与逐文件 SHA256 的 `backup-manifest.json`，默认滚动保留 14 天。
+  * `set_secrets.ps1` + `common.ps1`：基于 Windows DPAPI（`backend/.secrets/secrets.dpapi`，仅 `SYSTEM` + `Administrators` 可读）统一加密托管 `ARK_API_KEY`、`ADMIN_PASSWORD` 与显式出向代理公共账号密码，支持一键清理明文环境变量与 0-Token 代理连通实测；
+  * `install_service.ps1` / `uninstall_service.ps1` / `restart_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、热重启与自动放行防火墙端口；
+  * `backup_vault.ps1` + `install_backup_task.ps1`：与后端 `config.py` 同规则解析 `VAULT_DIR`（`ENV:VAULT_DIR` > `backend/.env` > `../vault`），每日 02:00 自动压缩备份真实在用知识库与非敏感配置，并在包内写入含源路径与逐文件 SHA256 的 `backup-manifest.json`，默认滚动保留 14 天（在 `manage.bat` `[5]` 一键开关）。
 * **自动化测试与构建门禁**：
-  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（**39 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、回答输出可控策略/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计、可控知识回补以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
+  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（**60 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、回答输出可控策略/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计、可控知识回补、DPAPI 跨语言加密库/显式代理/阶梯探针/外发字节护栏以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
   * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 低代码平台兼容门禁。

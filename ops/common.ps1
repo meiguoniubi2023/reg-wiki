@@ -1,0 +1,132 @@
+﻿# RegWiki Windows 运维公共函数库（由 ops/*.ps1 统一 dot-source 引用，避免重复维护）
+
+function Initialize-Utf8Console {
+    try {
+        [Console]::InputEncoding  = New-Object System.Text.UTF8Encoding($false)
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $script:OutputEncoding    = New-Object System.Text.UTF8Encoding($false)
+        $global:OutputEncoding    = New-Object System.Text.UTF8Encoding($false)
+    } catch {}
+}
+
+function Read-BackendEnv {
+    param([string]$EnvPath)
+    $map = @{}
+    if ([string]::IsNullOrWhiteSpace($EnvPath) -or -not (Test-Path -LiteralPath $EnvPath)) {
+        return $map
+    }
+    foreach ($line in Get-Content -LiteralPath $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+        $eqIdx = $trimmed.IndexOf("=")
+        if ($eqIdx -le 0) { continue }
+        $k = $trimmed.Substring(0, $eqIdx).Trim()
+        $v = $trimmed.Substring($eqIdx + 1).Trim()
+        if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+            $v = $v.Substring(1, $v.Length - 2)
+        }
+        $map[$k] = $v
+    }
+    return $map
+}
+
+function Read-BackendEnvValue {
+    param(
+        [string]$EnvPath,
+        [string]$KeyName
+    )
+    $map = Read-BackendEnv -EnvPath $EnvPath
+    if ($map.ContainsKey($KeyName)) { return [string]$map[$KeyName] }
+    return ""
+}
+
+function Upsert-BackendEnvKeys {
+    param(
+        [string]$EnvPath,
+        [hashtable]$Updates
+    )
+    if (-not $Updates -or $Updates.Count -eq 0) { return }
+    $lines = @()
+    if (Test-Path -LiteralPath $EnvPath) {
+        $lines = @(Get-Content -LiteralPath $EnvPath -Encoding UTF8 -ErrorAction SilentlyContinue)
+    }
+    $remaining = @{}
+    foreach ($k in $Updates.Keys) { $remaining[$k] = [string]$Updates[$k] }
+
+    $newLines = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $lines) {
+        $trimmed = $ln.Trim()
+        $matchedKey = $null
+        if ($trimmed -and -not $trimmed.StartsWith("#")) {
+            $eqIdx = $trimmed.IndexOf("=")
+            if ($eqIdx -gt 0) {
+                $k = $trimmed.Substring(0, $eqIdx).Trim()
+                if ($remaining.ContainsKey($k)) {
+                    $matchedKey = $k
+                }
+            }
+        }
+        if ($matchedKey) {
+            $newLines.Add("$matchedKey=$($remaining[$matchedKey])")
+            $remaining.Remove($matchedKey) | Out-Null
+        } else {
+            $newLines.Add($ln)
+        }
+    }
+    if ($remaining.Count -gt 0) {
+        if ($newLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($newLines[$newLines.Count - 1])) {
+            $newLines.Add("")
+        }
+        foreach ($k in ($remaining.Keys | Sort-Object)) {
+            $newLines.Add("$k=$($remaining[$k])")
+        }
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($EnvPath, $newLines, $utf8NoBom)
+}
+
+function Get-ConfigValue {
+    param(
+        [hashtable]$EnvMap,
+        [string]$Name,
+        [string]$Default = ""
+    )
+    $osVal = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($osVal)) { return $osVal.Trim() }
+    if ($EnvMap -and $EnvMap.ContainsKey($Name) -and -not [string]::IsNullOrWhiteSpace($EnvMap[$Name])) {
+        return ([string]$EnvMap[$Name]).Trim()
+    }
+    return $Default
+}
+
+function Read-BackendPort {
+    param(
+        [string]$EnvPath,
+        [int]$DefaultPort = 18801
+    )
+    $envMap = Read-BackendEnv -EnvPath $EnvPath
+    $raw = Get-ConfigValue -EnvMap $envMap -Name "BACKEND_PORT" -Default ([string]$DefaultPort)
+    $p = 0
+    if ([int]::TryParse($raw, [ref]$p) -and $p -gt 0 -and $p -le 65535) {
+        return $p
+    }
+    return $DefaultPort
+}
+
+function Get-DpapiConfiguredKeys {
+    param([string]$RootDir)
+    $map = @{}
+    if ([string]::IsNullOrWhiteSpace($RootDir)) { return $map }
+    $secretsPath = Join-Path $RootDir "backend\.secrets\secrets.dpapi"
+    if (-not (Test-Path -LiteralPath $secretsPath)) { return $map }
+    try {
+        $obj = Get-Content -LiteralPath $secretsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($obj -and $obj.configured_keys) {
+            foreach ($k in @($obj.configured_keys)) {
+                $nk = ([string]$k).Trim().ToLowerInvariant()
+                if ($nk) { $map[$nk] = $true }
+            }
+        }
+    } catch {}
+    return $map
+}

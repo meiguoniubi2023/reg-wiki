@@ -98,8 +98,3 @@ def save_recommended_queries(vault_root: Path, raw_items: List[Dict[str, Any]]) 
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
     return cleaned
-
-
-def reset_recommended_queries(vault_root: Path) -> List[Dict[str, str]]:
-    defaults = get_default_recommended_queries()
-    return save_recommended_queries(vault_root, defaults)

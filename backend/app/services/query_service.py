@@ -736,6 +736,25 @@ def _build_guard_short_circuit_response(
     }
 
 
+def _truncate_text_to_token_budget(text: str, max_tokens: int, notice: str) -> str:
+    """Trim an oversized text/evidence block cleanly to fit within max_tokens."""
+    cleaned = (text or "").strip()
+    if not cleaned or estimate_tokens(cleaned) <= max_tokens:
+        return cleaned
+    target_tok = max(120, max_tokens)
+    lo, hi = 0, len(cleaned)
+    best = cleaned[: min(len(cleaned), 200)] + notice
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = cleaned[:mid].rstrip() + notice
+        if estimate_tokens(cand) <= target_tok:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
 def _truncate_table_evidence_block(item: Dict[str, Any], max_tokens: int) -> Optional[str]:
     """Gracefully truncate trailing rows of a structured table evidence block to fit remaining budget."""
     rows = item.get("rows") or []
@@ -868,9 +887,24 @@ def _drilldown_and_pack_context_sync(
         if not raw_block:
             continue
         btok = estimate_tokens(raw_block)
-        if used_tokens + btok <= raw_budget or not packed_blocks:
+        if used_tokens + btok <= raw_budget:
             packed_blocks.append(raw_block)
             used_tokens += btok
+        elif not packed_blocks:
+            # 首块超过 raw_budget 时禁止无条件透传，按预算优雅截断（防止畸形巨宽表穿透外发上限）
+            first_cap = max(raw_budget, 260)
+            trimmed: Optional[str] = None
+            if ev.get("kind") == "table":
+                trimmed = _truncate_table_evidence_block(ev, first_cap)
+            if not trimmed:
+                trimmed = _truncate_text_to_token_budget(
+                    raw_block,
+                    first_cap,
+                    "\n...[该原始证据块超出单次上下文预算，尾部内容已自动安全截断]...",
+                )
+            if trimmed:
+                packed_blocks.append(trimmed)
+                used_tokens += estimate_tokens(trimmed)
         elif ev.get("kind") == "table":
             remaining = raw_budget - used_tokens
             trimmed = _truncate_table_evidence_block(ev, remaining)
@@ -953,6 +987,15 @@ def _drilldown_and_pack_context_sync(
         page_tokens = estimate_tokens(block)
         if packed_pages and used_tokens + page_tokens > budget:
             continue
+        if not packed_pages and used_tokens + page_tokens > budget:
+            # 首篇百科超过剩余预算时按预算截断正文，防止手工粘贴超大百科绕过上下文上限
+            avail_page_tok = max(budget - used_tokens, min(budget, 800))
+            block = _truncate_text_to_token_budget(
+                block,
+                avail_page_tok,
+                "\n...[该百科正文超长，尾部已按上下文预算安全截断]...",
+            )
+            page_tokens = estimate_tokens(block)
         packed_blocks.append(block)
         packed_pages.append(item)
         used_tokens += page_tokens

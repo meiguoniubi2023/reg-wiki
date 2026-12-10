@@ -19,11 +19,7 @@ export function setCurrentSource(source: string): void {
   currentSource = String(source || '').trim().slice(0, 24)
 }
 
-export function getCurrentSource(): string {
-  return currentSource
-}
-
-export function getAdminToken(): string {
+function getAdminToken(): string {
   try {
     return window.sessionStorage.getItem(ADMIN_TOKEN_KEY) || ''
   } catch {

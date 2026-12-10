@@ -86,6 +86,96 @@ def _sanitize_error_text(text: str) -> str:
     return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@", r"\1***@", text)
 
 
+def _payload_utf8_bytes(payload: Dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _get_payload_user_text(payload: Dict[str, Any]) -> Optional[str]:
+    if "messages" in payload and isinstance(payload["messages"], list) and payload["messages"]:
+        last = payload["messages"][-1]
+        if isinstance(last, dict) and isinstance(last.get("content"), str):
+            return last["content"]
+    if "input" in payload and isinstance(payload["input"], list) and payload["input"]:
+        first = payload["input"][0]
+        if isinstance(first, dict) and isinstance(first.get("content"), list) and first["content"]:
+            c0 = first["content"][0]
+            if isinstance(c0, dict) and isinstance(c0.get("text"), str):
+                return c0["text"]
+    return None
+
+
+def _set_payload_user_text(payload: Dict[str, Any], new_text: str) -> None:
+    if "messages" in payload and isinstance(payload["messages"], list) and payload["messages"]:
+        payload["messages"][-1]["content"] = new_text
+    elif "input" in payload and isinstance(payload["input"], list) and payload["input"]:
+        payload["input"][0]["content"][0]["text"] = new_text
+
+
+def _enforce_outbound_payload_limit(
+    payload: Dict[str, Any],
+    *,
+    max_kb: Optional[int] = None,
+) -> Tuple[Dict[str, Any], int, bool]:
+    """
+    Final gateway safety rail: measure exact UTF-8 JSON body size and middle-truncate
+    user_prompt if it exceeds OUTBOUND_MAX_PAYLOAD_KB, preserving opening context AND
+    closing citation whitelist/instructions so corporate proxy caps are never breached.
+    """
+    limit_kb = int(settings.outbound_max_payload_kb if max_kb is None else max_kb)
+    orig_bytes = _payload_utf8_bytes(payload)
+    if limit_kb <= 0 or orig_bytes <= limit_kb * 1024:
+        logger.info(
+            "LLM outbound payload: %.1f KB (limit=%s KB)",
+            orig_bytes / 1024.0,
+            limit_kb if limit_kb > 0 else "unlimited",
+        )
+        return payload, orig_bytes, False
+
+    limit_bytes = limit_kb * 1024
+    user_text = _get_payload_user_text(payload)
+    if not user_text:
+        logger.warning(
+            "LLM outbound payload %.1f KB exceeds %d KB limit (no user_text slot to trim)",
+            orig_bytes / 1024.0,
+            limit_kb,
+        )
+        return payload, orig_bytes, False
+
+    # Deep-copy minimal mutated container so caller references are clean
+    trimmed = json.loads(json.dumps(payload, ensure_ascii=False))
+    notice = "\n\n...[外发请求体触发企业代理字节护栏，中部冗长原文已自动安全截断，已保留核心开头与文末引用白名单]...\n\n"
+    _set_payload_user_text(trimmed, notice)
+    overhead_bytes = _payload_utf8_bytes(trimmed)
+    avail_bytes = max(256, limit_bytes - overhead_bytes)
+
+    # Binary search maximum character count (head 65% + tail 35%) that fits within limit_bytes
+    lo, hi = 0, len(user_text)
+    best_text = notice
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        head_n = int(mid * 0.65)
+        tail_n = max(0, mid - head_n)
+        cand = (user_text[:head_n] + notice + (user_text[-tail_n:] if tail_n > 0 else "")) if mid > 0 else notice
+        _set_payload_user_text(trimmed, cand)
+        cur_bytes = _payload_utf8_bytes(trimmed)
+        if cur_bytes <= limit_bytes:
+            best_text = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    _set_payload_user_text(trimmed, best_text)
+    final_bytes = _payload_utf8_bytes(trimmed)
+    logger.warning(
+        "LLM outbound payload truncated by guardrail: %.1f KB -> %.1f KB (limit=%d KB, avail_budget=%.1f KB)",
+        orig_bytes / 1024.0,
+        final_bytes / 1024.0,
+        limit_kb,
+        avail_bytes / 1024.0,
+    )
+    return trimmed, final_bytes, True
+
+
 def _format_transport_error(exc: BaseException) -> ModelGatewayError:
     if _is_proxy_407_error(exc):
         msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
@@ -309,6 +399,7 @@ class LLMClient:
             "Content-Type": "application/json",
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=False)
+        payload, _payload_bytes, _ = _enforce_outbound_payload_limit(payload)
 
         resp: Optional[httpx.Response] = None
         for attempt in range(len(_PROXY_RETRY_DELAYS) + 1):
@@ -384,6 +475,7 @@ class LLMClient:
             "Accept": "text/event-stream",
         }
         payload = self._build_payload(url, system_prompt, user_prompt, temperature, max_tokens, stream=True)
+        payload, _payload_bytes, _ = _enforce_outbound_payload_limit(payload)
 
         emitted = False
         thinking_stripped = False
