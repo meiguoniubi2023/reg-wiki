@@ -8,6 +8,8 @@ $ErrorActionPreference = "Stop"
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $OpsDir
+. (Join-Path $OpsDir "common.ps1")
+Initialize-Utf8Console
 $BackendDir = Join-Path $RootDir "backend"
 $EnvFile = Join-Path $BackendDir ".env"
 $LogDir = Join-Path $RootDir "logs"
@@ -269,9 +271,11 @@ try {
         $removed++
     }
 
-    $msg = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 备份成功：$zipPath ($sizeMB MB) | 源库：$VaultDir ($($VaultInfo.Source)) | 文件数：$($manifestFiles.Count) | 清理过期备份：$removed 份 (保留 $KeepDays 天)"
-    Add-Content -LiteralPath $BackupLog -Value $msg -Encoding UTF8
-    Write-Host $msg -ForegroundColor Green
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    $msgLog = "[$ts] 备份成功：$zipPath ($sizeMB MB) | 源库：$VaultDir ($($VaultInfo.Source)) | 文件数：$($manifestFiles.Count) | 清理过期备份：$removed 份 (保留 $KeepDays 天)"
+    $msgCon = T $msgLog "[$ts] Backup OK: $zipPath ($sizeMB MB) | Source: $VaultDir ($($VaultInfo.Source)) | Files: $($manifestFiles.Count) | Pruned: $removed (retain $KeepDays days)"
+    Add-Content -LiteralPath $BackupLog -Value $msgLog -Encoding UTF8
+    Write-Host $msgCon -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $tempStage) {
         Remove-Item -LiteralPath $tempStage -Recurse -Force -ErrorAction SilentlyContinue

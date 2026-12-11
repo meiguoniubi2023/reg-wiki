@@ -9,6 +9,32 @@ function Initialize-Utf8Console {
     } catch {}
 }
 
+function Test-UseChineseConsole {
+    $override = ([string]$env:REGWIKI_CLI_LANG).Trim().ToLowerInvariant()
+    if ($override -eq "en") { return $false }
+    if ($override -eq "zh") { return $true }
+    try {
+        $ui = [System.Globalization.CultureInfo]::CurrentUICulture.Name
+        $inst = [System.Globalization.CultureInfo]::InstalledUICulture.Name
+        $cp = [System.Text.Encoding]::Default.CodePage
+        if ($ui -like "zh*" -or $inst -like "zh*" -or $cp -in @(936, 950, 54936)) {
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
+$script:IsZhConsole = Test-UseChineseConsole
+
+function T {
+    param(
+        [string]$Zh,
+        [string]$En
+    )
+    if ($script:IsZhConsole) { return $Zh }
+    return $En
+}
+
 function Read-BackendEnv {
     param([string]$EnvPath)
     $map = @{}

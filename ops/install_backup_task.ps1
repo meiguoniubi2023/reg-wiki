@@ -1,4 +1,4 @@
-﻿# RegWiki 注册每日自动备份任务（默认每天凌晨 02:00 压缩备份 vault/，保留 14 天；请以管理员身份运行）
+﻿# RegWiki 注册每日自动备份任务（默认每天凌晨 02:00 压缩备份 vault/，保留 14 天）
 param(
     [string]$BackupDir = "",
     [string]$Time = "02:00",
@@ -16,7 +16,7 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if (-not $IsAdmin) {
-    Write-Host "[提权] 当前非管理员权限，正在自动请求 Windows UAC 管理员授权..." -ForegroundColor Yellow
+    Write-Host (T "[提权] 当前非管理员权限，正在自动请求 Windows UAC 管理员授权..." "[Elevate] Requesting Windows Administrator privileges...") -ForegroundColor Yellow
     $argList = @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
     if (-not [string]::IsNullOrWhiteSpace($BackupDir)) { $argList += @("-BackupDir", "`"$BackupDir`"") }
     if (-not [string]::IsNullOrWhiteSpace($Time)) { $argList += @("-Time", "`"$Time`"") }
@@ -24,7 +24,7 @@ if (-not $IsAdmin) {
     try {
         Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList $argList | Out-Null
     } catch {
-        Write-Host "[取消] 未授予管理员权限，注册备份任务已取消。" -ForegroundColor Red
+        Write-Host (T "[取消] 未授予管理员权限，注册备份任务已取消。" "[Cancelled] Administrator privileges not granted.") -ForegroundColor Red
         exit 1
     }
     exit 0
@@ -39,7 +39,6 @@ if ([string]::IsNullOrWhiteSpace($BackupDir)) {
 
 $argStr = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$BackupScript`" -BackupDir `"$BackupDir`" -KeepDays $KeepDays"
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argStr -WorkingDirectory $RootDir
-# 使用 InvariantCulture 解析时间，避免部分欧洲地区系统时间分隔符差异导致报错
 $triggerAt = try {
     [datetime]::Today.Add([TimeSpan]::ParseExact($Time, "hh\:mm", [System.Globalization.CultureInfo]::InvariantCulture))
 } catch {
@@ -49,8 +48,8 @@ $Trigger = New-ScheduledTaskTrigger -Daily -At $triggerAt
 $Principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description "RegWiki 每日定时备份 vault 知识库（保留 $KeepDays 天）" -Force | Out-Null
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description "RegWiki daily vault backup (retain $KeepDays days)" -Force | Out-Null
 
-Write-Host "[已注册] 每日自动备份任务：$TaskName（每天 $Time 备份到 $BackupDir，保留 $KeepDays 天）" -ForegroundColor Green
-Write-Host "[立即验证] 正在执行一次首份备份验证..." -ForegroundColor Cyan
+Write-Host (T "[已注册] 每日自动备份任务：$TaskName（每天 $Time 备份到 $BackupDir，保留 $KeepDays 天）" "[Registered] Daily backup task: $TaskName (daily at $Time -> $BackupDir, retain $KeepDays days)") -ForegroundColor Green
+Write-Host (T "[立即验证] 正在执行一次首份备份验证..." "[Verify] Running initial backup check now...") -ForegroundColor Cyan
 & $BackupScript -BackupDir $BackupDir -KeepDays $KeepDays

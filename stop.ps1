@@ -4,6 +4,13 @@ param(
 )
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$CommonScript = Join-Path $RootDir "ops\common.ps1"
+if (Test-Path -LiteralPath $CommonScript) {
+    . $CommonScript
+    Initialize-Utf8Console
+} else {
+    function T { param([string]$Zh, [string]$En) return $En }
+}
 $BackendEnvPath = Join-Path $RootDir "backend\.env"
 $RunDir = Join-Path $RootDir ".run"
 $StoppedAny = $false
@@ -112,10 +119,10 @@ function Stop-ProcessTreeById {
         return $false
     }
     if (-not $SkipOwnershipCheck -and -not (Test-IsRegWikiProcess -TargetPid $TargetPid)) {
-        Write-Host "[安全保护] $Label 对应 PID=$TargetPid ($($proc.ProcessName)) 不属于当前 RegWiki 目录，已跳过终止，绝不误伤其他项目！" -ForegroundColor Yellow
+        Write-Host (T "[安全保护] $Label 对应 PID=$TargetPid ($($proc.ProcessName)) 不属于当前 RegWiki 目录，已跳过终止，绝不误伤其他项目！" "[SafeGuard] $Label PID=$TargetPid ($($proc.ProcessName)) does not belong to this RegWiki folder; skipped.") -ForegroundColor Yellow
         return $false
     }
-    Write-Host "[停止] $Label (PID=$TargetPid，关闭整个进程树及窗口)" -ForegroundColor Yellow
+    Write-Host (T "[停止] $Label (PID=$TargetPid，关闭整个进程树及窗口)" "[Stop] $Label (PID=$TargetPid, terminating process tree)") -ForegroundColor Yellow
     try {
         Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$TargetPid", "/T", "/F") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue | Out-Null
     } catch {
@@ -218,7 +225,7 @@ foreach ($pEntry in $portEntries) {
                 if (-not (Test-IsRegWikiProcess -TargetPid $leafPid)) {
                     $pObj = Get-Process -Id $leafPid -ErrorAction SilentlyContinue
                     $pName = if ($pObj) { $pObj.ProcessName } else { "unknown" }
-                    Write-Host "[安全保护] 端口 $($pEntry.Port) 当前被其他项目进程占用 (PID=$leafPid, 进程=$pName)，已跳过终止！请修改 backend\.env 更换空闲端口。" -ForegroundColor Red
+                    Write-Host (T "[安全保护] 端口 $($pEntry.Port) 当前被其他项目进程占用 (PID=$leafPid, 进程=$pName)，已跳过终止！请修改 backend\.env 更换空闲端口。" "[SafeGuard] Port $($pEntry.Port) is owned by another project (PID=$leafPid, proc=$pName); skipped. Change port in backend\.env.") -ForegroundColor Red
                     $ForeignPortConflict[$pEntry.Port] = $true
                     continue
                 }
@@ -241,14 +248,14 @@ foreach ($pEntry in $portEntries) {
     }
     $isFree = Wait-PortReleased -Port $pEntry.Port -TimeoutSeconds 5
     if (-not $isFree) {
-        Write-Host "[警告] 端口 $($pEntry.Port) 仍未完全释放，请检查是否有其他程序占用。" -ForegroundColor Red
+        Write-Host (T "[警告] 端口 $($pEntry.Port) 仍未完全释放，请检查是否有其他程序占用。" "[Warn] Port $($pEntry.Port) is still in use.") -ForegroundColor Red
     }
 }
 
 if ($StoppedAny) {
-    Write-Host "服务及对应命令窗口已全部关闭。" -ForegroundColor Green
+    Write-Host (T "服务及对应命令窗口已全部关闭。" "RegWiki service and windows stopped.") -ForegroundColor Green
 } else {
-    Write-Host "未发现运行中的服务或残留窗口。" -ForegroundColor DarkGray
+    Write-Host (T "未发现运行中的服务或残留窗口。" "No running RegWiki service or windows found.") -ForegroundColor DarkGray
 }
 
 if (-not $NoPause) {

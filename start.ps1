@@ -2,6 +2,14 @@
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$CommonScript = Join-Path $RootDir "ops\common.ps1"
+if (Test-Path -LiteralPath $CommonScript) {
+    . $CommonScript
+    Initialize-Utf8Console
+} else {
+    function T { param([string]$Zh, [string]$En) return $En }
+    function Get-DpapiConfiguredKeys { param([string]$RootDir) return @{} }
+}
 $BackendDir = Join-Path $RootDir "backend"
 $FrontendDir = Join-Path $RootDir "frontend"
 $BackendEnvPath = Join-Path $BackendDir ".env"
@@ -179,32 +187,42 @@ if (-not $LanHost) {
     }
 }
 
-$ModeLabel = if ($AppMode -eq "prod") { "生产模式 (prod · 单端口托管前后端)" } else { "开发模式 (dev · 双窗口热更新)" }
+$ModeLabel = if ($AppMode -eq "prod") {
+    T "生产模式 (prod · 单端口托管前后端)" "Production mode (prod - single port)"
+} else {
+    T "开发模式 (dev · 双窗口热更新)" "Dev mode (dev - dual hot-reload windows)"
+}
 
 Write-Host "=============================================" -ForegroundColor Cyan
-Write-Host "  RegWiki 企业法规知识库 - 一键启动 / 重启" -ForegroundColor Cyan
+Write-Host (T "  RegWiki 企业法规知识库 - 一键启动 / 重启" "  RegWiki Knowledge Base - Start / Restart") -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
-$PortSummary = if ($AppMode -eq "dev") { "后端端口=$BackendPort | 前端端口=$FrontendPort" } else { "单端口=$BackendPort" }
-Write-Host "[运行模式] $ModeLabel" -ForegroundColor DarkCyan
-Write-Host "[运行环境] $RuntimeLabel" -ForegroundColor DarkCyan
-Write-Host "[监听配置] BIND_HOST=$BindHost | $PortSummary" -ForegroundColor DarkCyan
+$PortSummary = if ($AppMode -eq "dev") {
+    T "后端端口=$BackendPort | 前端端口=$FrontendPort" "Backend=$BackendPort | Frontend=$FrontendPort"
+} else {
+    T "单端口=$BackendPort" "Port=$BackendPort"
+}
+Write-Host ((T "[运行模式] " "[Mode]    ") + $ModeLabel) -ForegroundColor DarkCyan
+Write-Host ((T "[运行环境] " "[Runtime] ") + $RuntimeLabel) -ForegroundColor DarkCyan
+Write-Host ((T "[监听配置] " "[Listen]  ") + "BIND_HOST=$BindHost | $PortSummary") -ForegroundColor DarkCyan
 
-# 1. 检查 Python 运行时、配置文件与环境变量（绝不打印密钥明文）
 if (-not (Test-Path $BackendPython)) {
-    Write-Host "[错误] 未找到可用的 Python 运行时：$BackendPython" -ForegroundColor Red
-    Write-Host "       便携版请确认存在 runtime\python\python.exe；开发版请确认存在 backend\.venv\Scripts\python.exe。" -ForegroundColor Yellow
-    Read-Host "按回车键关闭窗口"
+    Write-Host (T "[错误] 未找到可用的 Python 运行时：$BackendPython" "[Error] Python runtime not found: $BackendPython") -ForegroundColor Red
+    Write-Host (T "       便携版请确认存在 runtime\python\python.exe；开发版请确认存在 backend\.venv\Scripts\python.exe。" "       Expected runtime\python\python.exe (portable) or backend\.venv\Scripts\python.exe (dev).") -ForegroundColor Yellow
+    Read-Host (T "按回车键关闭窗口" "Press Enter to close")
     exit 1
 }
 
 if (-not (Test-Path $BackendEnvPath)) {
-    Write-Host "[提示] 未检测到 backend\.env，请从 backend\.env.example 复制并填写模型与端口配置。" -ForegroundColor Yellow
+    Write-Host (T "[提示] 未检测到 backend\.env，请从 backend\.env.example 复制并填写模型与端口配置。" "[Hint] backend\.env not found. Copy backend\.env.example to backend\.env first.") -ForegroundColor Yellow
 }
 
-if ($env:ARK_API_KEY) {
-    Write-Host "[密钥检查] 已检测到系统环境变量 ARK_API_KEY" -ForegroundColor Green
+$dpapiKeys = Get-DpapiConfiguredKeys -RootDir $RootDir
+if ($dpapiKeys.ContainsKey("ark_api_key") -or $dpapiKeys.ContainsKey("llm_api_key")) {
+    Write-Host (T "[密钥检查] 已在 DPAPI 加密库检测到模型密钥 (secrets.dpapi)" "[Secret] Model API key found in DPAPI vault (secrets.dpapi)") -ForegroundColor Green
+} elseif ($env:ARK_API_KEY) {
+    Write-Host (T "[密钥检查] 已检测到系统环境变量 ARK_API_KEY" "[Secret] Environment variable ARK_API_KEY detected") -ForegroundColor Green
 } else {
-    Write-Host "[警告] 当前终端未检测到系统环境变量 ARK_API_KEY，模型调用可能失败" -ForegroundColor Yellow
+    Write-Host (T "[警告] 未检测到 DPAPI 密钥或环境变量 ARK_API_KEY，模型调用可能失败" "[Warn] Neither DPAPI key nor ARK_API_KEY env var detected; LLM calls may fail") -ForegroundColor Yellow
 }
 
 # 2. 调用统一停止脚本：关闭旧日志窗口 + 清理进程树 + 等待端口释放
@@ -232,7 +250,7 @@ if ($AppMode -eq "prod") {
         }
     }
 
-    Write-Host "[启动服务] 单端口生产服务 http://${BindHost}:${BackendPort} ..." -ForegroundColor Green
+    Write-Host (T "[启动服务] 单端口生产服务 http://${BindHost}:${BackendPort} ..." "[Start] Single-port prod server http://${BindHost}:${BackendPort} ...") -ForegroundColor Green
     $serverScript = @"
 `$Host.UI.RawUI.WindowTitle = 'RegWiki Server :$BackendPort'
 `$env:PYTHONUTF8 = '1'
@@ -255,23 +273,23 @@ if (`$null -ne `$code -and `$code -ne 0) {
     ) -PassThru
     Set-Content -Path (Join-Path $RunDir "backend.pid") -Value $serverProc.Id -Encoding ASCII
 
-    Write-Host "[健康检查] 正在等待单端口服务就绪..." -ForegroundColor DarkCyan
+    Write-Host (T "[健康检查] 正在等待单端口服务就绪..." "[Health] Waiting for server to become ready...") -ForegroundColor DarkCyan
     $srvReady = Wait-ServiceReady -Urls @("http://${ProbeHost}:${BackendPort}/api/status") -Port $BackendPort -TimeoutSeconds 25
 
     Write-Host ""
     if ($srvReady) {
-        Write-Host "RegWiki 生产服务已就绪！（单窗口单端口，前后端合一）" -ForegroundColor Green
-        Write-Host "  本机访问：http://${ProbeHost}:${BackendPort}" -ForegroundColor Cyan
+        Write-Host (T "RegWiki 生产服务已就绪！（单窗口单端口，前后端合一）" "RegWiki server is ready! (Single port)") -ForegroundColor Green
+        Write-Host ((T "  本机访问：" "  Local URL : ") + "http://${ProbeHost}:${BackendPort}") -ForegroundColor Cyan
         if ($LanHost) {
-            Write-Host "  内网共享：http://${LanHost}:${BackendPort}  (发给内网同事直接打开)" -ForegroundColor Green
-            Write-Host "  防火墙提示：如其他电脑无法访问，请在管理员 PowerShell 放行 TCP $BackendPort 端口" -ForegroundColor DarkGray
+            Write-Host ((T "  内网共享：" "  LAN URL   : ") + "http://${LanHost}:${BackendPort}") -ForegroundColor Green
+            Write-Host (T "  防火墙提示：如其他电脑无法访问，请在管理员 PowerShell 放行 TCP $BackendPort 端口" "  Firewall  : Ensure inbound TCP $BackendPort is allowed in Windows Firewall") -ForegroundColor DarkGray
         }
-        Write-Host "  接口文档：http://${ProbeHost}:${BackendPort}/docs" -ForegroundColor DarkCyan
-        Write-Host "  停止服务：双击 stop.bat（会自动关闭服务窗口）" -ForegroundColor DarkGray
+        Write-Host ((T "  接口文档：" "  API Docs  : ") + "http://${ProbeHost}:${BackendPort}/docs") -ForegroundColor DarkCyan
+        Write-Host (T "  停止服务：双击 stop.bat（会自动关闭服务窗口）" "  Stop      : Run stop.bat") -ForegroundColor DarkGray
         Start-Sleep -Milliseconds 2200
     } else {
-        Write-Host "[警告] 服务端口 $BackendPort 在 25 秒内未响应，请查看「RegWiki Server :$BackendPort」窗口日志。" -ForegroundColor Red
-        Read-Host "按回车键关闭此提示窗口"
+        Write-Host (T "[警告] 服务端口 $BackendPort 在 25 秒内未响应，请查看「RegWiki Server :$BackendPort」窗口日志。" "[Warn] Port $BackendPort did not respond within 25s. Check window 'RegWiki Server :$BackendPort'.") -ForegroundColor Red
+        Read-Host (T "按回车键关闭此提示窗口" "Press Enter to close")
     }
     exit 0
 }
@@ -324,7 +342,7 @@ $frontendProc = Start-Process powershell.exe -ArgumentList @(
 Set-Content -Path (Join-Path $RunDir "frontend.pid") -Value $frontendProc.Id -Encoding ASCII
 
 # 4. 等待前后端真实就绪（绕过系统代理，兼容 localhost 与指定网卡 IP）
-Write-Host "[健康检查] 正在等待前后端服务就绪..." -ForegroundColor DarkCyan
+Write-Host (T "[健康检查] 正在等待前后端服务就绪..." "[Health] Waiting for backend and frontend to become ready...") -ForegroundColor DarkCyan
 $beReady = Wait-ServiceReady -Urls @("http://${ProbeHost}:${BackendPort}/api/status") -Port $BackendPort -TimeoutSeconds 20
 $feUrls = @("http://${ProbeHost}:${FrontendPort}")
 if ($ProbeHost -eq "127.0.0.1") { $feUrls += "http://localhost:${FrontendPort}" }
@@ -332,17 +350,17 @@ $feReady = Wait-ServiceReady -Urls $feUrls -Port $FrontendPort -TimeoutSeconds 2
 
 Write-Host ""
 if ($beReady -and $feReady) {
-    Write-Host "前后端已就绪！（旧窗口已自动关闭，当前仅保留最新 2 个日志窗）" -ForegroundColor Green
-    Write-Host "  本机访问：http://${ProbeHost}:${FrontendPort}" -ForegroundColor Cyan
+    Write-Host (T "前后端已就绪！（旧窗口已自动关闭，当前仅保留最新 2 个日志窗）" "Backend and frontend are ready!") -ForegroundColor Green
+    Write-Host ((T "  本机访问：" "  Local URL : ") + "http://${ProbeHost}:${FrontendPort}") -ForegroundColor Cyan
     if ($LanHost) {
-        Write-Host "  内网共享：http://${LanHost}:${FrontendPort}  (发给内网同事直接打开)" -ForegroundColor Green
-        Write-Host "  防火墙提示：内网正式共享推荐在 backend\.env 设置 APP_MODE=prod（仅需放行 1 个端口 $BackendPort）" -ForegroundColor DarkGray
+        Write-Host ((T "  内网共享：" "  LAN URL   : ") + "http://${LanHost}:${FrontendPort}") -ForegroundColor Green
+        Write-Host (T "  防火墙提示：内网正式共享推荐在 backend\.env 设置 APP_MODE=prod（仅需放行 1 个端口 $BackendPort）" "  Tip       : For LAN sharing, set APP_MODE=prod in backend\.env (single port $BackendPort)") -ForegroundColor DarkGray
     }
-    Write-Host "  后端文档：http://${ProbeHost}:${BackendPort}/docs" -ForegroundColor DarkCyan
-    Write-Host "  停止服务：双击 stop.bat（会自动关闭这两个日志窗口）" -ForegroundColor DarkGray
+    Write-Host ((T "  后端文档：" "  API Docs  : ") + "http://${ProbeHost}:${BackendPort}/docs") -ForegroundColor DarkCyan
+    Write-Host (T "  停止服务：双击 stop.bat（会自动关闭这两个日志窗口）" "  Stop      : Run stop.bat") -ForegroundColor DarkGray
     Start-Sleep -Milliseconds 2000
 } else {
-    if (-not $beReady) { Write-Host "[警告] 后端 $BackendPort 端口在 20 秒内未响应，请查看「RegWiki Backend :$BackendPort」窗口日志。" -ForegroundColor Red }
-    if (-not $feReady) { Write-Host "[警告] 前端 $FrontendPort 端口在 20 秒内未响应，请查看「RegWiki Frontend :$FrontendPort」窗口日志。" -ForegroundColor Red }
-    Read-Host "按回车键关闭此提示窗口"
+    if (-not $beReady) { Write-Host (T "[警告] 后端 $BackendPort 端口在 20 秒内未响应，请查看「RegWiki Backend :$BackendPort」窗口日志。" "[Warn] Backend port $BackendPort did not respond within 20s.") -ForegroundColor Red }
+    if (-not $feReady) { Write-Host (T "[警告] 前端 $FrontendPort 端口在 20 秒内未响应，请查看「RegWiki Frontend :$FrontendPort」窗口日志。" "[Warn] Frontend port $FrontendPort did not respond within 20s.") -ForegroundColor Red }
+    Read-Host (T "按回车键关闭此提示窗口" "Press Enter to close")
 }

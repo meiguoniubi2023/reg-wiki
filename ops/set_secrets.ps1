@@ -20,13 +20,13 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if ($Scope -eq "LocalMachine" -and -not $IsAdmin) {
-    Write-Host "[提权] 管理机器级 DPAPI 加密库及收紧 NTFS 权限需要管理员身份，正在请求 UAC 授权..." -ForegroundColor Yellow
+    Write-Host (T "[提权] 管理机器级 DPAPI 加密库及收紧 NTFS 权限需要管理员身份，正在请求 UAC 授权..." "[Elevate] Requesting Windows Administrator privileges to manage DPAPI vault & ACL...") -ForegroundColor Yellow
     try {
         Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @(
             "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Scope", $Scope
         ) | Out-Null
     } catch {
-        Write-Host "[取消] 未授予管理员权限，操作已取消。" -ForegroundColor Red
+        Write-Host (T "[取消] 未授予管理员权限，操作已取消。" "[Cancelled] Administrator privileges not granted.") -ForegroundColor Red
         exit 1
     }
     exit 0
@@ -121,7 +121,7 @@ function Read-VaultSecrets {
             }
         }
     } catch {
-        Write-Host "[警告] 读取现有 DPAPI 加密库失败（将按新库覆盖写入）：$($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host (T "[警告] 读取现有 DPAPI 加密库失败（将按新库覆盖写入）：$($_.Exception.Message)" "[Warn] Failed to read existing DPAPI vault (will overwrite): $($_.Exception.Message)") -ForegroundColor Yellow
     }
     return $map
 }
@@ -188,7 +188,7 @@ function Lock-SecretsDirectoryAcl {
         New-Item -ItemType Directory -Path $DirPath -Force | Out-Null
     }
     if (-not $IsAdmin) {
-        Write-Host "[提示] 当前非管理员身份，跳过收紧目录 NTFS 继承权限。" -ForegroundColor DarkGray
+        Write-Host (T "[提示] 当前非管理员身份，跳过收紧目录 NTFS 继承权限。" "[Hint] Non-admin session; skipping NTFS ACL tightening.") -ForegroundColor DarkGray
         return
     }
 
@@ -216,9 +216,9 @@ function Lock-SecretsDirectoryAcl {
 
     $proc = Start-Process -FilePath "icacls.exe" -ArgumentList $icaclsArgs -NoNewWindow -Wait -PassThru
     if ($proc.ExitCode -eq 0) {
-        Write-Host "[安全加固] 已收紧 $DirPath 目录 NTFS 权限：仅 SYSTEM 与 Administrators 可访问（普通 RDP 用户不可读）。" -ForegroundColor Green
+        Write-Host (T "[安全加固] 已收紧 $DirPath 目录 NTFS 权限：仅 SYSTEM 与 Administrators 可访问（普通 RDP 用户不可读）。" "[ACL] Locked $DirPath NTFS ACL: only SYSTEM and Administrators can read (blocked for standard RDP users).") -ForegroundColor Green
     } else {
-        Write-Host "[警告] icacls 收紧 $DirPath 权限返回退出码 $($proc.ExitCode)，请手工核查目录权限。" -ForegroundColor Yellow
+        Write-Host (T "[警告] icacls 收紧 $DirPath 权限返回退出码 $($proc.ExitCode)，请手工核查目录权限。" "[Warn] icacls returned exit code $($proc.ExitCode) for $DirPath; please verify ACL manually.") -ForegroundColor Yellow
     }
 }
 
@@ -235,7 +235,7 @@ function Find-ProjectPython {
 
 function Get-MaskedAccount {
     param([string]$Account)
-    if ([string]::IsNullOrWhiteSpace($Account)) { return "未配置" }
+    if ([string]::IsNullOrWhiteSpace($Account)) { return (T "未配置" "Not Set") }
     if ($Account.Length -le 3) { return ($Account.Substring(0, 1) + "***") }
     return ($Account.Substring(0, 3) + "***")
 }
@@ -247,10 +247,10 @@ function Get-SourceSummary {
         [string]$EnvName
     )
     $parts = @()
-    if ($VaultMap.ContainsKey($VaultKey)) { $parts += "DPAPI 加密库" }
-    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($EnvName, "Machine"))) { $parts += "系统环境变量(明文)" }
-    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($EnvName, "User"))) { $parts += "用户环境变量(明文)" }
-    if ($parts.Count -eq 0) { return "未配置" }
+    if ($VaultMap.ContainsKey($VaultKey)) { $parts += (T "DPAPI 加密库" "DPAPI Vault") }
+    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($EnvName, "Machine"))) { $parts += (T "系统环境变量(明文)" "Machine Env (Plaintext)") }
+    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($EnvName, "User"))) { $parts += (T "用户环境变量(明文)" "User Env (Plaintext)") }
+    if ($parts.Count -eq 0) { return (T "未配置" "Not Set") }
     return ($parts -join " + ")
 }
 
@@ -258,11 +258,11 @@ function Invoke-LiveProxyProbe {
     param([string]$ProxyUrl)
     $pyExe = Find-ProjectPython
     if (-not $pyExe) {
-        Write-Host "[跳过探活] 未找到项目 Python 运行时，跳过自动连通性测试。" -ForegroundColor Yellow
+        Write-Host (T "[跳过探活] 未找到项目 Python 运行时，跳过自动连通性测试。" "[Skip] Project Python runtime not found; skipping live proxy probe.") -ForegroundColor Yellow
         return
     }
     Write-Host ""
-    Write-Host "[代理探活] 正在通过显式代理执行 0-Token 连通性测试（绝不输出账号密码）..." -ForegroundColor Cyan
+    Write-Host (T "[代理探活] 正在通过显式代理执行 0-Token 连通性测试（绝不输出账号密码）..." "[Proxy Probe] Running 0-Token connectivity test via explicit proxy (no credentials printed)...") -ForegroundColor Cyan
 
     $prevPyPath = $env:PYTHONPATH
     $prevPyUtf8 = $env:PYTHONUTF8
@@ -271,7 +271,6 @@ function Invoke-LiveProxyProbe {
     $env:PYTHONUTF8 = "1"
     $ErrorActionPreference = "Continue"
     try {
-        # 直接调用模块 CLI（零引号、零多行传参，彻底避免 PowerShell 5.1 参数剥离双引号坑）
         $outLines = @(& $pyExe -m app.core.secret_vault --probe-proxy 2>&1)
         $status = $null
         $probeResult = ""
@@ -284,20 +283,20 @@ function Invoke-LiveProxyProbe {
             elseif ($s.StartsWith("HTTP_STATUS=")) { $status = [int]$s.Substring(12) }
             elseif ($s.StartsWith("PROBE_RESULT=")) { $probeResult = $s.Substring(13) }
         }
-        Write-Host "  代理网关：$summary" -ForegroundColor Gray
-        Write-Host "  目标接口：$target" -ForegroundColor Gray
+        Write-Host ((T "  代理网关：" "  Proxy  : ") + $summary) -ForegroundColor Gray
+        Write-Host ((T "  目标接口：" "  Target : ") + $target) -ForegroundColor Gray
         if ($null -ne $status) {
             if ($status -eq 407) {
-                Write-Host "  [失败] 代理返回 HTTP 407（代理账号或密码校验未通过，请重新运行本工具检查账号密码）。" -ForegroundColor Red
+                Write-Host (T "  [失败] 代理返回 HTTP 407（代理账号或密码校验未通过，请重新运行本工具检查账号密码）。" "  [FAIL] Proxy returned HTTP 407 (invalid proxy_user or proxy_password; re-run [1] to check).") -ForegroundColor Red
             } else {
-                Write-Host "  [通过] 代理鉴权成功并已连通模型网关！(HTTP $status · 0-Token 探测正常)" -ForegroundColor Green
+                Write-Host (T "  [通过] 代理鉴权成功并已连通模型网关！(HTTP $status · 0-Token 探测正常)" "  [PASS] Proxy auth succeeded and reached LLM gateway! (HTTP $status, 0-Token probe OK)") -ForegroundColor Green
             }
         } elseif ($probeResult -eq "PROXY_407") {
-            Write-Host "  [失败] 代理返回 HTTP 407（代理账号或密码校验未通过，请重新运行本工具检查账号密码）。" -ForegroundColor Red
+            Write-Host (T "  [失败] 代理返回 HTTP 407（代理账号或密码校验未通过，请重新运行本工具检查账号密码）。" "  [FAIL] Proxy returned HTTP 407 (invalid proxy_user or proxy_password; re-run [1] to check).") -ForegroundColor Red
         } elseif (-not [string]::IsNullOrWhiteSpace($probeResult)) {
-            Write-Host "  [异常] 未能连通目标网关（$probeResult），请核查代理地址端口及该账号是否具备外网出向权限。" -ForegroundColor Yellow
+            Write-Host (T "  [异常] 未能连通目标网关（$probeResult），请核查代理地址端口及该账号是否具备外网出向权限。" "  [WARN] Could not reach target gateway ($probeResult). Check proxy host:port and account outbound access.") -ForegroundColor Yellow
         } else {
-            Write-Host "  [异常] 探活脚本返回异常输出：" -ForegroundColor Yellow
+            Write-Host (T "  [异常] 探活脚本返回异常输出：" "  [WARN] Unexpected probe output:") -ForegroundColor Yellow
             foreach ($ln in $outLines) { Write-Host "    $ln" -ForegroundColor DarkYellow }
         }
     } finally {
@@ -308,148 +307,145 @@ function Invoke-LiveProxyProbe {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  RegWiki 加密凭据与显式代理配置 (Secrets & Proxy · DPAPI)" -ForegroundColor Cyan
+Write-Host (T "  RegWiki 加密凭据与显式代理配置 (Secrets & Proxy · DPAPI)" "  RegWiki Secrets & Outbound Proxy Setup (Windows DPAPI)") -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  加密存储文件 (Vault) : $SecretsFile" -ForegroundColor Gray
-Write-Host "  DPAPI 作用域 (Scope) : $Scope" -ForegroundColor Gray
+Write-Host ((T "  加密存储文件 : " "  Vault File  : ") + $SecretsFile) -ForegroundColor Gray
+Write-Host ((T "  DPAPI 作用域 : " "  DPAPI Scope : ") + $Scope) -ForegroundColor Gray
 
 $VaultMap = Read-VaultSecrets -Path $SecretsFile
 $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
 $CurrentProxyUrl = if ($EnvMap.ContainsKey("OUTBOUND_PROXY_URL")) { [string]$EnvMap["OUTBOUND_PROXY_URL"] } else { "" }
 
 Write-Host ""
-Write-Host "当前配置状态 (Current Status)：" -ForegroundColor White
-Write-Host "  1. 模型密钥 [ARK_API_KEY]        : $(Get-SourceSummary -VaultMap $VaultMap -VaultKey 'ark_api_key' -EnvName 'ARK_API_KEY')" -ForegroundColor DarkCyan
-Write-Host "  2. 管理后台口令 [ADMIN_PASSWORD] : $(Get-SourceSummary -VaultMap $VaultMap -VaultKey 'admin_password' -EnvName 'ADMIN_PASSWORD')" -ForegroundColor DarkCyan
-Write-Host "  3. 显式代理 [OUTBOUND_PROXY_URL] : $(if ($CurrentProxyUrl) { $CurrentProxyUrl } else { '未配置 (System/Direct)' })" -ForegroundColor DarkCyan
-Write-Host "  4. 代理认证账号 [proxy_user]     : $(if ($VaultMap.ContainsKey('proxy_user')) { (Get-MaskedAccount $VaultMap['proxy_user']) + ' (DPAPI)' } else { '未配置 (Not Set)' })" -ForegroundColor DarkCyan
-Write-Host "  5. 代理认证密码 [proxy_password] : $(if ($VaultMap.ContainsKey('proxy_password')) { '已配置 (DPAPI)' } else { '未配置 (Not Set)' })" -ForegroundColor DarkCyan
+Write-Host (T "当前配置状态：" "Current Status:") -ForegroundColor White
+Write-Host ("  1. ARK_API_KEY        : $(Get-SourceSummary -VaultMap $VaultMap -VaultKey 'ark_api_key' -EnvName 'ARK_API_KEY')") -ForegroundColor DarkCyan
+Write-Host ("  2. ADMIN_PASSWORD     : $(Get-SourceSummary -VaultMap $VaultMap -VaultKey 'admin_password' -EnvName 'ADMIN_PASSWORD')") -ForegroundColor DarkCyan
+Write-Host ("  3. OUTBOUND_PROXY_URL : $(if ($CurrentProxyUrl) { $CurrentProxyUrl } else { T '未配置 (System/Direct)' 'Not Set (System/Direct)' })") -ForegroundColor DarkCyan
+Write-Host ("  4. proxy_user         : $(if ($VaultMap.ContainsKey('proxy_user')) { (Get-MaskedAccount $VaultMap['proxy_user']) + ' (DPAPI)' } else { T '未配置' 'Not Set' })") -ForegroundColor DarkCyan
+Write-Host ("  5. proxy_password     : $(if ($VaultMap.ContainsKey('proxy_password')) { T '已配置 (DPAPI)' 'Configured (DPAPI)' } else { T '未配置' 'Not Set' })") -ForegroundColor DarkCyan
 Write-Host ""
-Write-Host "输入说明：直接回车 = 保持不变 (Enter=Keep)；输入 CLEAR = 清除；密码输入自动隐藏。" -ForegroundColor Yellow
+Write-Host (T "输入说明：直接回车 = 保持不变；输入 CLEAR = 清除；密码输入自动隐藏。" "Instructions: Press Enter = Keep unchanged | Type CLEAR = Remove | Passwords are hidden.") -ForegroundColor Yellow
 Write-Host ""
 
 $envChanged = $false
 $vaultChanged = $false
 
 # 1. ARK_API_KEY
-$secArk = Read-Host "请输入模型密钥 [ARK_API_KEY] (Enter=Keep, CLEAR=Remove)" -AsSecureString
+$secArk = Read-Host (T "请输入模型密钥 [ARK_API_KEY] (回车保持不变, CLEAR=清除)" "Enter [ARK_API_KEY] (Enter=Keep, CLEAR=Remove)") -AsSecureString
 $plainArk = (ConvertFrom-SecureStringPlain -Sec $secArk).Trim()
 if ($plainArk -eq "CLEAR") {
     $VaultMap.Remove("ark_api_key") | Out-Null
     $vaultChanged = $true
-    Write-Host "  -> 将从 DPAPI 加密库清除 ark_api_key" -ForegroundColor DarkYellow
+    Write-Host (T "  -> 将从 DPAPI 加密库清除 ark_api_key" "  -> Removed ark_api_key from DPAPI vault") -ForegroundColor DarkYellow
 } elseif (-not [string]::IsNullOrWhiteSpace($plainArk)) {
     $VaultMap["ark_api_key"] = $plainArk
     $vaultChanged = $true
-    Write-Host "  -> 已录入新的 ARK_API_KEY（将加密写入 DPAPI）" -ForegroundColor Green
+    Write-Host (T "  -> 已录入新的 ARK_API_KEY（将加密写入 DPAPI）" "  -> Stored new ARK_API_KEY (will be DPAPI-encrypted)") -ForegroundColor Green
 } elseif (-not $VaultMap.ContainsKey("ark_api_key")) {
-    # 若加密库尚未存，但环境变量里有明文，提示一键迁移
     $existingEnvArk = [Environment]::GetEnvironmentVariable("ARK_API_KEY", "Machine")
     if ([string]::IsNullOrWhiteSpace($existingEnvArk)) {
         $existingEnvArk = [Environment]::GetEnvironmentVariable("ARK_API_KEY", "User")
     }
     if (-not [string]::IsNullOrWhiteSpace($existingEnvArk)) {
-        $mig = (Read-Host "检测到环境变量中已有 ARK_API_KEY，是否直接迁入 DPAPI 加密库？[Y/n，默认 Y]").Trim()
+        $mig = (Read-Host (T "检测到环境变量中已有 ARK_API_KEY，是否直接迁入 DPAPI 加密库？[Y/n]" "Existing ARK_API_KEY found in env var. Migrate into DPAPI vault? [Y/n]")).Trim()
         if ([string]::IsNullOrWhiteSpace($mig) -or $mig -match "^[Yy]") {
             $VaultMap["ark_api_key"] = $existingEnvArk.Trim()
             $vaultChanged = $true
-            Write-Host "  -> 已将现有 ARK_API_KEY 迁入 DPAPI 加密库" -ForegroundColor Green
+            Write-Host (T "  -> 已将现有 ARK_API_KEY 迁入 DPAPI 加密库" "  -> Migrated existing ARK_API_KEY into DPAPI vault") -ForegroundColor Green
         }
     }
 }
 $plainArk = $null
 
 # 2. ADMIN_PASSWORD
-$secAdmin = Read-Host "请输入管理后台口令 [ADMIN_PASSWORD] (Enter=Keep, CLEAR=Remove)" -AsSecureString
+$secAdmin = Read-Host (T "请输入管理后台口令 [ADMIN_PASSWORD] (回车保持不变, CLEAR=清除)" "Enter [ADMIN_PASSWORD] (Enter=Keep, CLEAR=Remove)") -AsSecureString
 $plainAdmin = (ConvertFrom-SecureStringPlain -Sec $secAdmin).Trim()
 if ($plainAdmin -eq "CLEAR") {
     $VaultMap.Remove("admin_password") | Out-Null
     $vaultChanged = $true
-    Write-Host "  -> 将从 DPAPI 加密库清除 admin_password" -ForegroundColor DarkYellow
+    Write-Host (T "  -> 将从 DPAPI 加密库清除 admin_password" "  -> Removed admin_password from DPAPI vault") -ForegroundColor DarkYellow
 } elseif (-not [string]::IsNullOrWhiteSpace($plainAdmin)) {
     $VaultMap["admin_password"] = $plainAdmin
     $vaultChanged = $true
-    Write-Host "  -> 已录入新的 ADMIN_PASSWORD（将加密写入 DPAPI）" -ForegroundColor Green
+    Write-Host (T "  -> 已录入新的 ADMIN_PASSWORD（将加密写入 DPAPI）" "  -> Stored new ADMIN_PASSWORD (will be DPAPI-encrypted)") -ForegroundColor Green
 } elseif (-not $VaultMap.ContainsKey("admin_password")) {
     $existingEnvPwd = [Environment]::GetEnvironmentVariable("ADMIN_PASSWORD", "Machine")
     if ([string]::IsNullOrWhiteSpace($existingEnvPwd)) {
         $existingEnvPwd = [Environment]::GetEnvironmentVariable("ADMIN_PASSWORD", "User")
     }
     if (-not [string]::IsNullOrWhiteSpace($existingEnvPwd)) {
-        $mig = (Read-Host "检测到环境变量中已有 ADMIN_PASSWORD，是否直接迁入 DPAPI 加密库？[Y/n，默认 Y]").Trim()
+        $mig = (Read-Host (T "检测到环境变量中已有 ADMIN_PASSWORD，是否直接迁入 DPAPI 加密库？[Y/n]" "Existing ADMIN_PASSWORD found in env var. Migrate into DPAPI vault? [Y/n]")).Trim()
         if ([string]::IsNullOrWhiteSpace($mig) -or $mig -match "^[Yy]") {
             $VaultMap["admin_password"] = $existingEnvPwd.Trim()
             $vaultChanged = $true
-            Write-Host "  -> 已将现有 ADMIN_PASSWORD 迁入 DPAPI 加密库" -ForegroundColor Green
+            Write-Host (T "  -> 已将现有 ADMIN_PASSWORD 迁入 DPAPI 加密库" "  -> Migrated existing ADMIN_PASSWORD into DPAPI vault") -ForegroundColor Green
         }
     }
 }
 $plainAdmin = $null
 
-# 3. OUTBOUND_PROXY_URL（仅 host:port，写入 backend\.env）
+# 3. OUTBOUND_PROXY_URL
 $proxyPromptDefault = if ($CurrentProxyUrl) { "Current: $CurrentProxyUrl" } else { "e.g. http://proxy.corp.local:8080" }
-$inputProxy = (Read-Host "请输入显式代理地址 [OUTBOUND_PROXY_URL] ($proxyPromptDefault; Enter=Keep, CLEAR=Remove)").Trim()
+$inputProxy = (Read-Host (T "请输入显式代理地址 [OUTBOUND_PROXY_URL] ($proxyPromptDefault; 回车保持不变, CLEAR=清除)" "Enter [OUTBOUND_PROXY_URL] ($proxyPromptDefault; Enter=Keep, CLEAR=Remove)")).Trim()
 $FinalProxyUrl = $CurrentProxyUrl
 if ($inputProxy -eq "CLEAR") {
     $FinalProxyUrl = ""
     Upsert-BackendEnvKeys -EnvPath $BackendEnvPath -Updates @{ "OUTBOUND_PROXY_URL" = "" }
     $envChanged = $true
-    Write-Host "  -> 已清空 backend\.env 中的 OUTBOUND_PROXY_URL" -ForegroundColor DarkYellow
+    Write-Host (T "  -> 已清空 backend\.env 中的 OUTBOUND_PROXY_URL" "  -> Cleared OUTBOUND_PROXY_URL in backend\.env") -ForegroundColor DarkYellow
 } elseif (-not [string]::IsNullOrWhiteSpace($inputProxy)) {
     $norm = Normalize-ProxyHostUrl -RawUrl $inputProxy
     if (-not $norm.Valid -or [string]::IsNullOrWhiteSpace($norm.Normalized)) {
-        Write-Host "[错误] 代理地址格式无效：$inputProxy（请使用 http://host:port 格式）" -ForegroundColor Red
+        Write-Host (T "[错误] 代理地址格式无效：$inputProxy（请使用 http://host:port 格式）" "[Error] Invalid proxy URL: $inputProxy (expected http://host:port)") -ForegroundColor Red
         exit 1
     }
     if ($norm.HadUserInfo) {
-        Write-Host "  [安全提示] 已自动剥离代理地址中的账号密码，仅将 host:port 写入 .env；账号密码请在下方录入 DPAPI 加密库。" -ForegroundColor Yellow
+        Write-Host (T "  [安全提示] 已自动剥离代理地址中的账号密码，仅将 host:port 写入 .env；账号密码请在下方录入 DPAPI 加密库。" "  [Security] Stripped credentials from proxy URL before saving to .env; enter proxy_user/proxy_password below for DPAPI.") -ForegroundColor Yellow
     }
     $FinalProxyUrl = $norm.Normalized
     Upsert-BackendEnvKeys -EnvPath $BackendEnvPath -Updates @{ "OUTBOUND_PROXY_URL" = $FinalProxyUrl }
     $envChanged = $true
-    Write-Host "  -> 已写入无密码代理地址：OUTBOUND_PROXY_URL=$FinalProxyUrl" -ForegroundColor Green
+    Write-Host (T "  -> 已写入无密码代理地址：OUTBOUND_PROXY_URL=$FinalProxyUrl" "  -> Saved host-only proxy URL: OUTBOUND_PROXY_URL=$FinalProxyUrl") -ForegroundColor Green
 }
 
-# 4 & 5. 代理认证公共账号与密码（写入 DPAPI）
+# 4 & 5. proxy_user & proxy_password
 if (-not [string]::IsNullOrWhiteSpace($FinalProxyUrl) -or $VaultMap.ContainsKey("proxy_user") -or $VaultMap.ContainsKey("proxy_password")) {
     Write-Host ""
-    Write-Host "[公共代理账号配置] 强烈建议使用已开通外网权限的公共服务账号（避免绑定个人账号离职/改密影响服务）。" -ForegroundColor Cyan
-    $inputProxyUser = (Read-Host "请输入出向代理认证账号 [proxy_user] (Enter=Keep, CLEAR=Remove)").Trim()
+    Write-Host (T "[公共代理账号配置] 强烈建议使用已开通外网权限的公共服务账号（避免绑定个人账号离职/改密影响服务）。" "[Proxy Account] Recommend using a shared service account with outbound access rather than a personal account.") -ForegroundColor Cyan
+    $inputProxyUser = (Read-Host (T "请输入出向代理认证账号 [proxy_user] (回车保持不变, CLEAR=清除)" "Enter [proxy_user] (Enter=Keep, CLEAR=Remove)")).Trim()
     if ($inputProxyUser -eq "CLEAR") {
         $VaultMap.Remove("proxy_user") | Out-Null
         $vaultChanged = $true
-        Write-Host "  -> 将从 DPAPI 加密库清除 proxy_user" -ForegroundColor DarkYellow
+        Write-Host (T "  -> 将从 DPAPI 加密库清除 proxy_user" "  -> Removed proxy_user from DPAPI vault") -ForegroundColor DarkYellow
     } elseif (-not [string]::IsNullOrWhiteSpace($inputProxyUser)) {
         $VaultMap["proxy_user"] = $inputProxyUser
         $vaultChanged = $true
-        Write-Host "  -> 已录入 proxy_user（将加密写入 DPAPI）" -ForegroundColor Green
+        Write-Host (T "  -> 已录入 proxy_user（将加密写入 DPAPI）" "  -> Stored proxy_user (will be DPAPI-encrypted)") -ForegroundColor Green
     }
 
-    $secProxyPwd = Read-Host "请输入出向代理认证密码 [proxy_password] (Enter=Keep, CLEAR=Remove)" -AsSecureString
+    $secProxyPwd = Read-Host (T "请输入出向代理认证密码 [proxy_password] (回车保持不变, CLEAR=清除)" "Enter [proxy_password] (Enter=Keep, CLEAR=Remove)") -AsSecureString
     $plainProxyPwd = (ConvertFrom-SecureStringPlain -Sec $secProxyPwd).Trim()
     if ($plainProxyPwd -eq "CLEAR") {
         $VaultMap.Remove("proxy_password") | Out-Null
         $vaultChanged = $true
-        Write-Host "  -> 将从 DPAPI 加密库清除 proxy_password" -ForegroundColor DarkYellow
+        Write-Host (T "  -> 将从 DPAPI 加密库清除 proxy_password" "  -> Removed proxy_password from DPAPI vault") -ForegroundColor DarkYellow
     } elseif (-not [string]::IsNullOrWhiteSpace($plainProxyPwd)) {
         $VaultMap["proxy_password"] = $plainProxyPwd
         $vaultChanged = $true
-        Write-Host "  -> 已录入 proxy_password（将加密写入 DPAPI，特殊字符运行时自动 URL 编码）" -ForegroundColor Green
+        Write-Host (T "  -> 已录入 proxy_password（将加密写入 DPAPI，特殊字符运行时自动 URL 编码）" "  -> Stored proxy_password (DPAPI-encrypted; special chars auto URL-encoded at runtime)") -ForegroundColor Green
     }
     $plainProxyPwd = $null
 }
 
-# 写入加密库并加固目录 NTFS 权限
 if ($vaultChanged -or -not (Test-Path -LiteralPath $SecretsFile)) {
     Write-VaultSecrets -Path $SecretsFile -SecretsMap $VaultMap -TargetScope $Scope
     Write-Host ""
-    Write-Host "[已保存] Windows DPAPI 加密库已更新：$SecretsFile" -ForegroundColor Green
+    Write-Host (T "[已保存] Windows DPAPI 加密库已更新：$SecretsFile" "[Saved] Windows DPAPI vault updated: $SecretsFile") -ForegroundColor Green
 }
 if (Test-Path -LiteralPath $SecretsDir) {
     Lock-SecretsDirectoryAcl -DirPath $SecretsDir -TargetScope $Scope
 }
 
-# 6. 检测并一键清理明文环境变量（防普通 RDP 用户通过 cmd -> set 看到密钥）
 $plainEnvTargets = @()
 if ($VaultMap.ContainsKey("ark_api_key")) {
     if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable("ARK_API_KEY", "Machine"))) {
@@ -470,29 +466,28 @@ if ($VaultMap.ContainsKey("admin_password")) {
 
 if ($plainEnvTargets.Count -gt 0) {
     Write-Host ""
-    Write-Host "[安全提醒] 检测到以下明文环境变量仍存在于系统中（公用电脑上任意 RDP 用户运行 set 命令均可看到）：" -ForegroundColor Yellow
+    Write-Host (T "[安全提醒] 检测到以下明文环境变量仍存在于系统中（公用电脑上任意 RDP 用户运行 set 命令均可看到）：" "[Security] Plaintext environment variables still exist (visible to any RDP user via 'set'):") -ForegroundColor Yellow
     foreach ($item in $plainEnvTargets) {
         Write-Host "  - $($item.Name) ($($item.Scope))" -ForegroundColor Yellow
     }
-    Write-Host "  由于对应密钥均已安全写入 DPAPI 加密库，强烈建议立即清理这些明文环境变量！" -ForegroundColor Gray
-    $cleanChoice = (Read-Host "是否立即删除上述明文环境变量 (Clean Plaintext Env Vars)? [Y/n]").Trim()
+    Write-Host (T "  由于对应密钥均已安全写入 DPAPI 加密库，强烈建议立即清理这些明文环境变量！" "  Since these secrets are now stored in DPAPI vault, removing the plaintext env vars is strongly recommended.") -ForegroundColor Gray
+    $cleanChoice = (Read-Host (T "是否立即删除上述明文环境变量？[Y/n]" "Delete the plaintext env vars listed above now? [Y/n]")).Trim()
     if ([string]::IsNullOrWhiteSpace($cleanChoice) -or $cleanChoice -match "^[Yy]") {
         foreach ($item in $plainEnvTargets) {
             if ($item.Scope -eq "Machine" -and -not $IsAdmin) {
-                Write-Host "  [跳过] 删除系统级 $($item.Name) 需要管理员权限。" -ForegroundColor Yellow
+                Write-Host (T "  [跳过] 删除系统级 $($item.Name) 需要管理员权限。" "  [Skip] Admin privileges required to delete Machine env $($item.Name).") -ForegroundColor Yellow
                 continue
             }
             [Environment]::SetEnvironmentVariable($item.Name, $null, $item.Scope)
-            Write-Host "  [已清理] 已删除 $($item.Scope) 明文环境变量 $($item.Name)" -ForegroundColor Green
+            Write-Host (T "  [已清理] 已删除 $($item.Scope) 明文环境变量 $($item.Name)" "  [Cleaned] Deleted $($item.Scope) env var $($item.Name)") -ForegroundColor Green
         }
-        Write-Host "  提示：重新打开 cmd 运行 set 将不再看到任何密钥明文。" -ForegroundColor Cyan
+        Write-Host (T "  提示：重新打开 cmd 运行 set 将不再看到任何密钥明文。" "  Tip: Open a new cmd window and run 'set' to verify zero plaintext secrets remain.") -ForegroundColor Cyan
     }
 }
 
-# 7. 可选：立即执行 0-Token 代理连通性探活
 if (-not [string]::IsNullOrWhiteSpace($FinalProxyUrl)) {
     Write-Host ""
-    $probeChoice = (Read-Host "是否立即执行 0-Token 代理连通性实测 (Test Proxy Now)? [Y/n]").Trim()
+    $probeChoice = (Read-Host (T "是否立即执行 0-Token 代理连通性实测？[Y/n]" "Run 0-Token proxy connectivity test now? [Y/n]")).Trim()
     if ([string]::IsNullOrWhiteSpace($probeChoice) -or $probeChoice -match "^[Yy]") {
         Invoke-LiveProxyProbe -ProxyUrl $FinalProxyUrl
     }
@@ -500,7 +495,7 @@ if (-not [string]::IsNullOrWhiteSpace($FinalProxyUrl)) {
 
 Write-Host ""
 if ($envChanged) {
-    Write-Host "[生效说明] 已修改 backend\.env 中的 OUTBOUND_PROXY_URL：如后台服务正在运行，请运行 ops\restart_service.bat 热重启服务生效。" -ForegroundColor Cyan
+    Write-Host (T "[生效说明] 已修改 backend\.env 中的 OUTBOUND_PROXY_URL：如后台服务正在运行，请运行 ops\restart_service.bat 热重启服务生效。" "[Note] OUTBOUND_PROXY_URL updated in backend\.env. Run [3] or ops\restart_service.bat to apply.") -ForegroundColor Cyan
 } else {
-    Write-Host "[生效说明] DPAPI 加密库凭据支持自动热感知，新请求将自动读取最新密钥/代理凭据（若刚清理了系统环境变量，建议热重启一次服务释放旧进程环境）。" -ForegroundColor Cyan
+    Write-Host (T "[生效说明] DPAPI 加密库凭据支持自动热感知，新请求将自动读取最新密钥/代理凭据。" "[Note] DPAPI vault secrets auto-reload on next request (no restart required).") -ForegroundColor Cyan
 }

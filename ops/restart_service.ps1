@@ -1,5 +1,4 @@
-﻿# RegWiki 普通用户免管理员热重启后台服务脚本（通过 .run\restart.flag 通知守护进程重启 uvicorn 加载新代码）
-# 说明：无需 UAC 管理员权限，适合管理员首次安装完后台服务后，普通用户日常更新代码后一键重启生效
+﻿# RegWiki 热重启后台服务脚本（通过 .run\restart.flag 通知守护进程重启 uvicorn 加载新代码）
 $ErrorActionPreference = "Stop"
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -26,12 +25,12 @@ function Read-PidFile {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  RegWiki 后台服务免管理员热重启（加载新版本代码）" -ForegroundColor Cyan
+Write-Host (T "  RegWiki 后台服务热重启（加载新版本代码 / .env 配置）" "  RegWiki Background Service Hot-Restart (Apply Code/.env)") -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 if (-not (Test-Path -LiteralPath $RunDir)) {
-    Write-Host "[错误] 未找到 .run 目录：后台自启服务似乎尚未安装或未运行。" -ForegroundColor Red
-    Write-Host "  提示：如果是手动双击 start.bat 运行，请直接重新双击 start.bat 即可。" -ForegroundColor Yellow
+    Write-Host (T "[错误] 未找到 .run 目录：后台自启服务似乎尚未安装或未运行。" "[Error] .run folder not found: background service is not installed or not running.") -ForegroundColor Red
+    Write-Host (T "  提示：如果是手动双击 start.bat 运行，请直接重新双击 start.bat 即可。" "  Hint: If started via start.bat, simply run start.bat again.") -ForegroundColor Yellow
     exit 1
 }
 
@@ -42,24 +41,23 @@ if ($supPid -gt 0) {
     if ($supProc) { $supAlive = $true }
 }
 if (-not $supAlive) {
-    Write-Host "[错误] 未检测到正在运行的后台守护进程 (service_supervisor.pid=$supPid)。" -ForegroundColor Red
-    Write-Host "  请确认管理员已通过 ops\manage.bat 安装并启动后台服务，或改用 start.bat 启动。" -ForegroundColor Yellow
+    Write-Host (T "[错误] 未检测到正在运行的后台守护进程 (service_supervisor.pid=$supPid)。" "[Error] Background supervisor process is not running (service_supervisor.pid=$supPid).") -ForegroundColor Red
+    Write-Host (T "  请确认已通过 ops\manage.bat 选 [2] 安装并启动后台服务，或改用 start.bat 启动。" "  Hint: Run ops\manage.bat -> [2] to install/start the service, or use start.bat.") -ForegroundColor Yellow
     exit 1
 }
 
 $oldChildPid = Read-PidFile -Path $ChildPidFile
 $BackendPort = Read-BackendPort -EnvPath $BackendEnvPath
 
-Write-Host "[1/3] 检测到守护进程存活 (SupervisorPID=$supPid, 当前 uvicorn PID=$oldChildPid)" -ForegroundColor Gray
+Write-Host (T "[1/3] 检测到守护进程存活 (SupervisorPID=$supPid, 当前 uvicorn PID=$oldChildPid)" "[1/3] Supervisor alive (SupervisorPID=$supPid, current uvicorn PID=$oldChildPid)") -ForegroundColor Gray
 try {
     $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     Set-Content -LiteralPath $RestartFlag -Value "restart_requested_at=$stamp by=$env:USERNAME" -Encoding UTF8
 } catch {
-    Write-Host "[错误] 无法写入重启触发文件 $RestartFlag ：$($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "  请确认当前账号对部署目录及 .run 目录具有写入权限。" -ForegroundColor Yellow
+    Write-Host (T "[错误] 无法写入重启触发文件 $RestartFlag ：$($_.Exception.Message)" "[Error] Failed to write restart flag ${RestartFlag}: $($_.Exception.Message)") -ForegroundColor Red
     exit 1
 }
-Write-Host "[2/3] 已发送热重启信号 (.run\restart.flag)，等待后台守护进程重启 uvicorn..." -ForegroundColor Cyan
+Write-Host (T "[2/3] 已发送热重启信号 (.run\restart.flag)，等待后台守护进程重启 uvicorn..." "[2/3] Restart signal sent (.run\restart.flag); waiting for supervisor to restart uvicorn...") -ForegroundColor Cyan
 
 $newChildPid = 0
 $flagConsumed = $false
@@ -76,12 +74,11 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 if (-not $flagConsumed) {
-    Write-Host "[警告] 15 秒内守护进程未消费重启信号。" -ForegroundColor Red
-    Write-Host "  可能原因：后台正在运行旧版 ops\service_runner.ps1（尚未支持热重启信号），请让管理员重跑一次 ops\manage.bat 更新守护进程。" -ForegroundColor Yellow
+    Write-Host (T "[警告] 15 秒内守护进程未消费重启信号，请通过 ops\manage.bat 选 [2] 重装服务。" "[Warn] Restart flag not consumed within 15s. Please run ops\manage.bat -> [2] to reinstall.") -ForegroundColor Red
     exit 1
 }
 
-Write-Host "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活端口 $BackendPort..." -ForegroundColor Cyan
+Write-Host (T "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活端口 $BackendPort..." "[3/3] New uvicorn started (PID: $oldChildPid -> $newChildPid); probing port $BackendPort...") -ForegroundColor Cyan
 
 $ready = $false
 for ($i = 0; $i -lt 30; $i++) {
@@ -99,10 +96,10 @@ for ($i = 0; $i -lt 30; $i++) {
 
 Write-Host ""
 if ($ready) {
-    Write-Host "RegWiki 后台服务热重启成功！新版本代码已生效。" -ForegroundColor Green
-    Write-Host "  进程切换：PID $oldChildPid -> PID $newChildPid" -ForegroundColor DarkCyan
-    Write-Host "  本机地址：http://127.0.0.1:$BackendPort" -ForegroundColor Cyan
+    Write-Host (T "RegWiki 后台服务热重启成功！新版本代码已生效。" "RegWiki background service hot-restarted successfully!") -ForegroundColor Green
+    Write-Host ((T "  进程切换：" "  PID Switch: ") + "PID $oldChildPid -> PID $newChildPid") -ForegroundColor DarkCyan
+    Write-Host ((T "  本机地址：" "  Local URL : ") + "http://127.0.0.1:$BackendPort") -ForegroundColor Cyan
 } else {
-    Write-Host "[警告] 服务在 15 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" -ForegroundColor Red
+    Write-Host (T "[警告] 服务在 15 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" "[Warn] Service did not return HTTP 200 within 15s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
     exit 1
 }

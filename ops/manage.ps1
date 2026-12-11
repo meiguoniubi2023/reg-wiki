@@ -1,4 +1,5 @@
 ﻿# RegWiki Windows 运维控制台（由 ops/manage.bat 自动以管理员权限 + Bypass 策略拉起）
+# 自动适配中/英文 Windows：中文系统显示中文，英文/欧洲系统自动显示纯英文（彻底杜绝 cmd/conhost 问号乱码）
 $ErrorActionPreference = "Continue"
 
 $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -11,14 +12,14 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if (-not $IsAdmin) {
-    Write-Host "[提权 / Elevate] 正在请求 Windows 管理员权限..." -ForegroundColor Yellow
+    Write-Host (T "[提权] 正在请求 Windows 管理员权限..." "[Elevate] Requesting Windows Administrator privileges...") -ForegroundColor Yellow
     try {
         Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @(
             "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`""
         ) | Out-Null
     } catch {
-        Write-Host "[取消 / Cancelled] 未授予管理员权限，操作已取消。" -ForegroundColor Red
-        Read-Host "按回车键退出 (Press Enter to exit)"
+        Write-Host (T "[取消] 未授予管理员权限，操作已取消。" "[Cancelled] Administrator privileges not granted.") -ForegroundColor Red
+        Read-Host (T "按回车键退出" "Press Enter to exit")
     }
     exit 0
 }
@@ -28,12 +29,12 @@ $Host.UI.RawUI.WindowTitle = "RegWiki Ops Console (Admin)"
 function Get-TaskStatusLabel {
     param([string]$TaskName)
     $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if (-not $t) { return "未安装 (Not Installed)" }
+    if (-not $t) { return (T "未安装" "Not Installed") }
     switch ([string]$t.State) {
-        "Running"  { return "已安装 · 运行中 (Running)" }
-        "Ready"    { return "已安装 · 已就绪 (Ready)" }
-        "Disabled" { return "已禁用 (Disabled)" }
-        default    { return "已安装 ($($t.State))" }
+        "Running"  { return (T "已安装 · 运行中" "Installed (Running)") }
+        "Ready"    { return (T "已安装 · 已就绪" "Installed (Ready)") }
+        "Disabled" { return (T "已禁用" "Disabled") }
+        default    { return (T "已安装 ($($t.State))" "Installed ($($t.State))") }
     }
 }
 
@@ -59,12 +60,12 @@ function Get-SecretStateLabel {
     $hasUser = -not [string]::IsNullOrWhiteSpace($u)
 
     if ($inVault -and ($hasMachine -or $hasUser)) {
-        return "已配置 (DPAPI + 明文环境变量，建议选 [1] 清理明文)"
+        return (T "已配置 (DPAPI + 明文环境变量，建议选 [1] 清理明文)" "Configured (DPAPI + Plaintext Env - run [1] to clean env)")
     }
-    if ($inVault) { return "已配置 (DPAPI 加密库 · set 不可见)" }
-    if ($hasMachine) { return "已配置 (系统明文 · 建议选 [1] 迁入 DPAPI)" }
-    if ($hasUser) { return "已配置 (用户明文 · 建议选 [1] 迁入 DPAPI)" }
-    return "未配置 (Not Set)"
+    if ($inVault) { return (T "已配置 (DPAPI 加密库 · set 不可见)" "Configured (DPAPI Vault - hidden from 'set')") }
+    if ($hasMachine) { return (T "已配置 (系统明文 · 建议选 [1] 迁入 DPAPI)" "Configured (Machine Env - run [1] to move to DPAPI)") }
+    if ($hasUser) { return (T "已配置 (用户明文 · 建议选 [1] 迁入 DPAPI)" "Configured (User Env - run [1] to move to DPAPI)") }
+    return (T "未配置" "Not Set")
 }
 
 function Invoke-OpsScript {
@@ -74,7 +75,7 @@ function Invoke-OpsScript {
     )
     $target = Join-Path $OpsDir $ScriptName
     if (-not (Test-Path -LiteralPath $target)) {
-        Write-Host "[错误 / Error] 未找到脚本：$target" -ForegroundColor Red
+        Write-Host (T "[错误] 未找到脚本：$target" "[Error] Script not found: $target") -ForegroundColor Red
         return
     }
     Write-Host ""
@@ -82,7 +83,7 @@ function Invoke-OpsScript {
     try {
         & $target @ScriptParams
     } catch {
-        Write-Host "[执行异常 / Error] $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host (T "[执行异常] $($_.Exception.Message)" "[Error] $($_.Exception.Message)") -ForegroundColor Red
     }
     Write-Host "------------------------------------------------------------" -ForegroundColor DarkGray
 }
@@ -90,15 +91,15 @@ function Invoke-OpsScript {
 function Invoke-BackupMenu {
     $bakTask = Get-ScheduledTask -TaskName "RegWiki-DailyBackup" -ErrorAction SilentlyContinue
     $toggleText = if ($bakTask) {
-        "关闭每日 02:00 自动备份任务 (Disable Daily Backup Task · 保留已有备份包)"
+        T "关闭每日 02:00 自动备份任务（保留已有备份包）" "Disable daily 02:00 auto-backup task (keeps existing zips)"
     } else {
-        "开启每日 02:00 自动备份任务 (Enable Daily 02:00 Backup Task · 保留 14 天)"
+        T "开启每日 02:00 自动备份任务（保留 14 天）" "Enable daily 02:00 auto-backup task (keeps 14 days)"
     }
     Write-Host ""
-    Write-Host "  [1] 立即手动备份一次 vault 知识库 (Backup Now)"
+    Write-Host ("  [1] " + (T "立即手动备份一次 vault 知识库" "Backup vault now"))
     Write-Host "  [2] $toggleText"
-    Write-Host "  [0] 返回主菜单 (Back)"
-    $sub = (Read-Host "请选择备份操作 [0-2]").Trim()
+    Write-Host ("  [0] " + (T "返回主菜单" "Back to main menu"))
+    $sub = (Read-Host (T "请选择备份操作 [0-2]" "Select backup action [0-2]")).Trim()
     switch ($sub) {
         "1" { Invoke-OpsScript -ScriptName "backup_vault.ps1" }
         "2" {
@@ -107,7 +108,7 @@ function Invoke-BackupMenu {
                 Write-Host "------------------------------------------------------------" -ForegroundColor DarkGray
                 Stop-ScheduledTask -TaskName "RegWiki-DailyBackup" -ErrorAction SilentlyContinue
                 Unregister-ScheduledTask -TaskName "RegWiki-DailyBackup" -Confirm:$false -ErrorAction SilentlyContinue
-                Write-Host "[已卸载 / Removed] 每日自动备份任务 RegWiki-DailyBackup 已关闭（已有 backups\ 压缩包完整保留）。" -ForegroundColor Yellow
+                Write-Host (T "[已卸载] 每日自动备份任务 RegWiki-DailyBackup 已关闭（已有 backups\ 压缩包完整保留）。" "[Removed] Daily backup task RegWiki-DailyBackup disabled (existing zips kept).") -ForegroundColor Yellow
                 Write-Host "------------------------------------------------------------" -ForegroundColor DarkGray
             } else {
                 Invoke-OpsScript -ScriptName "install_backup_task.ps1"
@@ -118,6 +119,8 @@ function Invoke-BackupMenu {
 
 while ($true) {
     Clear-Host
+    $srvTask = Get-ScheduledTask -TaskName "RegWiki-Server" -ErrorAction SilentlyContinue
+    $bakTask = Get-ScheduledTask -TaskName "RegWiki-DailyBackup" -ErrorAction SilentlyContinue
     $srvStatus = Get-TaskStatusLabel -TaskName "RegWiki-Server"
     $srvUser = Get-TaskPrincipalLabel -TaskName "RegWiki-Server"
     $bakStatus = Get-TaskStatusLabel -TaskName "RegWiki-DailyBackup"
@@ -133,59 +136,59 @@ while ($true) {
         }
         "$proxyUrl ($authTag)"
     } else {
-        "未启用显式代理 (System/Direct)"
+        T "未启用显式代理 (System/Direct)" "Disabled (System/Direct)"
     }
 
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "       RegWiki 企业法规知识库 · Windows 运维控制台 (Admin)   " -ForegroundColor Cyan
+    Write-Host (T "       RegWiki 企业法规知识库 · Windows 运维控制台 (Admin)   " "           RegWiki Enterprise Ops Console (Admin)           ") -ForegroundColor Cyan
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "  项目目录 (Dir)    : $RootDir" -ForegroundColor Gray
-    Write-Host "  后台服务 (Service): $srvStatus  (身份: $srvUser)" -ForegroundColor $(if ($srvStatus -like "已安装*") { "Green" } else { "Yellow" })
-    Write-Host "  定时备份 (Backup) : $bakStatus" -ForegroundColor $(if ($bakStatus -like "已安装*") { "Green" } else { "Yellow" })
-    Write-Host "  模型密钥 (ARK_KEY): $arkState" -ForegroundColor DarkCyan
-    Write-Host "  后台口令 (ADMIN)  : $pwdState" -ForegroundColor DarkCyan
-    Write-Host "  出向代理 (PROXY)  : $proxyState" -ForegroundColor DarkCyan
+    Write-Host ((T "  项目目录 : " "  Project Dir : ") + $RootDir) -ForegroundColor Gray
+    Write-Host ((T "  后台服务 : " "  Service     : ") + "$srvStatus  ($srvUser)") -ForegroundColor $(if ($srvTask) { "Green" } else { "Yellow" })
+    Write-Host ((T "  定时备份 : " "  DailyBackup : ") + $bakStatus) -ForegroundColor $(if ($bakTask) { "Green" } else { "Yellow" })
+    Write-Host ((T "  模型密钥 : " "  ARK_API_KEY : ") + $arkState) -ForegroundColor DarkCyan
+    Write-Host ((T "  后台口令 : " "  ADMIN_PWD   : ") + $pwdState) -ForegroundColor DarkCyan
+    Write-Host ((T "  出向代理 : " "  OUT_PROXY   : ") + $proxyState) -ForegroundColor DarkCyan
     Write-Host "------------------------------------------------------------" -ForegroundColor DarkGray
-    Write-Host "  [1] 配置加密凭据与显式代理 (Secrets & Proxy / DPAPI / 代理实测)"
-    Write-Host "  [2] 安装 / 重装后台开机自启服务 (Install Service · SYSTEM 模式)"
-    Write-Host "  [3] 热重启后台服务 · 加载新代码或 .env 配置 (Hot Restart)"
-    Write-Host "  [4] 卸载后台常驻服务 (Uninstall Service · 可选清理防火墙)"
-    Write-Host "  [5] 知识库备份管理 · 手动备份 / 开关每日 02:00 自动备份 (Backup)"
-    Write-Host "  [0] 退出控制台 (Exit)"
+    Write-Host ("  [1] " + (T "配置加密凭据与显式代理（DPAPI / 清理明文变量 / 代理实测）" "Configure Secrets & Outbound Proxy (DPAPI / Clean Env / Probe)"))
+    Write-Host ("  [2] " + (T "安装 / 重装后台开机自启服务（SYSTEM 静默常驻模式）" "Install / Reinstall Background Service (SYSTEM Auto-Start)"))
+    Write-Host ("  [3] " + (T "热重启后台服务（加载新代码或 .env 配置）" "Hot-Restart Background Service (Apply Code / .env Changes)"))
+    Write-Host ("  [4] " + (T "卸载后台常驻服务（可选同步清理防火墙规则）" "Uninstall Background Service (Optional Firewall Cleanup)"))
+    Write-Host ("  [5] " + (T "知识库备份管理（手动备份 / 开关每日 02:00 自动备份）" "Vault Backup (Backup Now / Toggle Daily 02:00 Task)"))
+    Write-Host ("  [0] " + (T "退出控制台" "Exit Console"))
     Write-Host "============================================================" -ForegroundColor Cyan
 
-    $choice = (Read-Host "请输入操作编号 [0-5]").Trim()
+    $choice = (Read-Host (T "请输入操作编号 [0-5]" "Enter option [0-5]")).Trim()
     switch ($choice) {
         "1" {
             Invoke-OpsScript -ScriptName "set_secrets.ps1"
-            Read-Host "`n操作完成，按回车键返回菜单 (Press Enter)"
+            Read-Host ("`n" + (T "操作完成，按回车键返回菜单" "Done. Press Enter to return to menu"))
         }
         "2" {
             Invoke-OpsScript -ScriptName "install_service.ps1"
-            Read-Host "`n操作完成，按回车键返回菜单 (Press Enter)"
+            Read-Host ("`n" + (T "操作完成，按回车键返回菜单" "Done. Press Enter to return to menu"))
         }
         "3" {
             Invoke-OpsScript -ScriptName "restart_service.ps1"
-            Read-Host "`n操作完成，按回车键返回菜单 (Press Enter)"
+            Read-Host ("`n" + (T "操作完成，按回车键返回菜单" "Done. Press Enter to return to menu"))
         }
         "4" {
-            $rmFw = (Read-Host "是否同时移除防火墙入站规则 (Remove Firewall Rule)? [y/N]").Trim()
+            $rmFw = (Read-Host (T "是否同时移除防火墙入站规则？[y/N]" "Also remove Windows Firewall inbound rule? [y/N]")).Trim()
             if ($rmFw -match "^[Yy]") {
                 Invoke-OpsScript -ScriptName "uninstall_service.ps1" -ScriptParams @{ RemoveFirewall = $true }
             } else {
                 Invoke-OpsScript -ScriptName "uninstall_service.ps1"
             }
-            Read-Host "`n操作完成，按回车键返回菜单 (Press Enter)"
+            Read-Host ("`n" + (T "操作完成，按回车键返回菜单" "Done. Press Enter to return to menu"))
         }
         "5" {
             Invoke-BackupMenu
-            Read-Host "`n操作完成，按回车键返回菜单 (Press Enter)"
+            Read-Host ("`n" + (T "操作完成，按回车键返回菜单" "Done. Press Enter to return to menu"))
         }
         "0" {
             break
         }
         default {
-            Write-Host "无效输入，请输入 0 到 5 之间的数字 (Invalid choice)." -ForegroundColor Yellow
+            Write-Host (T "无效输入，请输入 0 到 5 之间的数字。" "Invalid input. Please enter 0 to 5.") -ForegroundColor Yellow
             Start-Sleep -Seconds 1
         }
     }

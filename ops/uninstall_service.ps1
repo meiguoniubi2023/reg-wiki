@@ -1,4 +1,4 @@
-﻿# RegWiki 停止并卸载 Windows 后台开机自启服务（仅移除 RegWiki-Server，保留数据与备份任务；可选 -RemoveFirewall 一并移除防火墙规则）
+﻿# RegWiki 停止并卸载 Windows 后台开机自启服务（保留数据与备份任务；可选 -RemoveFirewall）
 param(
     [switch]$Quiet,
     [switch]$RemoveFirewall
@@ -15,14 +15,14 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator
 )
 if (-not $IsAdmin) {
-    Write-Host "[提权] 当前非管理员权限，正在自动请求 Windows UAC 管理员授权..." -ForegroundColor Yellow
+    Write-Host (T "[提权] 当前非管理员权限，正在自动请求 Windows UAC 管理员授权..." "[Elevate] Requesting Windows Administrator privileges...") -ForegroundColor Yellow
     $argList = @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
     if ($Quiet) { $argList += "-Quiet" }
     if ($RemoveFirewall) { $argList += "-RemoveFirewall" }
     try {
         Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList $argList | Out-Null
     } catch {
-        Write-Host "[取消] 未授予管理员权限，卸载已取消。" -ForegroundColor Red
+        Write-Host (T "[取消] 未授予管理员权限，卸载已取消。" "[Cancelled] Administrator privileges not granted.") -ForegroundColor Red
         exit 1
     }
     exit 0
@@ -66,14 +66,14 @@ if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     if (-not $Quiet) {
-        Write-Host "[已卸载] Windows 后台任务 $TaskName 已移除。" -ForegroundColor Yellow
+        Write-Host (T "[已卸载] Windows 后台任务 $TaskName 已移除。" "[Removed] Windows scheduled task $TaskName unregistered.") -ForegroundColor Yellow
     }
 }
 
 foreach ($pidFile in @("service_supervisor.pid", "service_child.pid")) {
     $p = Join-Path $RunDir $pidFile
-    if (Test-Path $p) {
-        $raw = (Get-Content $p -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (Test-Path -LiteralPath $p) {
+        $raw = (Get-Content -LiteralPath $p -ErrorAction SilentlyContinue | Select-Object -First 1)
         $targetPid = 0
         if ($raw -and [int]::TryParse($raw.Trim(), [ref]$targetPid) -and $targetPid -gt 0) {
             if (Test-IsRegWikiServicePid -TargetPid $targetPid) {
@@ -81,15 +81,15 @@ foreach ($pidFile in @("service_supervisor.pid", "service_child.pid")) {
                     Start-Process -FilePath "taskkill.exe" -ArgumentList @("/PID", "$targetPid", "/T", "/F") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue | Out-Null
                 } catch {}
             } elseif (-not $Quiet) {
-                Write-Host "[安全保护] $pidFile 中的 PID=$targetPid 已非当前 RegWiki 进程（可能被系统复用），已跳过终止。" -ForegroundColor DarkYellow
+                Write-Host (T "[安全保护] $pidFile 中的 PID=$targetPid 已非当前 RegWiki 进程（可能被系统复用），已跳过终止。" "[SafeGuard] PID=$targetPid in $pidFile is not a RegWiki process; skipped.") -ForegroundColor DarkYellow
             }
         }
-        Remove-Item -Path $p -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
     }
 }
 
 $StopScript = Join-Path $RootDir "stop.ps1"
-if (Test-Path $StopScript) {
+if (Test-Path -LiteralPath $StopScript) {
     & $StopScript -NoPause | Out-Null
 }
 
@@ -98,11 +98,11 @@ if ($RemoveFirewall) {
     if ($rules) {
         $rules | Remove-NetFirewallRule -ErrorAction SilentlyContinue
         if (-not $Quiet) {
-            Write-Host "[已清理] 已移除 RegWiki Server 防火墙入站规则。" -ForegroundColor Yellow
+            Write-Host (T "[已清理] 已移除 RegWiki Server 防火墙入站规则。" "[Cleaned] Removed RegWiki Server firewall inbound rule(s).") -ForegroundColor Yellow
         }
     }
 }
 
 if (-not $Quiet) {
-    Write-Host "RegWiki 后台服务进程已全部停止（vault/ 数据与每日备份任务均完好保留）。" -ForegroundColor Green
+    Write-Host (T "RegWiki 后台服务进程已全部停止（vault/ 数据与每日备份任务均完好保留）。" "RegWiki background service stopped (vault/ data and daily backup task preserved).") -ForegroundColor Green
 }
