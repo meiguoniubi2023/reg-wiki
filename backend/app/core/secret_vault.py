@@ -544,10 +544,37 @@ def probe_outbound_payload_tiers(
     }
 
 
+def _parse_probe_tiers_arg(raw: str, default: Tuple[int, ...] = (2, 20, 65, 140, 300)) -> Tuple[int, ...]:
+    """Parse comma-separated positive KB tier integers such as '2,20,65,100,140,260,300'."""
+    if not (raw or "").strip():
+        return default
+    parsed: List[int] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            continue
+        try:
+            v = int(s)
+        except ValueError:
+            continue
+        if 1 <= v <= 4096 and v not in parsed:
+            parsed.append(v)
+    return tuple(parsed) if parsed else default
+
+
 if __name__ == "__main__":
+    import argparse
     import sys
 
-    if "--probe-proxy" in sys.argv:
+    parser = argparse.ArgumentParser(description="RegWiki DPAPI Secret Vault & Outbound Proxy CLI")
+    parser.add_argument("--probe-proxy", action="store_true", help="Run 0-Token HTTP GET proxy probe")
+    parser.add_argument("--probe-payload-tiers", action="store_true", help="Run single-shot KB tier & cumulative tunnel probe")
+    parser.add_argument("--tiers", type=str, default="", help="Comma-separated KB tiers, e.g. 2,20,65,100,140,260,300")
+    parser.add_argument("--rounds", type=int, default=10, help="Cumulative keep-alive rounds (default: 10)")
+    parser.add_argument("--cumulative-kb", type=int, default=140, help="Per-round KB for cumulative test (default: 140)")
+    args = parser.parse_args()
+
+    if args.probe_proxy:
         res = probe_outbound_proxy()
         print(f"PROXY_SUMMARY={res['proxy_summary']}")
         print(f"TARGET_URL={res['target_url']}")
@@ -555,10 +582,17 @@ if __name__ == "__main__":
             print(f"HTTP_STATUS={res['http_status']}")
         else:
             print(f"PROBE_RESULT={res['probe_result']}")
-    elif "--probe-payload-tiers" in sys.argv:
-        report = probe_outbound_payload_tiers()
+    elif args.probe_payload_tiers:
+        tiers = _parse_probe_tiers_arg(args.tiers)
+        rounds = max(0, int(args.rounds))
+        cum_kb = max(1, int(args.cumulative_kb))
+        report = probe_outbound_payload_tiers(
+            tiers_kb=tiers,
+            cumulative_rounds=rounds,
+            cumulative_kb=cum_kb,
+        )
         print("============================================================")
-        print("  RegWiki 外网权限单次体积阶梯 + 累计隧道 1.4MB 实测报告")
+        print("  RegWiki 外网权限单次体积阶梯 + 累计隧道实测报告")
         print("============================================================")
         print(f"  代理网关 : {report.get('proxy_summary')}")
         print(f"  目标接口 : {report.get('target_url', '-')}")
@@ -576,7 +610,8 @@ if __name__ == "__main__":
             )
         print("------------------------------------------------------------")
         cum = report["cumulative"]
-        print("  [2/2] 同长连接累计上行 1.4 MB 实测 (10 x 140 KB):")
+        est_mb = (rounds * cum_kb) / 1024.0
+        print(f"  [2/2] 同长连接累计上行 {est_mb:.2f} MB 实测 ({rounds} x {cum_kb} KB):")
         if cum.get("skipped"):
             print(f"    - [SKIP] 跳过原因: {cum.get('reason')}")
         else:

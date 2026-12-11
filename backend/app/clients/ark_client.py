@@ -176,12 +176,18 @@ def _enforce_outbound_payload_limit(
     return trimmed, final_bytes, True
 
 
-def _format_transport_error(exc: BaseException) -> ModelGatewayError:
+def _format_transport_error(exc: BaseException, *, payload_bytes: Optional[int] = None) -> ModelGatewayError:
     if _is_proxy_407_error(exc):
         msg = _PROXY_EXPLICIT_407_MSG if _current_proxy_cfg().get("has_explicit_auth") else _PROXY_407_FRIENDLY_MSG
         return ModelGatewayError(msg)
     if isinstance(exc, httpx.ProxyError):
         return ModelGatewayError(f"服务端出网代理连接异常（proxy={_redacted_proxy_summary()}）：请联系系统管理员检查部署服务器的代理状态")
+    if isinstance(exc, (httpx.ReadError, httpx.WriteError)):
+        size_hint = f"，本次请求体 {payload_bytes / 1024.0:.1f} KB" if payload_bytes else ""
+        return ModelGatewayError(
+            f"模型网关连接被网络或企业代理中断（{type(exc).__name__}{size_hint}，proxy={_redacted_proxy_summary()}）："
+            "可能触发了企业代理单次或累计上行体积限制，请核查 backend/.env 中的 OUTBOUND_MAX_PAYLOAD_KB 或向 IT 申请对应模型域名/外发权限。"
+        )
     return ModelGatewayError(f"模型网关网络连接异常：{_sanitize_error_text(str(exc))}")
 
 
@@ -417,6 +423,14 @@ class LLMClient:
             except Exception as exc:
                 if _is_retryable_transport_error(exc):
                     retry_exc = exc
+                elif isinstance(exc, (httpx.ReadError, httpx.WriteError)):
+                    logger.warning(
+                        "LLM gateway connection reset (%s, payload=%.1f KB, proxy=%s)",
+                        type(exc).__name__,
+                        _payload_bytes / 1024.0,
+                        _redacted_proxy_summary(),
+                    )
+                    raise _format_transport_error(exc, payload_bytes=_payload_bytes) from exc
                 else:
                     raise
             finally:
@@ -538,7 +552,15 @@ class LLMClient:
                         retry_exc = exc
                     else:
                         # Stream already emitted visible text — NEVER retry to avoid duplicated output
-                        raise _format_transport_error(exc) from exc
+                        raise _format_transport_error(exc, payload_bytes=_payload_bytes) from exc
+                elif isinstance(exc, (httpx.ReadError, httpx.WriteError)):
+                    logger.warning(
+                        "LLM stream connection reset (%s, payload=%.1f KB, proxy=%s)",
+                        type(exc).__name__,
+                        _payload_bytes / 1024.0,
+                        _redacted_proxy_summary(),
+                    )
+                    raise _format_transport_error(exc, payload_bytes=_payload_bytes) from exc
                 else:
                     raise
             finally:
@@ -743,6 +765,15 @@ class EmbeddingClient:
             except Exception as exc:
                 if _is_retryable_transport_error(exc):
                     retry_exc = exc
+                elif isinstance(exc, (httpx.ReadError, httpx.WriteError)):
+                    emb_bytes = _payload_utf8_bytes(payload)
+                    logger.warning(
+                        "Embedding gateway connection reset (%s, payload=%.1f KB, proxy=%s)",
+                        type(exc).__name__,
+                        emb_bytes / 1024.0,
+                        _redacted_proxy_summary(),
+                    )
+                    raise _format_transport_error(exc, payload_bytes=emb_bytes) from exc
                 else:
                     raise
             finally:

@@ -476,3 +476,54 @@ def test_query_service_first_block_oversized_evidence_and_wiki_truncation(tmp_pa
     assert estimate_tokens(ctx["user_prompt"]) <= 5400
     assert "自动安全截断" in ctx["user_prompt"]
 
+
+def test_read_write_error_friendly_diagnostics_and_tiers_cli_parser(
+    _isolate_secret_vault: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 1) Custom --tiers parsing handles valid lists, duplicates, invalid tokens, and fallback
+    assert secret_vault._parse_probe_tiers_arg("2, 20, 65, 100, 140, 260, 300") == (2, 20, 65, 100, 140, 260, 300)
+    assert secret_vault._parse_probe_tiers_arg("100,bad,100,-5,99999,200") == (100, 200)
+    assert secret_vault._parse_probe_tiers_arg("") == (2, 20, 65, 140, 300)
+
+    # 2) ReadError / WriteError emits actionable Chinese ModelGatewayError with KB size, zero retries & zero leaks
+    secret_vault.save_secrets_dpapi(
+        {
+            "ark_api_key": "ark-diag-key",
+            "proxy_user": "diag_secret_user",
+            "proxy_password": "DiagSecret@Password!99",
+        },
+        scope="LocalMachine",
+        path=_isolate_secret_vault,
+    )
+    monkeypatch.setattr(settings, "outbound_proxy_url", "http://proxy.corp.local:8080")
+    monkeypatch.setattr(settings, "llm_base_url", "https://example.invalid/api/v3")
+    monkeypatch.setattr(settings, "llm_model", "demo-model")
+
+    calls = {"count": 0}
+
+    class _ResetClient:
+        is_closed = False
+
+        async def post(self, *args, **kwargs):
+            calls["count"] += 1
+            raise httpx.ReadError("Connection reset by peer")
+
+        async def aclose(self):
+            self.is_closed = True
+
+    async def _run():
+        llm = ark_client.LLMClient()
+        with patch.object(llm, "_acquire_client", return_value=_ResetClient()):
+            with pytest.raises(ModelGatewayError) as exc_info:
+                await llm.chat_text("sys", "合规条款测试内容" * 500, max_tokens=16)
+            return str(exc_info.value)
+
+    msg = asyncio.run(_run())
+    assert calls["count"] == 1  # No retry/evasion loop on proxy reset
+    assert "ReadError" in msg
+    assert "KB" in msg
+    assert "OUTBOUND_MAX_PAYLOAD_KB" in msg
+    assert "diag_secret_user" not in msg
+    assert "DiagSecret" not in msg
+
+
