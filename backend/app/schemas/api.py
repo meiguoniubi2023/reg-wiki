@@ -194,3 +194,16 @@ class RecommendedQueryItemSpec(BaseModel):
 
 class RecommendedQueriesUpdateRequest(BaseModel):
     items: List[RecommendedQueryItemSpec] = Field(default_factory=list, max_length=8)
+
+
+class WelcomeNoticeUpdateRequest(BaseModel):
+    enabled: bool = True
+    frequency: str = Field("daily", max_length=16, description="daily | always | once")
+    badge: str = Field("", max_length=24)
+    title: str = Field("", max_length=80)
+    content: str = Field("", max_length=2000)
+    confirm_text: str = Field("我知道了，开始试用", max_length=24)
+
+
+class PortalTextsUpdateRequest(BaseModel):
+    texts: Dict[str, str] = Field(default_factory=dict)

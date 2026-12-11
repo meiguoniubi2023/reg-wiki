@@ -477,6 +477,205 @@
             </el-form-item>
           </el-card>
         </div>
+      </div>
+
+      <!-- ==================== TAB 3: 前台门户配置 ==================== -->
+      <div v-show="activeTab === 'portal'" class="tab-panel">
+        <!-- Card 1: Portal Texts & Multi-Language Presets -->
+        <el-card shadow="never" class="clean-card mb-14">
+          <template #header>
+            <div class="card-head">
+              <div class="card-head-title">
+                <span class="card-title">前台搜索页文案与多国语言配置</span>
+                <el-tag v-if="portalTextsDirty" size="small" type="warning" effect="plain">有未保存改动</el-tag>
+              </div>
+              <div class="tool-btn-row">
+                <el-button
+                  v-for="preset in portalTextPresets"
+                  :key="preset.id"
+                  size="small"
+                  plain
+                  @click="applyPortalTextPreset(preset)"
+                >
+                  套用 {{ preset.name }}
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="savingPortalTexts"
+                  :disabled="!portalTextsDirty"
+                  @click="handleSavePortalTexts"
+                >
+                  保存搜索页文案
+                </el-button>
+              </div>
+            </div>
+          </template>
+
+          <div class="wn-intro-tip">
+            面向不同国家/地区用户，可先点击上方一键套用「简体中文」「English」或「中英双语」模板，再按业务口径逐项微调。保存后前台搜索页免重启即时生效；顶部眉标、副标题、底部信任条与免责声明支持留空以隐藏对应区块。
+          </div>
+
+          <div class="pt-group">
+            <div class="pt-group-title">A. 首页抬头与资料数标签</div>
+            <div class="pt-grid">
+              <div class="pt-field span-2">
+                <label>顶部小眉标（留空隐藏）</label>
+                <el-input v-model="portalTextsForm.hero_eyebrow" size="small" maxlength="120" />
+              </div>
+              <div class="pt-field">
+                <label>主标题前半</label>
+                <el-input v-model="portalTextsForm.hero_title" size="small" maxlength="60" />
+              </div>
+              <div class="pt-field">
+                <label>主标题高亮后半</label>
+                <el-input v-model="portalTextsForm.hero_title_accent" size="small" maxlength="60" />
+              </div>
+              <div class="pt-field">
+                <label>副标题口号（留空隐藏）</label>
+                <el-input v-model="portalTextsForm.hero_subtitle" size="small" maxlength="120" />
+              </div>
+              <div class="pt-field">
+                <label>已收录资料胶囊（使用 <code>{count}</code> 占位数字）</label>
+                <el-input v-model="portalTextsForm.corpus_badge_template" size="small" maxlength="60" />
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-group">
+            <div class="pt-group-title">B. 搜索栏、推荐区与底部信任条</div>
+            <div class="pt-grid">
+              <div class="pt-field span-2">
+                <label>搜索框占位提示文字</label>
+                <el-input v-model="portalTextsForm.search_placeholder" size="small" maxlength="200" />
+              </div>
+              <div class="pt-field">
+                <label>主搜索按钮</label>
+                <el-input v-model="portalTextsForm.search_btn" size="small" maxlength="32" />
+              </div>
+              <div class="pt-field">
+                <label>双语搜索按钮</label>
+                <el-input v-model="portalTextsForm.bilingual_btn" size="small" maxlength="32" />
+              </div>
+              <div class="pt-field">
+                <label>停止生成按钮</label>
+                <el-input v-model="portalTextsForm.stop_btn" size="small" maxlength="24" />
+              </div>
+              <div class="pt-field">
+                <label>推荐场景区小标题</label>
+                <el-input v-model="portalTextsForm.scenarios_label" size="small" maxlength="80" />
+              </div>
+              <div class="pt-field span-2">
+                <label>底部信任说明 1 / 2 / 3（留空自动隐藏对应项）</label>
+                <div class="pt-trust-inputs">
+                  <el-input v-model="portalTextsForm.trust_item_1" size="small" maxlength="120" placeholder="信任说明 1" />
+                  <el-input v-model="portalTextsForm.trust_item_2" size="small" maxlength="120" placeholder="信任说明 2" />
+                  <el-input v-model="portalTextsForm.trust_item_3" size="small" maxlength="120" placeholder="信任说明 3" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-group">
+            <div class="pt-group-title">C. 导航与右下角悬浮按钮</div>
+            <div class="pt-grid pt-grid-4">
+              <div class="pt-field">
+                <label>搜索栏旁返回按钮</label>
+                <el-input v-model="portalTextsForm.back_home_short" size="small" maxlength="32" />
+              </div>
+              <div class="pt-field">
+                <label>右下角悬浮返回按钮</label>
+                <el-input v-model="portalTextsForm.back_home_float" size="small" maxlength="40" />
+              </div>
+              <div class="pt-field">
+                <label>右下角试用说明按钮</label>
+                <el-input v-model="portalTextsForm.welcome_btn" size="small" maxlength="32" />
+              </div>
+              <div class="pt-field">
+                <label>右下角管理后台按钮</label>
+                <el-input v-model="portalTextsForm.admin_btn" size="small" maxlength="32" />
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-group">
+            <div class="pt-group-title">D. 结果页、侧栏标题与反馈免责声明</div>
+            <div class="pt-grid">
+              <div class="pt-field span-2">
+                <label>检索加载中提示</label>
+                <el-input v-model="portalTextsForm.loading_status" size="small" maxlength="160" />
+              </div>
+              <div class="pt-field span-2">
+                <label>底部免责声明（留空隐藏）</label>
+                <el-input v-model="portalTextsForm.disclaimer" size="small" maxlength="200" />
+              </div>
+              <div class="pt-field">
+                <label>反馈引导语</label>
+                <el-input v-model="portalTextsForm.feedback_prompt" size="small" maxlength="60" />
+              </div>
+              <div class="pt-field pt-inline-pair">
+                <div>
+                  <label>赞按钮</label>
+                  <el-input v-model="portalTextsForm.feedback_up" size="small" maxlength="32" />
+                </div>
+                <div>
+                  <label>踩/纠错按钮</label>
+                  <el-input v-model="portalTextsForm.feedback_down" size="small" maxlength="32" />
+                </div>
+              </div>
+              <div class="pt-field pt-inline-triple span-2">
+                <div>
+                  <label>复制按钮</label>
+                  <el-input v-model="portalTextsForm.copy_btn" size="small" maxlength="32" />
+                </div>
+                <div>
+                  <label>复制双语按钮</label>
+                  <el-input v-model="portalTextsForm.copy_bilingual_btn" size="small" maxlength="40" />
+                </div>
+                <div>
+                  <label>清空结果按钮</label>
+                  <el-input v-model="portalTextsForm.clear_btn" size="small" maxlength="32" />
+                </div>
+              </div>
+              <div class="pt-field pt-inline-triple span-2">
+                <div>
+                  <label>侧栏：引用依据</label>
+                  <el-input v-model="portalTextsForm.side_sources_title" size="small" maxlength="40" />
+                </div>
+                <div>
+                  <label>侧栏：回答目录</label>
+                  <el-input v-model="portalTextsForm.side_toc_title" size="small" maxlength="40" />
+                </div>
+                <div>
+                  <label>侧栏：相关追问</label>
+                  <el-input v-model="portalTextsForm.side_followups_title" size="small" maxlength="40" />
+                </div>
+              </div>
+              <div class="pt-field pt-inline-pair">
+                <div>
+                  <label>来源徽章：原件</label>
+                  <el-input v-model="portalTextsForm.source_kind_raw" size="small" maxlength="24" />
+                </div>
+                <div>
+                  <label>来源徽章：百科</label>
+                  <el-input v-model="portalTextsForm.source_kind_wiki" size="small" maxlength="24" />
+                </div>
+              </div>
+              <div class="pt-field">
+                <label>纠错提交按钮</label>
+                <el-input v-model="portalTextsForm.feedback_submit_btn" size="small" maxlength="32" />
+              </div>
+              <div class="pt-field span-2">
+                <label>纠错卡片标题</label>
+                <el-input v-model="portalTextsForm.feedback_panel_title" size="small" maxlength="120" />
+              </div>
+              <div class="pt-field span-2">
+                <label>纠错补充说明占位提示</label>
+                <el-input v-model="portalTextsForm.feedback_comment_placeholder" size="small" maxlength="180" />
+              </div>
+            </div>
+          </div>
+        </el-card>
 
         <!-- Homepage Recommended Search Cards Editor -->
         <el-card shadow="never" class="clean-card mt-14">
@@ -571,6 +770,100 @@
             description="当前已清空首页推荐搜索（保存后首页将隐藏推荐卡片区，仅保留极简搜索框）"
             :image-size="48"
           />
+        </el-card>
+
+        <!-- Portal Welcome / Trial Notice Popup Config -->
+        <el-card shadow="never" class="clean-card mt-14">
+          <template #header>
+            <div class="card-head">
+              <div class="card-head-title">
+                <span class="card-title">前台进入友好提示弹框（试用版说明 / 免责引导）</span>
+                <el-tag size="small" :type="welcomeNoticeForm.enabled ? 'success' : 'info'" effect="plain">
+                  {{ welcomeNoticeForm.enabled ? '已启用' : '已关闭' }}
+                </el-tag>
+                <el-tag v-if="welcomeNoticeDirty" size="small" type="warning" effect="plain">有未保存改动</el-tag>
+              </div>
+              <div class="tool-btn-row">
+                <el-button size="small" plain @click="welcomePreviewVisible = true">预览弹框效果</el-button>
+                <el-button size="small" plain @click="resetWelcomeNoticeToDefault">恢复默认模板</el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="savingWelcomeNotice"
+                  :disabled="!welcomeNoticeDirty"
+                  @click="handleSaveWelcomeNotice"
+                >
+                  保存提示配置
+                </el-button>
+              </div>
+            </div>
+          </template>
+
+          <div class="wn-intro-tip">
+            用户进入前台搜索页时以友好弹框展示当前系统说明（例如提示处于试点试用期、说明收录边界、引导点击 👎 提意见）。保存后前台免重启热生效；若在「每天首次」或「每版仅首次」模式下修改了文案，用户下次进入会自动重新提醒一次。
+          </div>
+
+          <el-form label-width="110px" size="small" class="wn-form">
+            <el-form-item label="启用弹框提示">
+              <div class="wn-switch-row">
+                <el-switch v-model="welcomeNoticeForm.enabled" />
+                <span class="wn-hint">关闭后用户进入前台将不再自动弹出（右下角「试用说明」入口同步隐藏）</span>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="弹出频次">
+              <el-radio-group v-model="welcomeNoticeForm.frequency" :disabled="!welcomeNoticeForm.enabled">
+                <el-radio-button label="daily">每天首次进入（推荐）</el-radio-button>
+                <el-radio-button label="always">每次进入都弹出</el-radio-button>
+                <el-radio-button label="once">每版文案仅首次弹出</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+
+            <el-form-item label="顶部小徽章">
+              <el-input
+                v-model="welcomeNoticeForm.badge"
+                maxlength="24"
+                show-word-limit
+                :disabled="!welcomeNoticeForm.enabled"
+                placeholder="选填，如：内部试用版说明（留空则不显示徽章）"
+                style="max-width: 340px;"
+              />
+            </el-form-item>
+
+            <el-form-item label="弹框标题">
+              <el-input
+                v-model="welcomeNoticeForm.title"
+                maxlength="80"
+                show-word-limit
+                :disabled="!welcomeNoticeForm.enabled"
+                placeholder="例如：欢迎试用企业法规智能搜索（试点版）"
+                style="max-width: 560px;"
+              />
+            </el-form-item>
+
+            <el-form-item label="提示正文">
+              <el-input
+                v-model="welcomeNoticeForm.content"
+                type="textarea"
+                :rows="6"
+                maxlength="2000"
+                show-word-limit
+                :disabled="!welcomeNoticeForm.enabled"
+                placeholder="支持换行、**加粗** 与 - 分点列表；建议说明当前为试用阶段、提醒核对原件并欢迎提意见"
+              />
+            </el-form-item>
+
+            <el-form-item label="确认按钮文字">
+              <el-input
+                v-model="welcomeNoticeForm.confirm_text"
+                maxlength="24"
+                show-word-limit
+                :disabled="!welcomeNoticeForm.enabled"
+                placeholder="例如：我知道了，开始试用"
+                style="max-width: 280px;"
+              />
+            </el-form-item>
+          </el-form>
         </el-card>
       </div>
 
@@ -859,6 +1152,13 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- Live 1:1 Preview of Portal Welcome / Trial Notice Popup -->
+    <PortalWelcomeModal
+      v-model="welcomePreviewVisible"
+      :notice="welcomeNoticeForm"
+      preview-mode
+    />
   </div>
 </template>
 
@@ -873,14 +1173,18 @@ import {
   type CitationDisplayMode,
   type CitationDisplayOption,
   type OutputConfigHistoryItem,
+  type PortalTextPresetOption,
+  type PortalTextsConfig,
   type QueryStylePresetInfo,
   type RecommendedQueryItem,
   type StatusInfo,
+  type WelcomeNoticeConfig,
 } from '../api'
+import PortalWelcomeModal from '../components/PortalWelcomeModal.vue'
 import { normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
 import { formatLocalMinute } from '../utils/time'
 
-type SettingsTabId = 'models' | 'output' | 'quotas' | 'audit'
+type SettingsTabId = 'models' | 'output' | 'portal' | 'quotas' | 'audit'
 
 defineProps<{ status: StatusInfo | null }>()
 const emit = defineEmits<{ (e: 'refresh-status'): void }>()
@@ -889,6 +1193,7 @@ const activeTab = ref<SettingsTabId>('models')
 const navTabs: Array<{ id: SettingsTabId; label: string; icon: string }> = [
   { id: 'models', label: 'AI 模型与接入', icon: '🤖' },
   { id: 'output', label: '回答风格与防乱答', icon: '💬' },
+  { id: 'portal', label: '前台门户配置', icon: '🌐' },
   { id: 'quotas', label: '容量限流与熔断', icon: '🛡️' },
   { id: 'audit', label: '审计与存储安全', icon: '📋' },
 ]
@@ -906,6 +1211,7 @@ const TAB_FIELD_GROUPS: Record<SettingsTabId, Array<keyof typeof form>> = {
     'query_refusal_message',
     'query_custom_rules',
   ],
+  portal: [],
   quotas: [
     'max_raw_docs',
     'max_upload_batch',
@@ -1025,6 +1331,7 @@ function isFieldDirty(k: keyof typeof form): boolean {
 const dirtyCountByTab = computed<Record<SettingsTabId, number>>(() => ({
   models: TAB_FIELD_GROUPS.models.filter(isFieldDirty).length,
   output: TAB_FIELD_GROUPS.output.filter(isFieldDirty).length,
+  portal: (portalTextsDirty.value ? 1 : 0) + (welcomeNoticeDirty.value ? 1 : 0) + (recQueriesDirty.value ? 1 : 0),
   quotas: TAB_FIELD_GROUPS.quotas.filter(isFieldDirty).length,
   audit: TAB_FIELD_GROUPS.audit.filter(isFieldDirty).length,
 }))
@@ -1134,6 +1441,14 @@ async function loadConfig() {
     const loadedRecs = Array.isArray(cfg.recommended_queries) ? cfg.recommended_queries : []
     recQueries.value = loadedRecs.map((it) => ({ ...it }))
     recQueriesSnapshot.value = JSON.stringify(recQueries.value)
+    if (cfg.welcome_notice) {
+      applyWelcomeNoticeToForm(cfg.welcome_notice)
+    }
+    welcomeNoticeSnapshot.value = JSON.stringify(welcomeNoticeForm)
+    if (cfg.portal_texts) {
+      applyPortalTextsToForm(cfg.portal_texts)
+    }
+    portalTextsSnapshot.value = JSON.stringify(portalTextsForm)
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '读取模型配置失败')
   } finally {
@@ -1146,6 +1461,134 @@ const savingRecQueries = ref(false)
 const recQueries = ref<RecommendedQueryItem[]>([])
 const recQueriesSnapshot = ref('[]')
 const recQueriesDirty = computed(() => JSON.stringify(recQueries.value) !== recQueriesSnapshot.value)
+
+const savingWelcomeNotice = ref(false)
+const welcomePreviewVisible = ref(false)
+const welcomeNoticeForm = reactive<WelcomeNoticeConfig>({
+  enabled: true,
+  frequency: 'daily',
+  badge: '内部试用版说明',
+  title: '欢迎试用企业法规智能搜索（试点版）',
+  content: '',
+  confirm_text: '我知道了，开始试用',
+})
+const welcomeNoticeSnapshot = ref('')
+const welcomeNoticeDirty = computed(() => JSON.stringify(welcomeNoticeForm) !== welcomeNoticeSnapshot.value)
+
+const savingPortalTexts = ref(false)
+const portalTextPresets = computed<PortalTextPresetOption[]>(() => configInfo.value?.portal_text_presets || [])
+const portalTextsForm = reactive<PortalTextsConfig>({
+  hero_eyebrow: '企业内部合规智能检索 · 严格依据法规原文溯源',
+  hero_title: '企业法规',
+  hero_title_accent: '智能搜索',
+  hero_subtitle: '查法规 · 问条款 · 溯原文',
+  corpus_badge_template: '已收录 {count} 份资料',
+  search_placeholder: '输入业务问题、法规简称或条款号，例如：PPWR 第12条对应哪些合规义务？',
+  search_btn: '智能搜索',
+  bilingual_btn: '双语搜索',
+  stop_btn: '停止',
+  scenarios_label: '常见合规检索场景 · 点击直接体验',
+  trust_item_1: '仅依据企业内部法规库作答，杜绝外部臆测',
+  trust_item_2: '每条结论绑定可点击来源，一键穿透原文',
+  trust_item_3: '支持合规台账与官方法条精准定位',
+  back_home_short: '返回主页',
+  back_home_float: '返回搜索主页',
+  welcome_btn: '试用说明',
+  admin_btn: '管理后台',
+  loading_status: '正在检索企业内部法规库并核对原件条款...',
+  feedback_prompt: '回答有帮助吗？',
+  feedback_up: '有帮助',
+  feedback_down: '需纠错',
+  disclaimer: '严格基于企业内部法规库生成，重大决策请复核法务意见',
+  copy_btn: '复制结论',
+  copy_bilingual_btn: '复制双语全文',
+  clear_btn: '清空结果',
+  side_sources_title: '引用依据',
+  side_toc_title: '回答目录',
+  side_followups_title: '相关追问',
+  source_kind_raw: '原件',
+  source_kind_wiki: '百科',
+  feedback_panel_title: '反馈这条回答的问题（将同步至管理员纠错看板）',
+  feedback_comment_placeholder: '可选：补充说明遗漏的条款号、法规名称或具体偏差（最多 300 字）',
+  feedback_submit_btn: '提交纠错',
+})
+const portalTextsSnapshot = ref('')
+const portalTextsDirty = computed(() => JSON.stringify(portalTextsForm) !== portalTextsSnapshot.value)
+
+function applyPortalTextsToForm(src: Partial<PortalTextsConfig>) {
+  for (const key of Object.keys(portalTextsForm) as Array<keyof PortalTextsConfig>) {
+    if (src[key] !== undefined && src[key] !== null) {
+      portalTextsForm[key] = String(src[key])
+    }
+  }
+}
+
+function applyPortalTextPreset(preset: PortalTextPresetOption) {
+  applyPortalTextsToForm(preset.texts)
+  ElMessage.info(`已填入「${preset.name}」文案模板，点击「保存搜索页文案」后立即生效`)
+}
+
+async function handleSavePortalTexts() {
+  savingPortalTexts.value = true
+  try {
+    const res = await api.updatePortalTexts({ ...portalTextsForm })
+    if (res.portal_texts) {
+      applyPortalTextsToForm(res.portal_texts)
+    }
+    portalTextsSnapshot.value = JSON.stringify(portalTextsForm)
+    ElMessage.success('前台搜索页文案已保存并即时生效')
+    emit('refresh-status')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '保存搜索页文案失败')
+  } finally {
+    savingPortalTexts.value = false
+  }
+}
+
+function applyWelcomeNoticeToForm(n: Partial<WelcomeNoticeConfig>) {
+  welcomeNoticeForm.enabled = Boolean(n.enabled ?? true)
+  welcomeNoticeForm.frequency =
+    n.frequency === 'always' || n.frequency === 'once' ? n.frequency : 'daily'
+  welcomeNoticeForm.badge = String(n.badge ?? '')
+  welcomeNoticeForm.title = String(n.title ?? '')
+  welcomeNoticeForm.content = String(n.content ?? '')
+  welcomeNoticeForm.confirm_text = String(n.confirm_text ?? '我知道了，开始试用')
+}
+
+function resetWelcomeNoticeToDefault() {
+  const def = configInfo.value?.default_welcome_notice
+  if (def) {
+    applyWelcomeNoticeToForm(def)
+  }
+}
+
+async function handleSaveWelcomeNotice() {
+  if (welcomeNoticeForm.enabled && (!welcomeNoticeForm.title.trim() || !welcomeNoticeForm.content.trim())) {
+    ElMessage.warning('启用前台提示弹框时，请填写标题与正文内容')
+    return
+  }
+  savingWelcomeNotice.value = true
+  try {
+    const res = await api.updateWelcomeNotice({
+      enabled: welcomeNoticeForm.enabled,
+      frequency: welcomeNoticeForm.frequency,
+      badge: welcomeNoticeForm.badge.trim(),
+      title: welcomeNoticeForm.title.trim(),
+      content: welcomeNoticeForm.content.trim(),
+      confirm_text: welcomeNoticeForm.confirm_text.trim() || '我知道了，开始试用',
+    })
+    if (res.welcome_notice) {
+      applyWelcomeNoticeToForm(res.welcome_notice)
+    }
+    welcomeNoticeSnapshot.value = JSON.stringify(welcomeNoticeForm)
+    ElMessage.success('前台进入提示弹框配置已保存并即时生效')
+    emit('refresh-status')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '保存提示弹框配置失败')
+  } finally {
+    savingWelcomeNotice.value = false
+  }
+}
 
 function addRecQuery() {
   if (recQueries.value.length >= 8) return
@@ -2034,6 +2477,90 @@ onMounted(loadConfig)
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.wn-intro-tip {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+.wn-form {
+  max-width: 780px;
+}
+.wn-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wn-hint {
+  font-size: 12px;
+  color: #64748b;
+}
+.pt-group {
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px dashed #e2e8f0;
+}
+.pt-group:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.pt-group-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e293b;
+  margin-bottom: 10px;
+}
+.pt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.pt-grid.pt-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pt-field.span-2 {
+  grid-column: 1 / -1;
+}
+.pt-field label {
+  font-size: 12px;
+  color: #475569;
+  font-weight: 500;
+}
+.pt-trust-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pt-inline-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pt-inline-triple {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .pt-grid,
+  .pt-grid.pt-grid-4,
+  .pt-trust-inputs,
+  .pt-inline-triple {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 480px) {

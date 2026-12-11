@@ -18,7 +18,7 @@
         @click="popoverVisible = !popoverVisible"
       >
         <span class="corpus-dot" />
-        <span>已收录 {{ displayRawCount }} 份资料</span>
+        <span>{{ badgeDisplayText }}</span>
         <span class="corpus-caret" aria-hidden="true">▾</span>
       </button>
     </template>
@@ -170,6 +170,7 @@ import { formatLocalMinute, formatLocalMonthMinute } from '../utils/time'
 const props = defineProps<{
   rawCount: number
   refreshKey?: number
+  badgeTemplate?: string
 }>()
 
 const popoverVisible = ref(false)
@@ -182,6 +183,14 @@ const expandedBatches = reactive<Record<string, boolean>>({})
 const displayRawCount = computed(() => {
   if (typeof props.rawCount === 'number' && props.rawCount >= 0) return props.rawCount
   return data.value?.raw_count ?? 0
+})
+
+const badgeDisplayText = computed(() => {
+  const tpl = (props.badgeTemplate || '').trim()
+  if (!tpl) return `已收录 ${displayRawCount.value} 份资料`
+  return tpl.includes('{count}')
+    ? tpl.replace(/\{count\}/g, String(displayRawCount.value))
+    : `${tpl} ${displayRawCount.value}`
 })
 
 const timelineList = computed(() => data.value?.changelog || [])

@@ -12,6 +12,8 @@
         :changelog-refresh-key="changelogRefreshKey"
         :recommended-queries="status?.recommended_queries"
         :citation-display="status?.query_citation_display"
+        :welcome-notice="status?.welcome_notice"
+        :portal-texts="status?.portal_texts"
         @open-admin="enterAdmin('pipeline')"
       />
     </main>

@@ -2,24 +2,21 @@
   <div class="portal-page" :class="{ 'has-result': hasResult, 'is-bilingual': isBilingualResult, 'is-embed': embedMode }">
     <!-- Centered Hero Heading (collapses cleanly once search starts) -->
     <div v-if="!hasResult" class="hero-head">
-      <div class="hero-eyebrow">
+      <div v-if="pt.hero_eyebrow" class="hero-eyebrow">
         <span class="eyebrow-star">✦</span>
-        <span>企业内部合规智能检索 · 严格依据法规原文溯源</span>
+        <span>{{ pt.hero_eyebrow }}</span>
       </div>
       <h1 class="hero-title">
-        企业法规<span class="hero-title-accent">智能搜索</span>
+        {{ pt.hero_title }}<span v-if="pt.hero_title_accent" class="hero-title-accent">{{ pt.hero_title_accent }}</span>
       </h1>
-      <p class="hero-sub">
-        <span>查法规</span>
-        <span class="sub-dot">·</span>
-        <span>问条款</span>
-        <span class="sub-dot">·</span>
-        <span>溯原文</span>
+      <p v-if="pt.hero_subtitle" class="hero-sub">
+        <span>{{ pt.hero_subtitle }}</span>
       </p>
       <div class="hero-corpus-row">
         <KbChangelogPopover
           :raw-count="rawCount"
           :refresh-key="changelogRefreshKey"
+          :badge-template="pt.corpus_badge_template"
         />
       </div>
     </div>
@@ -34,7 +31,7 @@
           title="清空当前搜索并返回初始主页"
           @click="resetToHome"
         >
-          ← 返回主页
+          ← {{ pt.back_home_short }}
         </button>
         <div class="search-bar" :class="{ focused: inputFocused }">
         <el-icon class="search-icon"><Search /></el-icon>
@@ -42,7 +39,7 @@
           ref="inputRef"
           v-model="question"
           class="search-input"
-          placeholder="输入业务问题、法规简称或条款号，例如：PPWR 第12条对应哪些合规义务？"
+          :placeholder="pt.search_placeholder"
           @focus="inputFocused = true"
           @blur="inputFocused = false"
           @keydown.enter="onInputEnter"
@@ -58,14 +55,14 @@
           class="search-btn stop-btn"
           @click="stopStreaming"
         >
-          停止
+          {{ pt.stop_btn }}
         </button>
         <div v-else class="search-btn-group">
           <button
             class="search-btn"
             @click="handleSearch(undefined, false)"
           >
-            智能搜索
+            {{ pt.search_btn }}
           </button>
           <button
             class="search-btn-bilingual"
@@ -74,7 +71,7 @@
             @click="handleSearch(undefined, true)"
           >
             <span class="bi-badge">中/EN</span>
-            <span>双语搜索</span>
+            <span>{{ pt.bilingual_btn }}</span>
           </button>
         </div>
         </div>
@@ -97,7 +94,7 @@
     <!-- Landing Scenario Cards + Trust Strip (Visible on initial homepage, collapses cleanly once search starts) -->
     <section v-if="!hasResult" class="landing-scenarios">
       <template v-if="scenarioCards.length > 0">
-        <div class="scenarios-label">常见合规检索场景 · 点击直接体验</div>
+        <div v-if="pt.scenarios_label" class="scenarios-label">{{ pt.scenarios_label }}</div>
         <div class="scenario-grid">
           <button
             v-for="card in scenarioCards"
@@ -116,10 +113,10 @@
         </div>
       </template>
 
-      <div class="trust-strip">
-        <span class="trust-item"><span class="trust-dot dot-blue" />仅依据企业内部法规库作答，杜绝外部臆测</span>
-        <span class="trust-item"><span class="trust-dot dot-green" />每条结论绑定可点击来源，一键穿透原文</span>
-        <span class="trust-item"><span class="trust-dot dot-indigo" />支持合规台账与官方法条精准定位</span>
+      <div v-if="visibleTrustItems.length > 0" class="trust-strip">
+        <span v-for="(ti, idx) in visibleTrustItems" :key="idx" class="trust-item">
+          <span class="trust-dot" :class="ti.dotClass" />{{ ti.text }}
+        </span>
       </div>
     </section>
 
@@ -289,14 +286,14 @@
         <div v-if="!streaming" class="quiet-actions">
           <div class="quiet-feedback-group">
             <template v-if="feedbackState === 'idle'">
-              <span class="feedback-prompt">回答有帮助吗？</span>
+              <span class="feedback-prompt">{{ pt.feedback_prompt }}</span>
               <button
                 type="button"
                 class="fb-btn fb-up"
                 :disabled="feedbackSubmitting"
                 @click="submitPositiveFeedback"
               >
-                👍 有帮助
+                👍 {{ pt.feedback_up }}
               </button>
               <button
                 type="button"
@@ -305,7 +302,7 @@
                 :disabled="feedbackSubmitting"
                 @click="toggleCorrectionPanel"
               >
-                👎 需纠错
+                👎 {{ pt.feedback_down }}
               </button>
             </template>
             <span v-else-if="feedbackState === 'up'" class="fb-done-pill is-up">
@@ -314,20 +311,20 @@
             <span v-else class="fb-done-pill is-down">
               ✓ 已提交纠错，管理员将在后台核实完善
             </span>
-            <span class="quiet-disclaimer">严格基于企业内部法规库生成，重大决策请复核法务意见</span>
+            <span v-if="pt.disclaimer" class="quiet-disclaimer">{{ pt.disclaimer }}</span>
           </div>
           <div style="display: flex; gap: 4px; flex-shrink: 0;">
             <button class="quiet-btn" @click="copyAnswer">
-              {{ isBilingualResult ? '复制双语全文' : '复制结论' }}
+              {{ isBilingualResult ? pt.copy_bilingual_btn : pt.copy_btn }}
             </button>
-            <button class="quiet-btn" @click="resetToHome">清空结果</button>
+            <button class="quiet-btn" @click="resetToHome">{{ pt.clear_btn }}</button>
           </div>
         </div>
 
         <!-- Compact Inline Correction Micro-Card (Expands cleanly only when user clicks 👎) -->
         <div v-if="!streaming && feedbackPanelOpen && feedbackState === 'idle'" class="feedback-drawer-card">
           <div class="fb-card-head">
-            <span class="fb-card-title">反馈这条回答的问题（将同步至管理员纠错看板）</span>
+            <span class="fb-card-title">{{ pt.feedback_panel_title }}</span>
             <button type="button" class="fb-card-close" @click="feedbackPanelOpen = false">×</button>
           </div>
           <div class="fb-reason-row">
@@ -348,7 +345,7 @@
               type="text"
               maxlength="300"
               class="fb-comment-input"
-              placeholder="可选：补充说明遗漏的条款号、法规名称或具体偏差（最多 300 字）"
+              :placeholder="pt.feedback_comment_placeholder"
               @keydown.enter.prevent="submitCorrectionFeedback"
             />
             <button
@@ -357,7 +354,7 @@
               :disabled="feedbackSubmitting"
               @click="submitCorrectionFeedback"
             >
-              {{ feedbackSubmitting ? '提交中...' : '提交纠错' }}
+              {{ feedbackSubmitting ? '...' : pt.feedback_submit_btn }}
             </button>
           </div>
         </div>
@@ -368,7 +365,7 @@
         <!-- Card 1: Citations & Provenance Sources -->
         <div v-if="sourcePills.length" class="side-card">
           <div class="side-card-head">
-            <span class="side-card-title">引用依据</span>
+            <span class="side-card-title">{{ pt.side_sources_title }}</span>
             <span class="side-count-badge">{{ sourcePills.length }}</span>
           </div>
           <div class="side-source-list">
@@ -386,7 +383,7 @@
                 <div class="side-source-top">
                   <span class="side-source-label" :title="pill.label">{{ pill.label }}</span>
                   <span class="side-source-kind" :class="`kind-${pill.kind}`">
-                    {{ pill.kind === 'raw' ? '原件' : '百科' }}
+                    {{ pill.kind === 'raw' ? pt.source_kind_raw : pt.source_kind_wiki }}
                   </span>
                 </div>
                 <div class="side-source-sub" :title="pill.sub">{{ pill.sub }}</div>
@@ -407,7 +404,7 @@
         <!-- Card 2: Answer Headings Outline (TOC) -->
         <div v-if="answerHeadings.length >= 2" class="side-card side-toc-card">
           <div class="side-card-head">
-            <span class="side-card-title">回答目录</span>
+            <span class="side-card-title">{{ pt.side_toc_title }}</span>
             <span class="side-card-hint">点击快速定位</span>
           </div>
           <div class="side-toc-list">
@@ -428,7 +425,7 @@
         <!-- Card 3: Related Follow-up Questions -->
         <div v-if="!streaming && followups.length" class="side-card">
           <div class="side-card-head">
-            <span class="side-card-title">相关追问</span>
+            <span class="side-card-title">{{ pt.side_followups_title }}</span>
           </div>
           <div class="side-followup-list">
             <button
@@ -544,17 +541,27 @@
       </div>
     </el-drawer>
 
-    <!-- Bottom-Right Floating Action Dock: Admin on Landing, Back-to-Home after Search -->
+    <!-- Bottom-Right Floating Action Dock: Welcome Guide + Admin on Landing, Back-to-Home after Search -->
     <div class="portal-floating-dock">
-      <button
-        v-if="!hasResult"
-        type="button"
-        class="dock-btn dock-admin-btn"
-        title="进入法规知识库管理后台"
-        @click="emit('open-admin')"
-      >
-        管理后台 ↗
-      </button>
+      <template v-if="!hasResult">
+        <button
+          v-if="welcomeNotice?.enabled"
+          type="button"
+          class="dock-btn dock-notice-btn"
+          title="重新查看当前系统试用说明"
+          @click="welcomeModalVisible = true"
+        >
+          {{ pt.welcome_btn }}
+        </button>
+        <button
+          type="button"
+          class="dock-btn dock-admin-btn"
+          title="进入法规知识库管理后台"
+          @click="emit('open-admin')"
+        >
+          {{ pt.admin_btn }} ↗
+        </button>
+      </template>
       <button
         v-else
         type="button"
@@ -562,17 +569,31 @@
         title="清空当前结果并返回搜索主页"
         @click="resetToHome"
       >
-        ← 返回搜索主页
+        ← {{ pt.back_home_float }}
       </button>
     </div>
+
+    <!-- Configurable Friendly Welcome / Trial Notice Modal -->
+    <PortalWelcomeModal
+      v-model="welcomeModalVisible"
+      :notice="welcomeNotice"
+      @dismiss="recordWelcomeNoticeDismissed"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, type CitationDisplayMode, type RecommendedQueryItem } from '../api'
+import {
+  api,
+  type CitationDisplayMode,
+  type PortalTextsConfig,
+  type RecommendedQueryItem,
+  type WelcomeNoticeConfig,
+} from '../api'
 import KbChangelogPopover from '../components/KbChangelogPopover.vue'
+import PortalWelcomeModal from '../components/PortalWelcomeModal.vue'
 import RawTableEvidenceViewer from '../components/RawTableEvidenceViewer.vue'
 import { formatCategory, formatStatus } from '../utils/labels'
 import { normalizeWikiTitleKey, renderWikiMarkdown, stripWikilinksForCopy } from '../utils/markdown'
@@ -603,6 +624,8 @@ const props = withDefaults(
     changelogRefreshKey?: number
     recommendedQueries?: RecommendedQueryItem[]
     citationDisplay?: CitationDisplayMode
+    welcomeNotice?: WelcomeNoticeConfig | null
+    portalTexts?: Partial<PortalTextsConfig> | null
   }>(),
   {
     embedMode: false,
@@ -611,12 +634,144 @@ const props = withDefaults(
     changelogRefreshKey: 0,
     recommendedQueries: undefined,
     citationDisplay: 'full',
+    welcomeNotice: null,
+    portalTexts: null,
   }
 )
+
+const DEFAULT_PORTAL_TEXTS: PortalTextsConfig = {
+  hero_eyebrow: '企业内部合规智能检索 · 严格依据法规原文溯源',
+  hero_title: '企业法规',
+  hero_title_accent: '智能搜索',
+  hero_subtitle: '查法规 · 问条款 · 溯原文',
+  corpus_badge_template: '已收录 {count} 份资料',
+  search_placeholder: '输入业务问题、法规简称或条款号，例如：PPWR 第12条对应哪些合规义务？',
+  search_btn: '智能搜索',
+  bilingual_btn: '双语搜索',
+  stop_btn: '停止',
+  scenarios_label: '常见合规检索场景 · 点击直接体验',
+  trust_item_1: '仅依据企业内部法规库作答，杜绝外部臆测',
+  trust_item_2: '每条结论绑定可点击来源，一键穿透原文',
+  trust_item_3: '支持合规台账与官方法条精准定位',
+  back_home_short: '返回主页',
+  back_home_float: '返回搜索主页',
+  welcome_btn: '试用说明',
+  admin_btn: '管理后台',
+  loading_status: '正在检索企业内部法规库并核对原件条款...',
+  feedback_prompt: '回答有帮助吗？',
+  feedback_up: '有帮助',
+  feedback_down: '需纠错',
+  disclaimer: '严格基于企业内部法规库生成，重大决策请复核法务意见',
+  copy_btn: '复制结论',
+  copy_bilingual_btn: '复制双语全文',
+  clear_btn: '清空结果',
+  side_sources_title: '引用依据',
+  side_toc_title: '回答目录',
+  side_followups_title: '相关追问',
+  source_kind_raw: '原件',
+  source_kind_wiki: '百科',
+  feedback_panel_title: '反馈这条回答的问题（将同步至管理员纠错看板）',
+  feedback_comment_placeholder: '可选：补充说明遗漏的条款号、法规名称或具体偏差（最多 300 字）',
+  feedback_submit_btn: '提交纠错',
+}
+
+const pt = computed<PortalTextsConfig>(() => ({
+  ...DEFAULT_PORTAL_TEXTS,
+  ...(props.portalTexts || {}),
+}))
+
+const visibleTrustItems = computed(() => {
+  const items = [
+    { text: pt.value.trust_item_1, dotClass: 'dot-blue' },
+    { text: pt.value.trust_item_2, dotClass: 'dot-green' },
+    { text: pt.value.trust_item_3, dotClass: 'dot-indigo' },
+  ]
+  return items.filter((it) => Boolean(String(it.text || '').trim()))
+})
 
 const emit = defineEmits<{
   (e: 'open-admin'): void
 }>()
+
+const WELCOME_STORAGE_KEY = 'regwiki_portal_welcome_dismissed_v1'
+const welcomeModalVisible = ref(false)
+let lastEvaluatedNoticeSig = ''
+let memoryDismissed: { date: string; version: string } | null = null
+
+function getTodayLocalDateKey(): string {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function readWelcomeDismissed(): { date: string; version: string } | null {
+  try {
+    const raw = window.localStorage.getItem(WELCOME_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        return { date: String(parsed.date || ''), version: String(parsed.version || '') }
+      }
+    }
+  } catch {
+    try {
+      const raw = window.sessionStorage.getItem(WELCOME_STORAGE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') {
+          return { date: String(parsed.date || ''), version: String(parsed.version || '') }
+        }
+      }
+    } catch {
+      // ignore sandbox storage restrictions
+    }
+  }
+  return memoryDismissed
+}
+
+function recordWelcomeNoticeDismissed() {
+  const n = props.welcomeNotice
+  if (!n) return
+  const payload = { date: getTodayLocalDateKey(), version: String(n.updated_at || '') }
+  memoryDismissed = payload
+  try {
+    window.localStorage.setItem(WELCOME_STORAGE_KEY, JSON.stringify(payload))
+  } catch {
+    try {
+      window.sessionStorage.setItem(WELCOME_STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function shouldAutoShowWelcomeNotice(n: WelcomeNoticeConfig): boolean {
+  if (!n.enabled || !String(n.content || '').trim()) return false
+  const freq = n.frequency || 'daily'
+  if (freq === 'always') return true
+  const prev = readWelcomeDismissed()
+  const curVersion = String(n.updated_at || '')
+  if (!prev) return true
+  if (prev.version !== curVersion) return true
+  if (freq === 'once') return false
+  return prev.date !== getTodayLocalDateKey()
+}
+
+watch(
+  () => props.welcomeNotice,
+  (notice) => {
+    if (!notice) return
+    const sig = `${notice.enabled}|${notice.frequency}|${notice.updated_at || ''}`
+    if (sig === lastEvaluatedNoticeSig) return
+    lastEvaluatedNoticeSig = sig
+    if (shouldAutoShowWelcomeNotice(notice)) {
+      welcomeModalVisible.value = true
+    }
+  },
+  { immediate: true }
+)
 
 const isCompactCitations = computed(() => props.citationDisplay === 'compact')
 const zhCiteRenderMode = computed<'full' | 'compact'>(() => (isCompactCitations.value ? 'compact' : 'full'))
@@ -635,7 +790,7 @@ const bilingualMode = ref(false)
 const bilingualLayout = ref<'side' | 'stack'>('side')
 const loading = ref(false)
 const streaming = ref(false)
-const statusText = ref('正在检索企业内部法规库并核对原件条款...')
+const statusText = ref(pt.value.loading_status)
 const errorMsg = ref('')
 const result = ref<any>(null)
 let activeAbortController: AbortController | null = null
@@ -1076,9 +1231,7 @@ async function handleSearch(overrideQuery?: string, overrideBilingual?: boolean)
   activeQuery.value = q
   loading.value = true
   streaming.value = true
-  statusText.value = useBilingual
-    ? '正在检索企业内部法规库并准备中英文同步流式解答...'
-    : '正在检索企业内部法规库并核对原件条款...'
+  statusText.value = pt.value.loading_status
   errorMsg.value = ''
   result.value = null
   hoveredCiteIdx.value = null
@@ -1533,6 +1686,17 @@ defineExpose({ resetToHome })
   cursor: pointer;
   backdrop-filter: blur(10px);
   transition: all 0.16s ease;
+}
+.dock-notice-btn {
+  border: 1px solid #dbeafe;
+  background: rgba(239, 246, 255, 0.94);
+  color: #1d4ed8;
+  box-shadow: 0 6px 18px -4px rgba(37, 99, 235, 0.16);
+}
+.dock-notice-btn:hover {
+  border-color: #2563eb;
+  background: #dbeafe;
+  transform: translateY(-1px);
 }
 .dock-admin-btn {
   border: 1px solid #cbd5e1;

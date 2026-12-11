@@ -23,7 +23,11 @@ from app.services.indexer_service import get_index_sync_stats, load_graph, refre
 from app.services.linter_service import run_structural_lint
 from app.services.portal_config_service import (
     get_default_recommended_queries,
+    get_default_welcome_notice,
+    get_portal_text_presets,
+    get_portal_texts,
     get_recommended_queries,
+    get_welcome_notice,
 )
 from app.services.query_output_policy import (
     VALID_BILINGUAL_MODES,
@@ -76,6 +80,8 @@ def get_system_status(vault_root: Path) -> Dict[str, Any]:
         "max_question_chars": settings.max_question_chars,
         "query_citation_display": get_current_output_config()["query_citation_display"],
         "recommended_queries": get_recommended_queries(vault_root),
+        "welcome_notice": get_welcome_notice(vault_root),
+        "portal_texts": get_portal_texts(vault_root),
     }
 
 
@@ -112,6 +118,10 @@ def get_admin_config() -> Dict[str, Any]:
         "daily_usage": get_daily_usage_snapshot(settings.vault_path),
         "recommended_queries": get_recommended_queries(settings.vault_path),
         "default_recommended_queries": get_default_recommended_queries(),
+        "welcome_notice": get_welcome_notice(settings.vault_path),
+        "default_welcome_notice": get_default_welcome_notice(),
+        "portal_texts": get_portal_texts(settings.vault_path),
+        "portal_text_presets": get_portal_text_presets(),
     }
 
 

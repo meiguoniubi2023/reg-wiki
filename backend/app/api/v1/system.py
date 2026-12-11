@@ -23,11 +23,17 @@ from app.schemas.api import (
     ChangelogScopeRequest,
     ConfigRollbackRequest,
     ConfigUpdateRequest,
+    PortalTextsUpdateRequest,
     QueryOutputPreviewRequest,
     RecommendedQueriesUpdateRequest,
+    WelcomeNoticeUpdateRequest,
 )
 from app.services.audit_service import extract_request_audit_context, record_admin_audit
-from app.services.portal_config_service import save_recommended_queries
+from app.services.portal_config_service import (
+    save_portal_texts,
+    save_recommended_queries,
+    save_welcome_notice,
+)
 from app.services.changelog_service import (
     create_manual_entry,
     delete_changelog_entry,
@@ -306,3 +312,37 @@ def api_update_recommended_queries(
         detail=f"更新首页推荐搜索词（共 {len(saved)} 条）",
     )
     return {"saved": True, "recommended_queries": saved}
+
+
+@router.put("/config/welcome-notice", dependencies=[Depends(require_admin)])
+def api_update_welcome_notice(
+    req: WelcomeNoticeUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    saved = save_welcome_notice(settings.vault_path, req.model_dump())
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_update",
+        status="ok",
+        target="welcome_notice",
+        detail=f"更新前台进入提示弹框（enabled={saved['enabled']}, frequency={saved['frequency']}）",
+    )
+    return {"saved": True, "welcome_notice": saved}
+
+
+@router.put("/config/portal-texts", dependencies=[Depends(require_admin)])
+def api_update_portal_texts(
+    req: PortalTextsUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    saved = save_portal_texts(settings.vault_path, req.texts)
+    record_admin_audit(
+        settings.vault_path,
+        extract_request_audit_context(request, default_source="admin"),
+        action="config_update",
+        status="ok",
+        target="portal_texts",
+        detail=f"更新前台搜索页文案配置（标题：{saved.get('hero_title', '')}{saved.get('hero_title_accent', '')}）",
+    )
+    return {"saved": True, "portal_texts": saved}

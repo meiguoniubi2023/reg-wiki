@@ -4,8 +4,10 @@ import type {
   KbChangelogAdminData,
   KbChangelogEntry,
   KbChangelogPublicData,
+  PortalTextsConfig,
   RecommendedQueryItem,
   StatusInfo,
+  WelcomeNoticeConfig,
 } from '../types/domain'
 
 export interface AdminAuthStatus {
@@ -88,6 +90,20 @@ export const systemApi = {
       .put<{ saved: boolean; recommended_queries: RecommendedQueryItem[] }>(
         '/config/recommended-queries',
         { items }
+      )
+      .then((r) => r.data),
+  updateWelcomeNotice: (payload: Omit<WelcomeNoticeConfig, 'updated_at'>) =>
+    http
+      .put<{ saved: boolean; welcome_notice: WelcomeNoticeConfig }>(
+        '/config/welcome-notice',
+        payload
+      )
+      .then((r) => r.data),
+  updatePortalTexts: (texts: PortalTextsConfig) =>
+    http
+      .put<{ saved: boolean; portal_texts: PortalTextsConfig }>(
+        '/config/portal-texts',
+        { texts }
       )
       .then((r) => r.data),
 }

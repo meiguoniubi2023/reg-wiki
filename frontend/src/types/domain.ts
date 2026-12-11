@@ -5,6 +5,60 @@ export interface RecommendedQueryItem {
   query: string
 }
 
+export type WelcomeNoticeFrequency = 'daily' | 'always' | 'once'
+
+export interface WelcomeNoticeConfig {
+  enabled: boolean
+  frequency: WelcomeNoticeFrequency
+  badge: string
+  title: string
+  content: string
+  confirm_text: string
+  updated_at?: string
+}
+
+export interface PortalTextsConfig {
+  hero_eyebrow: string
+  hero_title: string
+  hero_title_accent: string
+  hero_subtitle: string
+  corpus_badge_template: string
+  search_placeholder: string
+  search_btn: string
+  bilingual_btn: string
+  stop_btn: string
+  scenarios_label: string
+  trust_item_1: string
+  trust_item_2: string
+  trust_item_3: string
+  back_home_short: string
+  back_home_float: string
+  welcome_btn: string
+  admin_btn: string
+  loading_status: string
+  feedback_prompt: string
+  feedback_up: string
+  feedback_down: string
+  disclaimer: string
+  copy_btn: string
+  copy_bilingual_btn: string
+  clear_btn: string
+  side_sources_title: string
+  side_toc_title: string
+  side_followups_title: string
+  source_kind_raw: string
+  source_kind_wiki: string
+  feedback_panel_title: string
+  feedback_comment_placeholder: string
+  feedback_submit_btn: string
+}
+
+export interface PortalTextPresetOption {
+  id: string
+  name: string
+  texts: PortalTextsConfig
+}
+
 export interface StatusInfo {
   raw_count: number
   superseded_raw_count?: number
@@ -26,6 +80,8 @@ export interface StatusInfo {
   max_question_chars?: number
   query_citation_display?: CitationDisplayMode
   recommended_queries?: RecommendedQueryItem[]
+  welcome_notice?: WelcomeNoticeConfig
+  portal_texts?: PortalTextsConfig
 }
 
 export interface DailyUsageInfo {
@@ -116,6 +172,10 @@ export interface AdminConfigInfo {
   daily_usage?: DailyUsageInfo
   recommended_queries?: RecommendedQueryItem[]
   default_recommended_queries?: RecommendedQueryItem[]
+  welcome_notice?: WelcomeNoticeConfig
+  default_welcome_notice?: WelcomeNoticeConfig
+  portal_texts?: PortalTextsConfig
+  portal_text_presets?: PortalTextPresetOption[]
 }
 
 export interface AuditSummaryKpis {

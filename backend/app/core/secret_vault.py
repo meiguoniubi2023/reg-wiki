@@ -368,7 +368,7 @@ def _build_probe_llm_payload(url: str, model: str, target_bytes: int) -> Tuple[D
                     {"role": "system", "content": "Reply with OK only."},
                     {"role": "user", "content": prompt},
                 ],
-                "temperature": 0.0,
+                "temperature": 0.01,
                 "max_tokens": 1,
             }
         return {

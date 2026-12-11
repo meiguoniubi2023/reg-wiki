@@ -361,13 +361,16 @@ class LLMClient:
         stream: bool = False,
     ) -> Dict[str, Any]:
         if url.endswith("/chat/completions"):
+            safe_temp = float(temperature)
+            if "bigmodel.cn" in url.lower():
+                safe_temp = max(0.01, min(safe_temp, 0.99))
             payload: Dict[str, Any] = {
                 "model": settings.llm_model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                "temperature": temperature,
+                "temperature": safe_temp,
                 "max_tokens": max_tokens,
             }
         else:
@@ -616,7 +619,7 @@ class LLMClient:
             reply = await self.chat_text(
                 system_prompt="You are a connectivity checker.",
                 user_prompt="请只回复 OK",
-                temperature=0.0,
+                temperature=0.01,
                 max_tokens=64,
             )
             return {
@@ -804,6 +807,24 @@ class EmbeddingClient:
             break
 
         assert r is not None
+        if r.status_code == 400 and len(clipped) > 1200:
+            # Retry with shorter clips when an embedding model has a stricter token cap (e.g. 3072 / 512 tokens)
+            for fallback_len in (2400, 900):
+                if len(clipped) <= fallback_len:
+                    continue
+                shorter = clipped[:fallback_len]
+                retry_payload: Dict[str, Any] = (
+                    {"model": settings.embedding_model, "input": [{"type": "text", "text": shorter}]}
+                    if url.endswith("/embeddings/multimodal")
+                    else {"model": settings.embedding_model, "input": shorter}
+                )
+                client = self._acquire_client()
+                try:
+                    r = await client.post(url, headers=headers, json=retry_payload)
+                finally:
+                    await self._release_client(client)
+                if r.status_code == 200:
+                    break
         if r.status_code == 200:
             vec = self._extract_vector(r.json())
             if vec:
