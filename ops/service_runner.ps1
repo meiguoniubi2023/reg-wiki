@@ -63,9 +63,12 @@ Set-Content -Path (Join-Path $RunDir "service_supervisor.pid") -Value $PID -Enco
 Write-SupervisorLog "RegWiki 后台守护进程启动 (SupervisorPID=$PID, RunAs=$RunAsUser, RootDir=$RootDir)"
 
 while ($true) {
+    # 每次循环（含热重启）优先读取最新 backend\.env，绝不被上一轮写入进程环境的旧 BIND_HOST/BACKEND_PORT 覆盖
+    Remove-Item -Path "Env:\BIND_HOST" -ErrorAction SilentlyContinue
+    Remove-Item -Path "Env:\BACKEND_PORT" -ErrorAction SilentlyContinue
     $EnvMap = Read-BackendEnv -EnvPath $BackendEnvPath
-    $BindHost = Get-ConfigValue -EnvMap $EnvMap -Name "BIND_HOST" -Default "0.0.0.0"
-    $BackendPort = Get-ConfigValue -EnvMap $EnvMap -Name "BACKEND_PORT" -Default "18801"
+    $BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
+    $BackendPort = [string](Read-BackendPort -EnvPath $BackendEnvPath -DefaultPort 18801)
 
     $PortablePy = Join-Path $RootDir "runtime\python\python.exe"
     $VenvPy = Join-Path $BackendDir ".venv\Scripts\python.exe"

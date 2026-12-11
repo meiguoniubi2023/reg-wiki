@@ -131,12 +131,37 @@ function Read-BackendPort {
         [int]$DefaultPort = 18801
     )
     $envMap = Read-BackendEnv -EnvPath $EnvPath
-    $raw = Get-ConfigValue -EnvMap $envMap -Name "BACKEND_PORT" -Default ([string]$DefaultPort)
+    $raw = if ($envMap.ContainsKey("BACKEND_PORT") -and -not [string]::IsNullOrWhiteSpace($envMap["BACKEND_PORT"])) {
+        ([string]$envMap["BACKEND_PORT"]).Trim()
+    } else {
+        Get-ConfigValue -EnvMap $envMap -Name "BACKEND_PORT" -Default ([string]$DefaultPort)
+    }
     $p = 0
     if ([int]::TryParse($raw, [ref]$p) -and $p -gt 0 -and $p -le 65535) {
         return $p
     }
     return $DefaultPort
+}
+
+function Read-BackendBindHost {
+    param(
+        [string]$EnvPath,
+        [string]$DefaultHost = "0.0.0.0"
+    )
+    $envMap = Read-BackendEnv -EnvPath $EnvPath
+    if ($envMap.ContainsKey("BIND_HOST") -and -not [string]::IsNullOrWhiteSpace($envMap["BIND_HOST"])) {
+        return ([string]$envMap["BIND_HOST"]).Trim()
+    }
+    return $DefaultHost
+}
+
+function Resolve-ProbeHost {
+    param([string]$BindHost)
+    $h = ([string]$BindHost).Trim()
+    if ([string]::IsNullOrWhiteSpace($h) -or ($h -in @("0.0.0.0", "::", "*"))) {
+        return "127.0.0.1"
+    }
+    return $h
 }
 
 function Get-DpapiConfiguredKeys {

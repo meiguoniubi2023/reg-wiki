@@ -48,6 +48,8 @@ if (-not $supAlive) {
 
 $oldChildPid = Read-PidFile -Path $ChildPidFile
 $BackendPort = Read-BackendPort -EnvPath $BackendEnvPath
+$BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
+$ProbeHost = Resolve-ProbeHost -BindHost $BindHost
 
 Write-Host (T "[1/3] 检测到守护进程存活 (SupervisorPID=$supPid, 当前 uvicorn PID=$oldChildPid)" "[1/3] Supervisor alive (SupervisorPID=$supPid, current uvicorn PID=$oldChildPid)") -ForegroundColor Gray
 try {
@@ -78,13 +80,13 @@ if (-not $flagConsumed) {
     exit 1
 }
 
-Write-Host (T "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活端口 $BackendPort..." "[3/3] New uvicorn started (PID: $oldChildPid -> $newChildPid); probing port $BackendPort...") -ForegroundColor Cyan
+Write-Host (T "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活 http://${ProbeHost}:${BackendPort}（最长 30 秒）..." "[3/3] New uvicorn started (PID: $oldChildPid -> $newChildPid); probing http://${ProbeHost}:${BackendPort} (up to 30s)...") -ForegroundColor Cyan
 
 $ready = $false
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
     try {
-        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$BackendPort/api/status")
+        $req = [System.Net.HttpWebRequest]::Create("http://${ProbeHost}:${BackendPort}/api/status")
         $req.Timeout = 1500
         $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
         $resp = $req.GetResponse()
@@ -96,10 +98,10 @@ for ($i = 0; $i -lt 30; $i++) {
 
 Write-Host ""
 if ($ready) {
-    Write-Host (T "RegWiki 后台服务热重启成功！新版本代码已生效。" "RegWiki background service hot-restarted successfully!") -ForegroundColor Green
+    Write-Host (T "RegWiki 后台服务热重启成功！新版本代码与配置已生效。" "RegWiki background service hot-restarted successfully!") -ForegroundColor Green
     Write-Host ((T "  进程切换：" "  PID Switch: ") + "PID $oldChildPid -> PID $newChildPid") -ForegroundColor DarkCyan
-    Write-Host ((T "  本机地址：" "  Local URL : ") + "http://127.0.0.1:$BackendPort") -ForegroundColor Cyan
+    Write-Host ((T "  访问地址：" "  Bind URL  : ") + "http://${ProbeHost}:${BackendPort} (BIND_HOST=$BindHost)") -ForegroundColor Cyan
 } else {
-    Write-Host (T "[警告] 服务在 15 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" "[Warn] Service did not return HTTP 200 within 15s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
+    Write-Host (T "[警告] http://${ProbeHost}:${BackendPort} 在 30 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" "[Warn] http://${ProbeHost}:${BackendPort} did not return HTTP 200 within 30s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
     exit 1
 }
