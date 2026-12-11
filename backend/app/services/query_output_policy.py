@@ -93,30 +93,11 @@ PROMPT_INSTRUCTION_EN_MAP: Dict[str, str] = {
         "   - **Group core requirements logically** into 2–6 concise numbered or bulleted points in plain business English (cover EVERY matched obligation without omission, but do NOT clutter body sentences with `Sheet: ... Row ...`, page numbers, or repeated document titles — place only 1 clean `[[Document Title]]` anchor at the end of each point);\n"
         "   - **Brief Basis Summary at the End**: finish after a `---` divider with a compact 1–3 line **Basis** section summarizing the governing articles/clauses and internal obligation IDs (e.g., `Basis: EU 2025/40 Art.16, 18, 19, 44; Internal Assessment PPWR-OBL-028 to 031`)."
     ),
-    "concise": (
-        "6. [Output Structure: Concise Bullet Lookup] Keep the response ultra-tight with zero filler or preamble:\n"
-        "   - Open with a **1-sentence** direct conclusion;\n"
-        "   - Follow with **3–5 concise bullets** (if raw ledger rows match multiple obligations, still list every obligation ID and core requirement concisely without omission), 1–2 sentences each;\n"
-        "   - **Bold** all key deadlines, thresholds, and IDs, ending each bullet with its exact [[Document Title]] citation."
-    ),
     "strict_table": (
         "6. [Output Structure: Structured Compliance Table] Present the core answer primarily as a clean GFM Markdown table:\n"
         "   - **Overview**: 1–2 sentences summarizing the key conclusion;\n"
         "   - **Compliance Checklist Table**: output a standard GFM table with columns `| Clause / ID | Scope / Obligated Party | Core Requirement | Deadline / Effective Date | Source |` (write \"Not specified in source\" if absent; never fabricate), placing exact [[Document Title]] citations and row/page numbers in the Source column;\n"
         "   - Keep at most 2 brief notes below the table."
-    ),
-    "detailed": (
-        "6. [Output Structure: Deep Legal Analysis] While staying strictly grounded in internal evidence, provide a thorough, systematic breakdown:\n"
-        "   - **1. Core Compliance Conclusion**\n"
-        "   - **2. Scope, Exemptions & Exceptions** (list all stated in sources, or briefly note if unspecified)\n"
-        "   - **3. Detailed Obligation & Clause Breakdown** (cover every matched ledger row or official article with exact clause/page references)\n"
-        "   - **4. Key Deadlines & Implementation Checklist** (evidence files and cross-functional actions, all cited with exact [[Document Title]])"
-    ),
-    "executive": (
-        "6. [Output Structure: Executive Decision Brief] Frame the answer for management decision-making and risk control (while accurately preserving matched obligation IDs and hard figures):\n"
-        "   - **Compliance Verdict & Business Impact**: 2–3 sentences on whether it is mandatory, affected scope, and risk;\n"
-        "   - **Key Deadlines & Hard Thresholds**: concise bullet list of cut-off dates, limits, and mandatory milestones;\n"
-        "   - **Ownership & Recommended Actions**: suggested lead/supporting teams and immediate priorities with exact [[Document Title]] citations."
     ),
 }
 
@@ -137,7 +118,7 @@ NONSENSE_GUIDE_EN = (
 )
 
 # ---------------------------------------------------------------------------
-# 2. 5 Curated Enterprise Output Presets (Safe, Battle-Tested Templates)
+# 2. 3 Curated Enterprise Output Presets (Safe, Battle-Tested Templates)
 # ---------------------------------------------------------------------------
 QUERY_STYLE_PRESETS: List[Dict[str, Any]] = [
     {
@@ -185,31 +166,11 @@ QUERY_STYLE_PRESETS: List[Dict[str, Any]] = [
         ),
     },
     {
-        "id": "concise",
-        "name": "极简要点速查",
-        "tag": "高频快查",
-        "description": "3~5 条直给核心结论，零寒暄铺垫、关键数字与时间加粗，适合一线业务与法务快查。",
-        "recommended_temperature": 0.0,
-        "recommended_max_tokens": 1200,
-        "prompt_instruction": (
-            "6. 【输出结构：极简要点速查】严格压缩篇幅，杜绝寒暄、背景铺垫与重复表述：\n"
-            "   - 开头用 **1 句话** 给出直接结论；\n"
-            "   - 紧接 **3~5 条精炼要点**（若原始台账命中多条义务，仍须逐条简明列出编号与核心要求，不可遗漏），每条控制在 1~2 句话以内；\n"
-            "   - 所有关键时间节点、比例限值与编号一律 **加粗**，每条末尾保留 [[资料标题]] 引用。"
-        ),
-        "sample_preview": (
-            "**结论**：EU 2025/40 第12条要求所有欧盟上市包装加贴统一分类回收标签，并留存材料合规技术文件 [[欧盟包装和包装废弃物法规]]。\n\n"
-            "- **PPWR-OBL-012（Art.12）**：须在包装表面标注统一分类图例（Sheet: 合规义务评估 Row 12）[[欧盟包装和包装废弃物法规]]。\n"
-            "- **生效节点**：统一标签义务自 **2028-08-12** 起分阶段强制执行 [[包装分类标签义务]]。\n"
-            "- **留档要求**：技术文件须至少保存 **10 年** 备查 [[欧盟包装和包装废弃物法规]]。"
-        ),
-    },
-    {
         "id": "strict_table",
         "name": "严格结构化表格",
         "tag": "台账核对",
         "description": "1~2 句总览 + 强制 Markdown 核查表（编号/条款/核心要求/节点/依据），适合核对与导出汇报。",
-        "recommended_temperature": 0.0,
+        "recommended_temperature": 0.05,
         "recommended_max_tokens": 3072,
         "prompt_instruction": (
             "6. 【输出结构：严格结构化表格】优先以结构化 Markdown 表格呈现答案，尽量减少大段散文：\n"
@@ -225,58 +186,27 @@ QUERY_STYLE_PRESETS: List[Dict[str, Any]] = [
             "| Art.12 / PPWR-OBL-013 | 包装制造商及进口商 | 技术文件留存材料构成与合格评定 | 留存 10 年 | [[包装分类标签义务]] (Row 15) |"
         ),
     },
-    {
-        "id": "detailed",
-        "name": "深度法条解读",
-        "tag": "新规研判",
-        "description": "系统展开适用范围、豁免条件、逐条义务拆解与落地步骤，适合合规研究与跨部门评审。",
-        "recommended_temperature": 0.1,
-        "recommended_max_tokens": 4096,
-        "prompt_instruction": (
-            "6. 【输出结构：深度法条解读】在严格忠于内部依据的前提下，做详尽、系统化的结构拆解：\n"
-            "   - **一、核心合规结论**\n"
-            "   - **二、适用范围、豁免与例外情形**（若原件有提及请完整列出，未提及则简明说明）\n"
-            "   - **三、逐条义务与条款细则解读**（完整列出命中台账行或原版法条，并在关键术语旁保留英文原词与条款/页码）\n"
-            "   - **四、关键时间节点与合规落地清单**（拆解需准备的证据文件与跨部门衔接点，全部附 [[资料标题]] 引用）"
-        ),
-        "sample_preview": (
-            "## 一、核心合规结论\n"
-            "根据 [[欧盟包装和包装废弃物法规]]，包装分类标签属于强制性市场准入合规义务...\n\n"
-            "## 二、适用范围与豁免情形\n"
-            "- 适用于所有投放欧盟市场的销售包装与运输包装；原件载明部分工业可重复使用周转箱适用差异化标注规则。\n\n"
-            "## 三、逐条义务与条款细则解读\n"
-            "- **Article 12（Harmonised labelling of packaging）**：详细拆解标签图例、材质编码与数字护照衔接...\n\n"
-            "## 四、关键时间节点与落地清单\n"
-            "1. 研发/包装部：核对现有 SKU 材质构成表；2. 法规/认证部：更新技术文档模板。"
-        ),
-    },
-    {
-        "id": "executive",
-        "name": "管理层决策摘要",
-        "tag": "汇报视角",
-        "description": "聚焦合规结论、关键时间红线、责任部门与行动建议，略去琐碎条文细节，适合向上汇报。",
-        "recommended_temperature": 0.1,
-        "recommended_max_tokens": 1800,
-        "prompt_instruction": (
-            "6. 【输出结构：管理层决策摘要】以业务决策与风险管理视角组织回答，避免冗长的法条原文堆砌（但命中原始台账关键编号与数据须准确保留）：\n"
-            "   - **合规结论与业务影响**：2~3 句话说明是否强制、影响范围与潜在风险；\n"
-            "   - **关键时间红线与硬指标**：用简洁清单标出截止日期、限值比例与强制节点；\n"
-            "   - **责任分工与行动建议**：明确建议牵头/配合部门与近期优先事项，并附 [[资料标题]] 依据。"
-        ),
-        "sample_preview": (
-            "## 合规结论与业务影响\n"
-            "欧盟包装标签新规为**强制准入要求**，直接影响全部对欧出货包装版面设计与技术文件留档 [[欧盟包装和包装废弃物法规]]。\n\n"
-            "## 关键时间红线与硬指标\n"
-            "- **2028-08-12**：统一分类回收标签全面生效（Row 12）[[包装分类标签义务]]。\n"
-            "- **10 年**：合规技术文件最低留存周期。\n\n"
-            "## 责任分工与行动建议\n"
-            "- **包装设计 / 供应链**：本季度启动高销量 SKU 标签切换评估；**法务合规**：跟踪欧盟二级实施法案更新。"
-        ),
-    },
 ]
 
 QUERY_STYLE_PRESET_MAP: Dict[str, Dict[str, Any]] = {p["id"]: p for p in QUERY_STYLE_PRESETS}
 VALID_PRESET_IDS = tuple(QUERY_STYLE_PRESET_MAP.keys())
+
+_LEGACY_PRESET_FALLBACK: Dict[str, str] = {
+    "concise": "conclusion_first",
+    "detailed": "balanced",
+    "executive": "balanced",
+}
+
+
+def normalize_style_preset(preset_id: Any, default: str = "balanced") -> str:
+    """Return a valid preset ID, transparently mapping deprecated legacy presets."""
+    raw = str(preset_id or "").strip()
+    if raw in QUERY_STYLE_PRESET_MAP:
+        return raw
+    mapped = _LEGACY_PRESET_FALLBACK.get(raw)
+    if mapped and mapped in QUERY_STYLE_PRESET_MAP:
+        return mapped
+    return default
 
 DEFAULT_OUTPUT_CONFIG: Dict[str, Any] = {
     "query_style_preset": "balanced",
@@ -376,9 +306,7 @@ def get_default_output_config() -> Dict[str, Any]:
 
 
 def get_current_output_config() -> Dict[str, Any]:
-    preset = (settings.query_style_preset or "balanced").strip()
-    if preset not in QUERY_STYLE_PRESET_MAP:
-        preset = "balanced"
+    preset = normalize_style_preset(settings.query_style_preset)
     bilingual_mode = (settings.query_bilingual_mode or "parallel").strip()
     if bilingual_mode not in BILINGUAL_MODE_MAP:
         bilingual_mode = "parallel"
@@ -406,6 +334,8 @@ def resolve_output_config(override: Optional[Dict[str, Any]] = None) -> Dict[str
         p = str(override["query_style_preset"]).strip()
         if p in QUERY_STYLE_PRESET_MAP:
             cfg["query_style_preset"] = p
+        elif p in _LEGACY_PRESET_FALLBACK:
+            cfg["query_style_preset"] = _LEGACY_PRESET_FALLBACK[p]
     if override.get("query_bilingual_mode") is not None:
         bm = str(override["query_bilingual_mode"]).strip()
         if bm in BILINGUAL_MODE_MAP:
@@ -554,7 +484,7 @@ def record_output_config_snapshot(
 ) -> Dict[str, Any]:
     """Persist previous output config snapshot before modifying, enabling 1-click rollback."""
     snap_id = f"outcfg-{uuid.uuid4().hex[:10]}"
-    preset_id = str(prev_config.get("query_style_preset") or "balanced")
+    preset_id = normalize_style_preset(prev_config.get("query_style_preset"))
     preset_name = (QUERY_STYLE_PRESET_MAP.get(preset_id) or {}).get("name", preset_id)
     bm_id = str(prev_config.get("query_bilingual_mode") or "parallel")
     bm_short = (BILINGUAL_MODE_MAP.get(bm_id) or {}).get("short_label", bm_id)

@@ -15,6 +15,11 @@ from app.services.init_service import init_vault
 from app.services.query_output_policy import (
     build_answer_system_prompt,
     build_answer_system_prompt_en,
+    get_current_output_config,
+    list_public_presets,
+    normalize_style_preset,
+    record_output_config_snapshot,
+    resolve_output_config,
 )
 from app.services.query_service import _drilldown_and_pack_context_sync, clear_query_cache
 
@@ -111,8 +116,9 @@ def test_conclusion_first_and_citation_display_hot_switch_preview_rollback_reset
 
         cfg0 = client.get("/api/config").json()
         preset_ids = [p["id"] for p in cfg0["query_style_presets"]]
-        assert "conclusion_first" in preset_ids
-        assert "balanced" in preset_ids
+        assert preset_ids == ["balanced", "conclusion_first", "strict_table"]
+        strict_item = next(p for p in cfg0["query_style_presets"] if p["id"] == "strict_table")
+        assert strict_item["recommended_temperature"] == 0.05
         cd_ids = [o["id"] for o in cfg0["citation_display_options"]]
         assert cd_ids == ["full", "compact"]
 
@@ -164,9 +170,11 @@ def test_conclusion_first_and_citation_display_hot_switch_preview_rollback_reset
         assert len(hist) >= 1
         assert "引用:完整标题" in hist[0]["summary"]
 
-        # 4) Invalid citation display value is cleanly rejected (400)
+        # 4) Invalid citation display & deprecated preset IDs are cleanly rejected (400)
         r_bad = client.post("/api/config", json={"query_citation_display": "invalid_mode"})
         assert r_bad.status_code == 400
+        r_old_preset = client.post("/api/config", json={"query_style_preset": "concise"})
+        assert r_old_preset.status_code == 400
 
         # 5) 1-click rollback restores balanced + full instantly
         r_rb = client.post("/api/config/rollback-query-output", json={})
@@ -175,7 +183,30 @@ def test_conclusion_first_and_citation_display_hot_switch_preview_rollback_reset
         assert r_rb.json()["query_citation_display"] == "full"
         assert client.get("/api/status").json()["query_citation_display"] == "full"
 
-        # 6) Switch again then 1-click reset to factory defaults
+        # 6) Rolling back a legacy snapshot (e.g. concise) transparently maps to conclusion_first
+        legacy_snap = record_output_config_snapshot(
+            vault_dir,
+            {
+                "query_style_preset": "concise",
+                "query_bilingual_mode": "parallel",
+                "query_citation_display": "full",
+                "query_temperature": 0.1,
+                "query_max_output_tokens": 2048,
+                "query_nonsense_guard_enabled": True,
+                "query_min_vector_sim": 0.32,
+                "query_refusal_message": "",
+                "query_custom_rules": "",
+            },
+            note="legacy concise snapshot",
+        )
+        r_rb_legacy = client.post(
+            "/api/config/rollback-query-output",
+            json={"snapshot_id": legacy_snap["snapshot_id"]},
+        )
+        assert r_rb_legacy.status_code == 200
+        assert r_rb_legacy.json()["query_style_preset"] == "conclusion_first"
+
+        # 7) Switch again then 1-click reset to factory defaults
         client.post("/api/config", json={"query_style_preset": "conclusion_first", "query_citation_display": "compact"})
         r_rst = client.post("/api/config/reset-query-output")
         assert r_rst.status_code == 200
@@ -188,3 +219,27 @@ def test_conclusion_first_and_citation_display_hot_switch_preview_rollback_reset
         settings.query_bilingual_mode = orig_bm
         clear_query_cache()
         reset_runtime_guard_state()
+
+
+def test_simplified_three_presets_and_legacy_fallback():
+    """Verify exactly 3 curated presets exist and deprecated IDs map smoothly on read/override."""
+    orig_preset = settings.query_style_preset
+    try:
+        presets = list_public_presets()
+        assert [p["id"] for p in presets] == ["balanced", "conclusion_first", "strict_table"]
+        assert normalize_style_preset("concise") == "conclusion_first"
+        assert normalize_style_preset("detailed") == "balanced"
+        assert normalize_style_preset("executive") == "balanced"
+        assert normalize_style_preset("unknown_xyz") == "balanced"
+
+        settings.query_style_preset = "concise"
+        assert get_current_output_config()["query_style_preset"] == "conclusion_first"
+
+        settings.query_style_preset = "executive"
+        assert get_current_output_config()["query_style_preset"] == "balanced"
+
+        assert resolve_output_config({"query_style_preset": "concise"})["query_style_preset"] == "conclusion_first"
+        assert resolve_output_config({"query_style_preset": "detailed"})["query_style_preset"] == "balanced"
+        assert resolve_output_config({"query_style_preset": "strict_table"})["query_style_preset"] == "strict_table"
+    finally:
+        settings.query_style_preset = orig_preset

@@ -2678,9 +2678,9 @@ def test_v0130_query_output_policy_nonsense_guard_presets_and_rollback(tmp_path:
         r_save = client.post(
             "/api/config",
             json={
-                "query_style_preset": "concise",
-                "query_temperature": 0.0,
-                "query_max_output_tokens": 1200,
+                "query_style_preset": "conclusion_first",
+                "query_temperature": 0.05,
+                "query_max_output_tokens": 1800,
                 "query_min_vector_sim": 0.42,
                 "query_refusal_message": "自定义拒答：请咨询合规部 #1",
                 "query_custom_rules": "规则1：关键日期加粗\n规则2：不寒暄",
@@ -2689,7 +2689,7 @@ def test_v0130_query_output_policy_nonsense_guard_presets_and_rollback(tmp_path:
         assert r_save.status_code == 200, r_save.text
         env_txt = fake_env.read_text(encoding="utf-8")
         assert "FRONTEND_DIST_DIR=D:/keep/dist" in env_txt
-        assert "QUERY_STYLE_PRESET=concise" in env_txt
+        assert "QUERY_STYLE_PRESET=conclusion_first" in env_txt
         assert len(r_save.json()["output_config_history"]) >= 1
 
         # 6) Rollback restores previous config cleanly
@@ -2699,8 +2699,8 @@ def test_v0130_query_output_policy_nonsense_guard_presets_and_rollback(tmp_path:
         assert settings.query_temperature == 0.1
 
         # 7) Reset to factory defaults restores default baseline even after another change
-        client.post("/api/config", json={"query_style_preset": "executive", "query_temperature": 0.25})
-        assert settings.query_style_preset == "executive"
+        client.post("/api/config", json={"query_style_preset": "strict_table", "query_temperature": 0.25})
+        assert settings.query_style_preset == "strict_table"
         r_rst = client.post("/api/config/reset-query-output")
         assert r_rst.status_code == 200, r_rst.text
         defaults = get_default_output_config()

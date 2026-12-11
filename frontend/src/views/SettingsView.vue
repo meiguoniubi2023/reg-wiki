@@ -2161,8 +2161,8 @@ onMounted(loadConfig)
 }
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 .bilingual-mode-section {
   margin-top: 16px;
@@ -2406,11 +2406,6 @@ onMounted(loadConfig)
 }
 
 /* Responsive Breakpoints */
-@media (max-width: 1380px) {
-  .preset-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
 @media (max-width: 1100px) {
   .two-col-grid {
     grid-template-columns: 1fr;

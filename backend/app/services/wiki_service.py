@@ -40,6 +40,7 @@ from app.services.query_output_policy import (
     list_citation_display_options,
     list_output_config_history,
     list_public_presets,
+    normalize_style_preset,
     record_output_config_snapshot,
 )
 
@@ -315,7 +316,7 @@ def _apply_output_config_dict(cfg: Dict[str, Any], *, snapshot_note: str) -> Dic
     if prev_out_cfg != cfg:
         record_output_config_snapshot(settings.vault_path, prev_out_cfg, note=snapshot_note)
 
-    settings.query_style_preset = str(cfg.get("query_style_preset") or "balanced")
+    settings.query_style_preset = normalize_style_preset(cfg.get("query_style_preset"))
     bm_val = str(cfg.get("query_bilingual_mode") or "parallel").strip()
     settings.query_bilingual_mode = bm_val if bm_val in VALID_BILINGUAL_MODES else "parallel"
     cd_val = str(cfg.get("query_citation_display") or "full").strip()
