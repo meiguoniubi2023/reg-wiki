@@ -111,7 +111,7 @@
                   {{ item.derived_wiki_count ?? 0 }} 百科
                 </el-tag>
               </div>
-              <div class="raw-card-time">{{ item.ingested_at }}</div>
+              <div class="raw-card-time">{{ formatLocalMinute(item.ingested_at) }}</div>
             </div>
           </div>
           <div v-if="filteredList.length > rawPageSize" class="left-pager">
@@ -139,7 +139,7 @@
                 <el-tag size="small" type="info">只读原件</el-tag>
               </div>
               <div style="font-size: 12px; color: #909399; margin-top: 2px;">
-                上传时间：{{ detail.meta.ingested_at }} · 校验指纹：{{ (detail.meta.sha256 || '').slice(0, 10) }}
+                上传时间：{{ formatLocalDateTime(detail.meta.ingested_at) }} · 校验指纹：{{ (detail.meta.sha256 || '').slice(0, 10) }}
               </div>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 0;">
@@ -176,7 +176,7 @@
               style="margin-bottom: 10px;"
             >
               <template #title>
-                该文件为历史归档版本（v{{ detail.meta.version_no || 1 }}，已于 {{ detail.meta.superseded_at || '' }} 被新版替代，不参与日常检索与问答）
+                该文件为历史归档版本（v{{ detail.meta.version_no || 1 }}，已于 {{ formatLocalMinute(detail.meta.superseded_at, '') }} 被新版替代，不参与日常检索与问答）
               </template>
               <el-button
                 v-if="detail.meta.superseded_by"
@@ -192,7 +192,7 @@
             <!-- File Summary Strip -->
             <div class="info-strip">
               <span><strong>格式：</strong>{{ detail.meta.file_type }}</span>
-              <span><strong>上传时间：</strong>{{ detail.meta.ingested_at }}</span>
+              <span><strong>上传时间：</strong>{{ formatLocalDateTime(detail.meta.ingested_at) }}</span>
               <span v-if="detail.meta.excel_sheets">
                 <strong>工作表：</strong>{{ detail.meta.excel_sheets.length }} 个 Sheet
               </span>
@@ -290,6 +290,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, type RawDetail, type RawItem, type RawSearchMatch } from '../api'
 import { formatCategory } from '../utils/labels'
 import { renderWikiMarkdown } from '../utils/markdown'
+import { formatLocalDateTime, formatLocalMinute } from '../utils/time'
 
 const props = defineProps<{ initialRawPath?: string }>()
 const emit = defineEmits<{

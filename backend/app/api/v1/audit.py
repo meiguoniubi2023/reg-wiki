@@ -25,12 +25,14 @@ def api_audit_summary(
     days: int = Query(7, ge=1, le=365),
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),
+    tz_offset: Optional[int] = Query(default=None, ge=-720, le=840),
 ) -> Dict[str, Any]:
     return get_audit_summary(
         settings.vault_path,
         days=days,
         start_date=start_date,
         end_date=end_date,
+        tz_offset=tz_offset,
     )
 
 
@@ -46,6 +48,7 @@ def api_audit_events(
     keyword: Optional[str] = Query(default=None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
+    tz_offset: Optional[int] = Query(default=None, ge=-720, le=840),
 ) -> Dict[str, Any]:
     return list_audit_events(
         settings.vault_path,
@@ -59,6 +62,7 @@ def api_audit_events(
         keyword=keyword,
         page=page,
         page_size=page_size,
+        tz_offset=tz_offset,
     )
 
 
@@ -72,6 +76,7 @@ def api_audit_export(
     source: Optional[str] = Query(default=None),
     client_ip: Optional[str] = Query(default=None),
     keyword: Optional[str] = Query(default=None),
+    tz_offset: Optional[int] = Query(default=None, ge=-720, le=840),
 ) -> Response:
     csv_text, filename = export_audit_csv(
         settings.vault_path,
@@ -83,6 +88,7 @@ def api_audit_export(
         source=source,
         client_ip=client_ip,
         keyword=keyword,
+        tz_offset=tz_offset,
     )
     return Response(
         content=csv_text.encode("utf-8"),

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ from fastapi import Request
 
 from app.core.config import settings
 from app.core.guard import extract_client_ip
+from app.repositories.vault_repo import parse_timestamp_epoch, parse_timestamp_utc
 
 _AUDIT_LOCK = threading.Lock()
 _LAST_PRUNE_DATE: Dict[str, str] = {}
@@ -319,12 +320,45 @@ def record_admin_audit(
     )
 
 
+def _resolve_viewer_tz(tz_offset: Optional[int]) -> Optional[timezone]:
+    """Convert JS/HTTP east-of-UTC offset minutes (e.g. +480 for UTC+8) to fixed timezone."""
+    if tz_offset is None:
+        return None
+    clamped = max(-720, min(840, int(tz_offset)))
+    return timezone(timedelta(minutes=clamped))
+
+
+def _format_tz_offset_label(tz_offset: Optional[int]) -> str:
+    if tz_offset is None:
+        return ""
+    clamped = max(-720, min(840, int(tz_offset)))
+    sign = "+" if clamped >= 0 else "-"
+    hh, mm = divmod(abs(clamped), 60)
+    return f"UTC{sign}{hh:02d}:{mm:02d}"
+
+
+def _event_local_date(ev: Dict[str, Any], viewer_tz: Optional[timezone]) -> Optional[date]:
+    if viewer_tz is not None:
+        dt_utc = parse_timestamp_utc(ev.get("ts"))
+        if dt_utc is not None:
+            return dt_utc.astimezone(viewer_tz).date()
+    raw_d = str(ev.get("date") or "")[:10]
+    if raw_d:
+        try:
+            return date.fromisoformat(raw_d)
+        except ValueError:
+            pass
+    return None
+
+
 def _resolve_date_bounds(
     days: Optional[int] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    tz_offset: Optional[int] = None,
 ) -> Tuple[date, date]:
-    today = date.today()
+    viewer_tz = _resolve_viewer_tz(tz_offset)
+    today = datetime.now(viewer_tz).date() if viewer_tz is not None else date.today()
     end_d = today
     if end_date:
         try:
@@ -346,11 +380,21 @@ def _resolve_date_bounds(
     return start_d, end_d
 
 
-def _iter_audit_events(vault_root: Path, start_d: date, end_d: date) -> List[Dict[str, Any]]:
-    """Read audit JSONL events within [start_d, end_d], ordered newest-first."""
+def _iter_audit_events(
+    vault_root: Path,
+    start_d: date,
+    end_d: date,
+    tz_offset: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Read audit JSONL events within [start_d, end_d] (viewer timezone if tz_offset given), newest-first."""
     adir = _audit_dir(vault_root)
     if not adir.exists():
         return []
+
+    viewer_tz = _resolve_viewer_tz(tz_offset)
+    # Pad ±1 day on disk scan when converting to caller's timezone so cross-midnight events are never missed
+    file_start = start_d - timedelta(days=1) if viewer_tz is not None else start_d
+    file_end = end_d + timedelta(days=1) if viewer_tz is not None else end_d
 
     matched_files: List[Tuple[date, Path]] = []
     for f in adir.iterdir():
@@ -363,7 +407,7 @@ def _iter_audit_events(vault_root: Path, start_d: date, end_d: date) -> List[Dic
             f_date = date.fromisoformat(m.group(1))
         except ValueError:
             continue
-        if start_d <= f_date <= end_d:
+        if file_start <= f_date <= file_end:
             matched_files.append((f_date, f))
 
     matched_files.sort(key=lambda x: x[0], reverse=True)
@@ -380,9 +424,15 @@ def _iter_audit_events(vault_root: Path, start_d: date, end_d: date) -> List[Dic
             try:
                 obj = json.loads(s)
                 if isinstance(obj, dict):
+                    if viewer_tz is not None:
+                        ev_d = _event_local_date(obj, viewer_tz)
+                        if ev_d is None or not (start_d <= ev_d <= end_d):
+                            continue
                     events.append(obj)
             except Exception:
                 continue
+    if viewer_tz is not None and len(events) > 1:
+        events.sort(key=lambda ev: parse_timestamp_epoch(ev.get("ts")), reverse=True)
     return events
 
 
@@ -439,9 +489,13 @@ def get_audit_summary(
     days: int = 7,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    tz_offset: Optional[int] = None,
 ) -> Dict[str, Any]:
-    start_d, end_d = _resolve_date_bounds(days=days, start_date=start_date, end_date=end_date)
-    events = _iter_audit_events(vault_root, start_d, end_d)
+    viewer_tz = _resolve_viewer_tz(tz_offset)
+    start_d, end_d = _resolve_date_bounds(
+        days=days, start_date=start_date, end_date=end_date, tz_offset=tz_offset
+    )
+    events = _iter_audit_events(vault_root, start_d, end_d, tz_offset=tz_offset)
 
     total_queries = 0
     ok_queries = 0
@@ -490,8 +544,10 @@ def get_audit_summary(
         etype = ev.get("event_type") or ""
         ip = str(ev.get("client_ip") or "unknown")
         ulabel = str(ev.get("user_label") or "")
-        day_s = str(ev.get("date") or "")[:10]
+        ev_local_d = _event_local_date(ev, viewer_tz)
+        day_s = ev_local_d.isoformat() if ev_local_d is not None else str(ev.get("date") or "")[:10]
         ts = str(ev.get("ts") or "")
+        ts_epoch = parse_timestamp_epoch(ts)
         st = str(ev.get("status") or "")
         src = str(ev.get("source") or "api")
 
@@ -509,7 +565,7 @@ def get_audit_summary(
             }
         if ulabel:
             ip_agg[ip]["user_labels"].add(ulabel)
-        if ts > ip_agg[ip]["last_ts"]:
+        if ts_epoch > parse_timestamp_epoch(ip_agg[ip]["last_ts"]):
             ip_agg[ip]["last_ts"] = ts
 
         if etype == "query":
@@ -572,7 +628,7 @@ def get_audit_summary(
                     q_agg[q_key]["empty_hits"] += 1
                 if is_bi:
                     q_agg[q_key]["bilingual_count"] += 1
-                if ts > q_agg[q_key]["last_ts"]:
+                if ts_epoch > parse_timestamp_epoch(q_agg[q_key]["last_ts"]):
                     q_agg[q_key]["last_ts"] = ts
 
                 if st == "empty_hit":
@@ -585,7 +641,7 @@ def get_audit_summary(
                         }
                     empty_agg[q_key]["count"] += 1
                     empty_agg[q_key]["ips"].add(ip)
-                    if ts > empty_agg[q_key]["last_ts"]:
+                    if ts_epoch > parse_timestamp_epoch(empty_agg[q_key]["last_ts"]):
                         empty_agg[q_key]["last_ts"] = ts
 
         elif etype == "raw_download":
@@ -631,7 +687,7 @@ def get_audit_summary(
         bucket["unique_ips"] = len(daily_ips.get(ds, set()))
 
     top_questions = sorted(
-        sorted(q_agg.values(), key=lambda x: x["last_ts"], reverse=True),
+        sorted(q_agg.values(), key=lambda x: parse_timestamp_epoch(x["last_ts"]), reverse=True),
         key=lambda x: x["count"],
         reverse=True,
     )[:10]
@@ -643,7 +699,7 @@ def get_audit_summary(
             "last_ts": item["last_ts"],
         }
         for item in sorted(
-            sorted(empty_agg.values(), key=lambda x: x["last_ts"], reverse=True),
+            sorted(empty_agg.values(), key=lambda x: parse_timestamp_epoch(x["last_ts"]), reverse=True),
             key=lambda x: x["count"],
             reverse=True,
         )[:10]
@@ -674,6 +730,7 @@ def get_audit_summary(
 
     return {
         "date_range": {"start_date": start_d.isoformat(), "end_date": end_d.isoformat()},
+        "tz_label": _format_tz_offset_label(tz_offset),
         "audit_enabled": bool(settings.audit_log_enabled),
         "retention_days": int(settings.audit_retention_days or 0),
         "kpis": {
@@ -722,9 +779,12 @@ def list_audit_events(
     keyword: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
+    tz_offset: Optional[int] = None,
 ) -> Dict[str, Any]:
-    start_d, end_d = _resolve_date_bounds(days=days, start_date=start_date, end_date=end_date)
-    all_events = _iter_audit_events(vault_root, start_d, end_d)
+    start_d, end_d = _resolve_date_bounds(
+        days=days, start_date=start_date, end_date=end_date, tz_offset=tz_offset
+    )
+    all_events = _iter_audit_events(vault_root, start_d, end_d, tz_offset=tz_offset)
     filtered = [
         ev
         for ev in all_events
@@ -770,10 +830,15 @@ def export_audit_csv(
     source: Optional[str] = None,
     client_ip: Optional[str] = None,
     keyword: Optional[str] = None,
+    tz_offset: Optional[int] = None,
 ) -> Tuple[str, str]:
     """Export filtered audit events as UTF-8 BOM CSV for direct Excel viewing."""
-    start_d, end_d = _resolve_date_bounds(days=days, start_date=start_date, end_date=end_date)
-    all_events = _iter_audit_events(vault_root, start_d, end_d)
+    viewer_tz = _resolve_viewer_tz(tz_offset)
+    tz_label = _format_tz_offset_label(tz_offset)
+    start_d, end_d = _resolve_date_bounds(
+        days=days, start_date=start_date, end_date=end_date, tz_offset=tz_offset
+    )
+    all_events = _iter_audit_events(vault_root, start_d, end_d, tz_offset=tz_offset)
     filtered = [
         ev
         for ev in all_events
@@ -834,9 +899,15 @@ def export_audit_csv(
             main_text = f"{ev.get('action') or ''} {ev.get('target') or ''}".strip()
             detail_text = ev.get("detail") or ""
 
+        ts_display = ev.get("ts")
+        if viewer_tz is not None:
+            dt_utc = parse_timestamp_utc(ts_display)
+            if dt_utc is not None:
+                ts_display = f"{dt_utc.astimezone(viewer_tz).strftime('%Y-%m-%d %H:%M:%S')} ({tz_label})"
+
         writer.writerow(
             [
-                _csv_safe_cell(ev.get("ts")),
+                _csv_safe_cell(ts_display),
                 _csv_safe_cell(etype),
                 _csv_safe_cell(ev.get("status")),
                 _csv_safe_cell(ev.get("client_ip")),

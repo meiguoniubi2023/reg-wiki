@@ -1,5 +1,6 @@
 import { http } from './http'
 import type { AuditEventsResponse, AuditSummaryResponse } from '../types/domain'
+import { getBrowserTzOffsetMinutes } from '../utils/time'
 
 export interface AuditQueryParams {
   days?: number
@@ -12,18 +13,26 @@ export interface AuditQueryParams {
   keyword?: string
   page?: number
   page_size?: number
+  tz_offset?: number
+}
+
+function withBrowserTz<T extends { tz_offset?: number }>(params: T): T & { tz_offset: number } {
+  return {
+    ...params,
+    tz_offset: params.tz_offset ?? getBrowserTzOffsetMinutes(),
+  }
 }
 
 export const auditApi = {
-  getAuditSummary: (params: Pick<AuditQueryParams, 'days' | 'start_date' | 'end_date'> = {}) =>
-    http.get<AuditSummaryResponse>('/audit/summary', { params }).then((r) => r.data),
+  getAuditSummary: (params: Pick<AuditQueryParams, 'days' | 'start_date' | 'end_date' | 'tz_offset'> = {}) =>
+    http.get<AuditSummaryResponse>('/audit/summary', { params: withBrowserTz(params) }).then((r) => r.data),
 
   getAuditEvents: (params: AuditQueryParams = {}) =>
-    http.get<AuditEventsResponse>('/audit/events', { params }).then((r) => r.data),
+    http.get<AuditEventsResponse>('/audit/events', { params: withBrowserTz(params) }).then((r) => r.data),
 
   exportAuditCsv: async (params: AuditQueryParams = {}): Promise<void> => {
     const resp = await http.get('/audit/export', {
-      params,
+      params: withBrowserTz(params),
       responseType: 'blob',
     })
     const disp = String(resp.headers?.['content-disposition'] || '')

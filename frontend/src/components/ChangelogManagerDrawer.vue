@@ -49,7 +49,7 @@
           <el-input
             v-model="newForm.timestamp"
             maxlength="32"
-            placeholder="发布时间（留空自动取当前时间，如 2026-12-08 16:40）"
+            :placeholder="`发布时间（留空取当前，本地 ${browserTzLabel}，如 2026-12-08 16:40）`"
           />
           <el-input
             v-model="newForm.summary"
@@ -88,7 +88,12 @@
                 <el-input v-model="editForm.title" size="small" maxlength="180" placeholder="标题" />
                 <div class="chg-edit-row2">
                   <el-input v-model="editForm.operator" size="small" maxlength="64" placeholder="操作人" />
-                  <el-input v-model="editForm.timestamp" size="small" maxlength="32" placeholder="时间" />
+                  <el-input
+                    v-model="editForm.timestamp"
+                    size="small"
+                    maxlength="32"
+                    :placeholder="`本地时间 (${browserTzLabel})`"
+                  />
                 </div>
                 <el-input
                   v-model="editForm.summary"
@@ -118,7 +123,7 @@
                     {{ item.kind === 'manual' ? '人工公告' : '自动记录' }}
                   </el-tag>
                   <el-tag v-if="!item.visible" size="small" type="danger" effect="plain">已隐藏</el-tag>
-                  <span class="chg-item-meta">{{ item.timestamp.slice(0, 16) }} · {{ item.operator }}</span>
+                  <span class="chg-item-meta">{{ formatLocalMinute(item.timestamp) }} · {{ item.operator }}</span>
                 </div>
 
                 <div class="chg-item-actions">
@@ -154,6 +159,9 @@ import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, type KbChangelogEntry } from '../api'
 import { getCurrentUserLabel } from '../api/http'
+import { formatLocalMinute, getBrowserTzLabel, localInputToUtcIso } from '../utils/time'
+
+const browserTzLabel = getBrowserTzLabel()
 
 defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', val: boolean): void }>()
@@ -239,7 +247,7 @@ async function handleCreate() {
       title: newForm.title.trim(),
       summary: newForm.summary.trim(),
       operator: newForm.operator.trim(),
-      timestamp: newForm.timestamp.trim(),
+      timestamp: localInputToUtcIso(newForm.timestamp.trim()),
       pinned: newForm.pinned,
       visible: true,
     })
@@ -260,7 +268,7 @@ function startEdit(item: KbChangelogEntry) {
   editingId.value = item.id
   editForm.title = item.title
   editForm.operator = item.operator
-  editForm.timestamp = item.timestamp
+  editForm.timestamp = formatLocalMinute(item.timestamp, '')
   editForm.summary = item.summary
 }
 
@@ -274,7 +282,7 @@ async function handleSaveEdit(entryId: string) {
     const res = await api.updateChangelogEntry(entryId, {
       title: editForm.title.trim(),
       operator: editForm.operator.trim(),
-      timestamp: editForm.timestamp.trim(),
+      timestamp: localInputToUtcIso(editForm.timestamp.trim()),
       summary: editForm.summary.trim(),
     })
     entries.value = res.entries || []

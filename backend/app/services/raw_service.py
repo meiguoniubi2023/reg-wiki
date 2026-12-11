@@ -10,6 +10,7 @@ from app.repositories.vault_repo import (
     dump_frontmatter,
     list_raw_sources,
     list_wiki_pages,
+    normalize_timestamp_iso,
     parse_frontmatter,
     rebuild_index_md,
     resolve_vault_rel,
@@ -38,6 +39,10 @@ def get_raw_detail(vault_root: Path, raw_path: str) -> Dict[str, Any]:
         raise ResourceNotFoundError(f"原始来源不存在：{norm_rel}")
 
     meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
+    if meta.get("ingested_at"):
+        meta["ingested_at"] = normalize_timestamp_iso(meta.get("ingested_at"))
+    if meta.get("superseded_at"):
+        meta["superseded_at"] = normalize_timestamp_iso(meta.get("superseded_at"))
     sections = [
         line.strip()[3:].strip()
         for line in body.splitlines()

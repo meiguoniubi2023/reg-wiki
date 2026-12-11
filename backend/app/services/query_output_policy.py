@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, ResourceNotFoundError
-from app.repositories.vault_repo import now_timestamp
+from app.repositories.vault_repo import normalize_timestamp_iso, now_timestamp
 
 # ---------------------------------------------------------------------------
 # 1. Immutable Core Compliance Guardrails (NEVER overridable by admin config)
@@ -535,7 +535,13 @@ def list_output_config_history(vault_root: Path) -> List[Dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, list):
-            return [x for x in data if isinstance(x, dict) and isinstance(x.get("config"), dict)]
+            out: List[Dict[str, Any]] = []
+            for x in data:
+                if isinstance(x, dict) and isinstance(x.get("config"), dict):
+                    item = dict(x)
+                    item["saved_at"] = normalize_timestamp_iso(item.get("saved_at", ""))
+                    out.append(item)
+            return out
     except Exception:
         pass
     return []

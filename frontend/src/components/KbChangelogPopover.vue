@@ -165,6 +165,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api, type KbChangelogEntry, type KbChangelogPublicData } from '../api'
+import { formatLocalMinute, formatLocalMonthMinute } from '../utils/time'
 
 const props = defineProps<{
   rawCount: number
@@ -188,7 +189,7 @@ const catalogList = computed(() => data.value?.catalog || [])
 
 const lastUpdatedShort = computed(() => {
   const ts = data.value?.last_updated_at || ''
-  return ts ? ts.slice(5, 16) : ''
+  return formatLocalMonthMinute(ts, '')
 })
 
 const filteredCatalog = computed(() => {
@@ -214,8 +215,7 @@ function kindLabel(kind: string): string {
 }
 
 function formatShortTime(ts: string): string {
-  if (!ts) return '-'
-  return ts.replace('T', ' ').slice(0, 16)
+  return formatLocalMinute(ts)
 }
 
 function visibleBatchFiles(item: KbChangelogEntry) {

@@ -29,6 +29,7 @@
           </el-tag>
           <span v-else-if="summary" class="retention-hint">
             统计区间：{{ summary.date_range.start_date }} ~ {{ summary.date_range.end_date }}
+            · 本地时区 {{ browserTzLabel }}
             · 自动保留 {{ summary.retention_days > 0 ? `${summary.retention_days} 天` : '永久' }}
           </span>
         </div>
@@ -579,6 +580,9 @@ import {
   type AuditSummaryResponse,
   type WikiPageMeta,
 } from '../api'
+import { formatLocalDateTime, getBrowserTzLabel } from '../utils/time'
+
+const browserTzLabel = getBrowserTzLabel()
 
 const emit = defineEmits<{
   (e: 'jump-query', question: string): void
@@ -832,8 +836,7 @@ function formatDuration(ms: number): string {
 }
 
 function formatTime(ts: string): string {
-  if (!ts) return '-'
-  return ts.replace('T', ' ').slice(0, 19)
+  return formatLocalDateTime(ts)
 }
 
 function eventTypeLabel(t: string): string {

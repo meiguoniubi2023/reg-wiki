@@ -16,7 +16,12 @@ from rank_bm25 import BM25Plus
 
 from app.clients.ark_client import embedding_client
 from app.core.config import settings
-from app.repositories.vault_repo import append_daily_log, list_wiki_pages, now_timestamp
+from app.repositories.vault_repo import (
+    append_daily_log,
+    list_wiki_pages,
+    normalize_timestamp_iso,
+    now_timestamp,
+)
 
 STOP_RE = re.compile(r"^[\s\W_]+$")
 
@@ -249,7 +254,7 @@ def get_index_sync_stats(vault_root: Path, pages: List[Dict[str, Any]]) -> Dict[
     if vec_file.exists() and vec_meta_file.exists():
         try:
             vmeta = json.loads(vec_meta_file.read_text(encoding="utf-8"))
-            vec_built_at = str(vmeta.get("built_at") or "")
+            vec_built_at = normalize_timestamp_iso(vmeta.get("built_at") or "")
             stored_model = str(vmeta.get("embedding_model") or "").strip()
             cur_model = _current_embedding_model()
             model_mismatch = bool(stored_model and cur_model and stored_model != cur_model)

@@ -6,9 +6,9 @@ import json
 import os
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -77,7 +77,59 @@ def now_date() -> str:
 
 
 def now_timestamp() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    """Return canonical UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_timestamp_utc(value: Any) -> Optional[datetime]:
+    """Parse ISO-8601 (with Z / ±HH:MM) or legacy server-local naive timestamps into UTC datetime."""
+    s = str(value or "").strip()
+    if not s:
+        return None
+    iso_candidate = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+    dt: Optional[datetime] = None
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+    except ValueError:
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%Y/%m/%d %H:%M:%S",
+            "%Y/%m/%d %H:%M",
+            "%Y-%m-%d",
+        ):
+            try:
+                dt = datetime.strptime(s, fmt)
+                break
+            except ValueError:
+                continue
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        # Interpret legacy naive timestamps using the host OS local timezone for that exact date (DST-aware)
+        dt = dt.astimezone()
+    return dt.astimezone(timezone.utc)
+
+
+def normalize_timestamp_iso(value: Any) -> str:
+    """Normalize a timestamp to canonical UTC ISO-8601; keep pure YYYY-MM-DD dates and unparseable strings intact."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return s
+    dt = parse_timestamp_utc(s)
+    if dt is None:
+        return s
+    if dt.microsecond:
+        return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_timestamp_epoch(value: Any) -> float:
+    """Convert any timezone-aware or legacy naive timestamp string to POSIX epoch seconds for chronological sorting."""
+    dt = parse_timestamp_utc(value)
+    return dt.timestamp() if dt is not None else 0.0
 
 
 def today_compact() -> str:
@@ -543,6 +595,12 @@ def list_raw_sources(vault_root: Path, include_superseded: bool = False) -> List
 
         item = dict(cached)
         item["meta"] = dict(cached.get("meta") or {})
+        item["ingested_at"] = normalize_timestamp_iso(item.get("ingested_at"))
+        item["superseded_at"] = normalize_timestamp_iso(item.get("superseded_at"))
+        if item["meta"].get("ingested_at"):
+            item["meta"]["ingested_at"] = item["ingested_at"]
+        if item["meta"].get("superseded_at"):
+            item["meta"]["superseded_at"] = item["superseded_at"]
         item["uploaded_by"] = str(cached.get("uploaded_by") or item["meta"].get("uploaded_by") or "")
         items.append(item)
 

@@ -222,7 +222,7 @@
                       <div class="hist-item">
                         <div class="hist-head">
                           <strong>{{ idx === 0 ? '上一版' : `历史 #${idx + 1}` }}</strong>
-                          <span>{{ snap.saved_at }}</span>
+                          <span>{{ formatLocalMinute(snap.saved_at) }}</span>
                         </div>
                         <div class="hist-sub">{{ snap.summary }}</div>
                       </div>
@@ -878,6 +878,7 @@ import {
   type StatusInfo,
 } from '../api'
 import { normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
+import { formatLocalMinute } from '../utils/time'
 
 type SettingsTabId = 'models' | 'output' | 'quotas' | 'audit'
 

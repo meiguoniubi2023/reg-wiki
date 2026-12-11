@@ -17,6 +17,7 @@ from app.repositories.vault_repo import (
     now_date,
     now_timestamp,
     parse_frontmatter,
+    parse_timestamp_epoch,
     rebuild_index_md,
     resolve_vault_rel,
 )
@@ -183,8 +184,7 @@ def detect_supersede_candidates(
                 }
             )
 
-    scored.sort(key=lambda x: (-x["score"], x["ingested_at"]), reverse=False)
-    scored.sort(key=lambda x: -x["score"])
+    scored.sort(key=lambda x: (-x["score"], -parse_timestamp_epoch(x["ingested_at"])))
     best = scored[0] if scored else None
     return {
         "filename": filename,

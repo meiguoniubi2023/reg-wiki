@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.core.exceptions import BadRequestError, ResourceNotFoundError
-from app.repositories.vault_repo import list_raw_sources, list_wiki_pages, now_timestamp
+from app.repositories.vault_repo import (
+    list_raw_sources,
+    list_wiki_pages,
+    normalize_timestamp_iso,
+    now_timestamp,
+    parse_timestamp_epoch,
+)
 
 _CHANGELOG_LOCK = threading.RLock()
 MAX_CHANGELOG_ENTRIES = 300
@@ -45,7 +51,7 @@ def _normalize_entry(raw: Dict[str, Any]) -> Dict[str, Any]:
         "kind": kind,
         "pinned": bool(raw.get("pinned", False)),
         "visible": bool(raw.get("visible", True)),
-        "timestamp": str(raw.get("timestamp") or now_timestamp()).strip()[:32],
+        "timestamp": normalize_timestamp_iso(str(raw.get("timestamp") or now_timestamp()).strip()[:40]),
         "operator": (str(raw.get("operator") or "").strip() or "管理员")[:64],
         "title": str(raw.get("title") or "").strip()[:180],
         "summary": str(raw.get("summary") or "").strip()[:600],
@@ -89,7 +95,7 @@ def _backfill_entries_from_raw(
                 }
             )
         )
-    entries.sort(key=lambda x: x["timestamp"], reverse=True)
+    entries.sort(key=lambda x: parse_timestamp_epoch(x["timestamp"]), reverse=True)
     return entries[:MAX_CHANGELOG_ENTRIES]
 
 
@@ -132,8 +138,8 @@ def _save_store(vault_root: Path, data: Dict[str, Any]) -> None:
     # Preserve pinned items first when capping total history size
     pinned = [e for e in entries if e["pinned"]]
     regular = [e for e in entries if not e["pinned"]]
-    pinned.sort(key=lambda x: x["timestamp"], reverse=True)
-    regular.sort(key=lambda x: x["timestamp"], reverse=True)
+    pinned.sort(key=lambda x: parse_timestamp_epoch(x["timestamp"]), reverse=True)
+    regular.sort(key=lambda x: parse_timestamp_epoch(x["timestamp"]), reverse=True)
     capped = (pinned + regular)[:MAX_CHANGELOG_ENTRIES]
 
     payload = {
@@ -151,7 +157,7 @@ def _save_store(vault_root: Path, data: Dict[str, Any]) -> None:
 def _sort_entries(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(
         entries,
-        key=lambda x: (1 if x.get("pinned") else 0, str(x.get("timestamp") or "")),
+        key=lambda x: (1 if x.get("pinned") else 0, parse_timestamp_epoch(x.get("timestamp"))),
         reverse=True,
     )
 
@@ -172,7 +178,7 @@ def _build_catalog(vault_root: Path) -> List[Dict[str, Any]]:
         }
         for r in raws
     ]
-    catalog.sort(key=lambda x: (x["ingested_at"], x["original_filename"]), reverse=True)
+    catalog.sort(key=lambda x: (parse_timestamp_epoch(x["ingested_at"]), x["original_filename"]), reverse=True)
     return catalog
 
 
@@ -187,7 +193,8 @@ def get_public_changelog(vault_root: Path, limit: int = 60) -> Dict[str, Any]:
         timestamps.append(str(visible_entries[0].get("timestamp") or ""))
     if catalog:
         timestamps.append(str(catalog[0].get("ingested_at") or ""))
-    last_updated_at = max((t for t in timestamps if t), default="")
+    valid_ts = [t for t in timestamps if t]
+    last_updated_at = max(valid_ts, key=parse_timestamp_epoch) if valid_ts else ""
 
     return {
         "raw_count": len(catalog),
@@ -280,7 +287,7 @@ def update_changelog_entry(
         if operator is not None:
             target["operator"] = (operator.strip() or "管理员")[:64]
         if timestamp is not None and timestamp.strip():
-            target["timestamp"] = timestamp.strip()[:32]
+            target["timestamp"] = normalize_timestamp_iso(timestamp.strip()[:40])
         if pinned is not None:
             target["pinned"] = bool(pinned)
         if visible is not None:

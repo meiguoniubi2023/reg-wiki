@@ -184,7 +184,7 @@
                     <el-option
                       v-for="cand in getReplaceOptionsFor(det)"
                       :key="cand.raw_path"
-                      :label="`更新替代：${cand.original_filename} (v${cand.version_no || 1} · ${cand.ingested_at.slice(0, 10)})`"
+                      :label="`更新替代：${cand.original_filename} (v${cand.version_no || 1} · ${formatLocalDate(cand.ingested_at)})`"
                       :value="cand.raw_path"
                     />
                   </el-select>
@@ -287,7 +287,11 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="ingested_at" label="上传时间" width="150" />
+            <el-table-column prop="ingested_at" label="上传时间" width="150">
+              <template #default="{ row }">
+                {{ formatLocalMinute(row.ingested_at) }}
+              </template>
+            </el-table-column>
             <el-table-column label="操作" width="350" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="previewRaw(row.raw_path)">查看解析</el-button>
@@ -462,10 +466,10 @@
               <span v-else style="color: #909399;">未配置向量密钥（当前使用关键词 + 关联检索）</span>
             </div>
             <div v-if="lastIndex?.vector_note" style="color: #606266; font-size: 12px;">
-              最近一次全量刷新：{{ lastIndex.vector_note }}（{{ lastIndex.built_at }}）
+              最近一次全量刷新：{{ lastIndex.vector_note }}（{{ formatLocalMinute(lastIndex.built_at) }}）
             </div>
             <div v-else-if="status?.vector_built_at" style="color: #909399; font-size: 12px;">
-              语义向量最近同步时间：{{ status.vector_built_at }}
+              语义向量最近同步时间：{{ formatLocalMinute(status.vector_built_at) }}
             </div>
           </div>
         </el-card>
@@ -844,7 +848,11 @@
     <!-- Compile Snapshot Rollback History Dialog -->
     <el-dialog v-model="snapshotsDialogVisible" title="历史编译快照与一键回滚（保留最近 20 次）" width="800px">
       <el-table v-loading="snapshotsLoading" :data="compileSnapshots" size="small" empty-text="暂无可回滚的编译快照">
-        <el-table-column prop="created_at" label="编译时间" width="155" />
+        <el-table-column prop="created_at" label="编译时间" width="160">
+          <template #default="{ row }">
+            {{ formatLocalDateTime(row.created_at) }}
+          </template>
+        </el-table-column>
         <el-table-column prop="original_filename" label="源文档" min-width="170" show-overflow-tooltip />
         <el-table-column label="改动页数" width="120">
           <template #default="{ row }">
@@ -919,6 +927,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
 import ChangelogManagerDrawer from '../components/ChangelogManagerDrawer.vue'
+import { formatLocalDate, formatLocalDateTime, formatLocalMinute } from '../utils/time'
 import {
   api,
   type CompilePlanResult,

@@ -16,6 +16,7 @@ from app.repositories.vault_repo import (
     append_daily_log,
     list_wiki_pages,
     now_date,
+    normalize_timestamp_iso,
     now_timestamp,
     parse_frontmatter,
     rebuild_index_md,
@@ -699,14 +700,14 @@ def list_compile_snapshots(vault_root: Path, limit: int = 20) -> List[Dict[str, 
             items.append(
                 {
                     "compile_id": m.get("compile_id", d.name),
-                    "created_at": m.get("created_at", ""),
+                    "created_at": normalize_timestamp_iso(m.get("created_at", "")),
                     "raw_path": m.get("raw_path", ""),
                     "original_filename": m.get("original_filename", ""),
                     "compile_summary": m.get("compile_summary", ""),
                     "created_count": len(m.get("created_pages") or []),
                     "updated_count": len(m.get("updated_pages") or []),
                     "rolled_back": bool(m.get("rolled_back", False)),
-                    "rolled_back_at": m.get("rolled_back_at", ""),
+                    "rolled_back_at": normalize_timestamp_iso(m.get("rolled_back_at", "")),
                 }
             )
         except Exception:
