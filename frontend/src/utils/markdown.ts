@@ -232,9 +232,236 @@ export function stripWikilinksForCopy(md: string): string {
 }
 
 /**
- * Render Markdown to sanitized HTML with safe native [[Page Title]] clickable chips.
- * Optionally pass `citationIndexMap` (normalized title -> 1-based right-rail index) and
- * `citeDisplayMode` ('full' shows badge + title; 'ref' renders compact English Ref.N; 'compact' renders Google-style superscript [N]).
+ * Parse a single GFM Markdown table row into cell strings while respecting escaped pipes (`\|`).
+ */
+export function parseMarkdownTableRow(line: string): string[] {
+  let raw = (line || '').trim()
+  if (!raw) return []
+  if (raw.startsWith('|')) raw = raw.slice(1)
+  if (raw.endsWith('|') && !raw.endsWith('\\|')) raw = raw.slice(0, -1)
+
+  const cells: string[] = []
+  let cur = ''
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '\\' && i + 1 < raw.length && raw[i + 1] === '|') {
+      cur += '|'
+      i++
+    } else if (ch === '|') {
+      cells.push(cur.trim())
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  cells.push(cur.trim())
+  return cells
+}
+
+/**
+ * Safely render inline Markdown inside a single Excel / table cell (supports `<br/>`, bold, links, wikilinks).
+ */
+export function renderCellInlineHtml(cellText: string): string {
+  if (!cellText) return ''
+  try {
+    return wikiMarked.parseInline(cellText) as string
+  } catch {
+    return sanitizeInlineHtml(cellText)
+  }
+}
+
+const LONG_CELL_CHAR_THRESHOLD = 140
+const LONG_CELL_BR_THRESHOLD = 4
+
+function enhanceMarkdownTables(html: string): string {
+  if (!html || !html.includes('<table') || typeof document === 'undefined') {
+    return html
+  }
+  const tpl = document.createElement('template')
+  tpl.innerHTML = html
+
+  const tables = Array.from(tpl.content.querySelectorAll('table'))
+  if (!tables.length) return html
+
+  for (const table of tables) {
+    if (table.closest('.md-table-shell')) continue
+
+    const headCells = Array.from(table.querySelectorAll('thead tr:first-child th'))
+    const bodyRows = Array.from(table.querySelectorAll('tbody tr'))
+    const colCount = Math.max(
+      headCells.length,
+      bodyRows.reduce((m, tr) => Math.max(m, tr.children.length), 0)
+    )
+    if (colCount === 0) continue
+
+    const colStats = Array.from({ length: colCount }, (_, idx) => ({
+      headerLen: (headCells[idx]?.textContent || '').trim().length,
+      maxLen: 0,
+      maxBr: 0,
+    }))
+
+    for (const tr of bodyRows) {
+      const cells = Array.from(tr.children)
+      for (let c = 0; c < cells.length && c < colCount; c++) {
+        const td = cells[c] as HTMLElement
+        const txtLen = (td.textContent || '').trim().length
+        const brCnt = td.querySelectorAll('br').length
+        if (txtLen > colStats[c].maxLen) colStats[c].maxLen = txtLen
+        if (brCnt > colStats[c].maxBr) colStats[c].maxBr = brCnt
+      }
+    }
+
+    const colClasses = colStats.map((st) => {
+      if (st.maxLen <= 10 && st.headerLen <= 6 && st.maxBr === 0) return 'md-col-xs'
+      if (st.maxLen <= 28 && st.maxBr <= 1) return 'md-col-sm'
+      if (st.maxLen <= 90 && st.maxBr <= 2) return 'md-col-md'
+      return 'md-col-lg'
+    })
+    const hasLgCol = colClasses.includes('md-col-lg')
+
+    headCells.forEach((th, idx) => {
+      if (colClasses[idx]) th.classList.add(colClasses[idx])
+    })
+
+    let clampedCount = 0
+    for (const tr of bodyRows) {
+      const cells = Array.from(tr.children)
+      for (let c = 0; c < cells.length && c < colCount; c++) {
+        const td = cells[c] as HTMLElement
+        if (colClasses[c]) td.classList.add(colClasses[c])
+
+        const txtLen = (td.textContent || '').trim().length
+        const brCnt = td.querySelectorAll('br').length
+        if (txtLen > LONG_CELL_CHAR_THRESHOLD || brCnt >= LONG_CELL_BR_THRESHOLD) {
+          const clamp = document.createElement('div')
+          clamp.className = 'md-cell-clamp is-clamped'
+
+          const body = document.createElement('div')
+          body.className = 'md-cell-body'
+          while (td.firstChild) {
+            body.appendChild(td.firstChild)
+          }
+
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = 'md-cell-toggle'
+          btn.setAttribute('data-md-cell-toggle', '1')
+          btn.textContent = '展开全文 ▾'
+
+          clamp.appendChild(body)
+          clamp.appendChild(btn)
+          td.appendChild(clamp)
+          clampedCount++
+        }
+      }
+    }
+
+    table.classList.add('md-smart-table')
+    if (colCount >= 5 && colStats[0].maxLen <= 18 && colStats[0].headerLen <= 10) {
+      table.classList.add('has-sticky-first-col')
+    }
+
+    const shell = document.createElement('div')
+    shell.className = 'md-table-shell'
+    if (colCount >= 5 || hasLgCol) {
+      shell.classList.add('is-wide-table')
+    }
+
+    const showBar = clampedCount > 0 || colCount >= 5 || bodyRows.length >= 8
+    if (showBar) {
+      const bar = document.createElement('div')
+      bar.className = 'md-table-bar'
+
+      const meta = document.createElement('span')
+      meta.className = 'md-table-meta'
+      const scrollHint = colCount >= 5 || hasLgCol ? ' · 支持横向滚动' : ''
+      meta.textContent = `共 ${bodyRows.length} 行 · ${colCount} 列${scrollHint}`
+      bar.appendChild(meta)
+
+      if (clampedCount > 0) {
+        const actions = document.createElement('div')
+        actions.className = 'md-table-actions'
+        const toggleAllBtn = document.createElement('button')
+        toggleAllBtn.type = 'button'
+        toggleAllBtn.className = 'md-table-btn'
+        toggleAllBtn.setAttribute('data-md-table-toggle-all', '1')
+        toggleAllBtn.setAttribute('data-expanded', '0')
+        toggleAllBtn.setAttribute('data-count', String(clampedCount))
+        toggleAllBtn.textContent = `全部展开长列 (${clampedCount})`
+        actions.appendChild(toggleAllBtn)
+        bar.appendChild(actions)
+      }
+      shell.appendChild(bar)
+    }
+
+    const scrollWrap = document.createElement('div')
+    scrollWrap.className = 'md-table-scroll'
+
+    const parent = table.parentNode
+    if (parent) {
+      parent.insertBefore(shell, table)
+      scrollWrap.appendChild(table)
+      shell.appendChild(scrollWrap)
+    }
+  }
+
+  return tpl.innerHTML
+}
+
+/**
+ * Global delegated click handler for smart table cell/table expand-collapse controls.
+ * Registered once on document in App.vue so every `.markdown-body` view works automatically.
+ */
+export function handleSmartTableClick(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null
+  if (!target) return
+
+  const cellBtn = target.closest('[data-md-cell-toggle]') as HTMLButtonElement | null
+  if (cellBtn) {
+    e.stopPropagation()
+    const clamp = cellBtn.closest('.md-cell-clamp')
+    if (!clamp) return
+    const nowClamped = clamp.classList.toggle('is-clamped')
+    cellBtn.textContent = nowClamped ? '展开全文 ▾' : '收起 ▴'
+
+    const shell = clamp.closest('.md-table-shell')
+    const allBtn = shell?.querySelector('[data-md-table-toggle-all]') as HTMLButtonElement | null
+    if (shell && allBtn) {
+      const remainingClamped = shell.querySelectorAll('.md-cell-clamp.is-clamped').length
+      const total = allBtn.getAttribute('data-count') || String(shell.querySelectorAll('.md-cell-clamp').length)
+      if (remainingClamped === 0) {
+        allBtn.setAttribute('data-expanded', '1')
+        allBtn.textContent = '紧凑折叠长列'
+      } else {
+        allBtn.setAttribute('data-expanded', '0')
+        allBtn.textContent = `全部展开长列 (${total})`
+      }
+    }
+    return
+  }
+
+  const allBtn = target.closest('[data-md-table-toggle-all]') as HTMLButtonElement | null
+  if (allBtn) {
+    e.stopPropagation()
+    const shell = allBtn.closest('.md-table-shell')
+    if (!shell) return
+    const isExpanded = allBtn.getAttribute('data-expanded') === '1'
+    const nextExpand = !isExpanded
+    const clamps = Array.from(shell.querySelectorAll('.md-cell-clamp'))
+    for (const clamp of clamps) {
+      clamp.classList.toggle('is-clamped', !nextExpand)
+      const btn = clamp.querySelector('[data-md-cell-toggle]')
+      if (btn) btn.textContent = nextExpand ? '收起 ▴' : '展开全文 ▾'
+    }
+    const total = allBtn.getAttribute('data-count') || String(clamps.length)
+    allBtn.setAttribute('data-expanded', nextExpand ? '1' : '0')
+    allBtn.textContent = nextExpand ? '紧凑折叠长列' : `全部展开长列 (${total})`
+  }
+}
+
+/**
+ * Render Markdown to sanitized HTML with safe native [[Page Title]] clickable chips
+ * and smart responsive table enhancement (column sizing, sticky headers, long-cell clamping).
  */
 export function renderWikiMarkdown(
   md: string,
@@ -245,7 +472,8 @@ export function renderWikiMarkdown(
   activeCitationIndexMap = citationIndexMap || null
   activeCiteDisplayMode = citeDisplayMode
   try {
-    return wikiMarked.parse(md) as string
+    const rawHtml = wikiMarked.parse(md) as string
+    return enhanceMarkdownTables(rawHtml)
   } finally {
     activeCitationIndexMap = null
     activeCiteDisplayMode = 'full'

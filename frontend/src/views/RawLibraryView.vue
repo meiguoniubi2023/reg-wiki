@@ -143,6 +143,15 @@
               </div>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 0;">
+              <el-button
+                size="small"
+                :type="wideReading ? 'primary' : 'default'"
+                plain
+                :title="wideReading ? '恢复显示右侧关联百科栏' : '临时收起右侧关联栏，释放更多宽表横向空间'"
+                @click="wideReading = !wideReading"
+              >
+                {{ wideReading ? '显示关联栏' : '↔ 宽屏看表' }}
+              </el-button>
               <a
                 v-if="detail.meta.external_path"
                 :href="api.rawDownloadUrl(detail.meta.external_path)"
@@ -241,7 +250,7 @@
     </section>
 
     <!-- Right Column: Independently Scrollable Derived Wiki Panel -->
-    <aside class="raw-right-pane">
+    <aside v-if="!wideReading" class="raw-right-pane">
       <el-card shadow="never" class="pane-card">
         <template #header>
           <div class="flex-between">
@@ -319,6 +328,7 @@ const detailLoading = ref(false)
 const compiling = ref(false)
 const selectedSection = ref('')
 const inDocKeyword = ref('')
+const wideReading = ref(false)
 
 const filteredList = computed(() => {
   const kw = nameFilter.value.trim().toLowerCase()

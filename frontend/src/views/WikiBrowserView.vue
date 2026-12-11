@@ -280,13 +280,20 @@
     </section>
 
     <!-- Raw Source Inspection Drawer -->
-    <el-drawer v-model="rawDrawerVisible" :title="`溯源原始资料：${rawDrawerPath}`" size="min(720px, 92vw)">
-      <div style="margin-bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap;">
+    <el-drawer
+      v-model="rawDrawerVisible"
+      :title="`溯源原始资料：${rawDrawerPath}`"
+      :size="rawDrawerWide ? 'min(1200px, 95vw)' : 'min(820px, 92vw)'"
+    >
+      <div style="margin-bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
         <a v-if="rawDrawerMeta.external_path" :href="api.rawDownloadUrl(rawDrawerMeta.external_path)" target="_blank" style="text-decoration: none;">
           <el-button type="primary" size="small">下载原始文件 ({{ rawDrawerMeta.original_filename || rawDrawerMeta.external_path }})</el-button>
         </a>
         <el-button size="small" @click="rawDrawerVisible = false; $emit('open-raw', rawDrawerPath)">
           在原始文件库中打开 ↗
+        </el-button>
+        <el-button size="small" plain @click="rawDrawerWide = !rawDrawerWide">
+          {{ rawDrawerWide ? '还原宽度' : '↔ 宽屏阅读' }}
         </el-button>
       </div>
       <div class="markdown-body" v-html="renderWikiMarkdown(rawDrawerContent)" />
@@ -353,6 +360,7 @@ const overviewPage = ref(1)
 const overviewPageSize = ref(15)
 
 const rawDrawerVisible = ref(false)
+const rawDrawerWide = ref(false)
 const rawDrawerPath = ref('')
 const rawDrawerContent = ref('')
 const rawDrawerMeta = ref<Record<string, any>>({})

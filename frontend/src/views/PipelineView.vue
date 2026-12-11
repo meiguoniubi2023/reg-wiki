@@ -478,7 +478,16 @@
     </el-row>
 
     <!-- Preview Raw Markdown Drawer -->
-    <el-drawer v-model="rawDrawerVisible" :title="`解析内容预览：${rawDrawerPath}`" size="52%">
+    <el-drawer
+      v-model="rawDrawerVisible"
+      :title="`解析内容预览：${rawDrawerPath}`"
+      :size="rawDrawerWide ? 'min(1200px, 95vw)' : 'min(860px, 92vw)'"
+    >
+      <div style="margin-bottom: 10px; display: flex; justify-content: flex-end;">
+        <el-button size="small" plain @click="rawDrawerWide = !rawDrawerWide">
+          {{ rawDrawerWide ? '还原宽度' : '↔ 宽屏阅读' }}
+        </el-button>
+      </div>
       <div class="markdown-body" v-html="renderWikiMarkdown(rawDrawerContent)" />
     </el-drawer>
 
@@ -994,6 +1003,7 @@ const activeDiffAudit = computed(() => {
 })
 
 const rawDrawerVisible = ref(false)
+const rawDrawerWide = ref(false)
 const rawDrawerPath = ref('')
 const rawDrawerContent = ref('')
 

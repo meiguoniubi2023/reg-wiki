@@ -111,9 +111,15 @@
             >下载原件 ↗</a>
           </div>
           <div
+            v-if="hit.kind === 'passage' || (!hit.header && hit.content)"
             class="markdown-body"
-            style="overflow: auto; max-height: 360px; border: 1px solid #ebeef5; border-radius: 6px; padding: 8px;"
-            v-html="renderWikiMarkdown(hit.kind === 'passage' || (!hit.header && hit.content) ? (hit.content || '') : (hit.header + '\n' + hit.header.replace(/[^|]+/g, ' :--- ') + '\n' + hit.rows.join('\n')))"
+            style="overflow: auto; max-height: 360px; border: 1px solid #ebeef5; border-radius: 6px; padding: 10px;"
+            v-html="renderWikiMarkdown(hit.content || '')"
+          />
+          <RawTableEvidenceViewer
+            v-else
+            :header="hit.header"
+            :rows="hit.rows"
           />
         </div>
       </el-card>
@@ -223,6 +229,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, type WritebackCommitResult } from '../api'
 import WritebackDialog from '../components/WritebackDialog.vue'
+import RawTableEvidenceViewer from '../components/RawTableEvidenceViewer.vue'
 import { renderWikiMarkdown } from '../utils/markdown'
 import { formatCategory, formatConfidence, formatStatus } from '../utils/labels'
 

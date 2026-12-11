@@ -38,23 +38,227 @@ body,
 .markdown-body p { margin: 8px 0; }
 .markdown-body ul, .markdown-body ol { padding-left: 22px; margin: 8px 0; }
 
+/* Smart Responsive Markdown Table System (Raw Excel, Wiki Tables, Search Prose & Drawers) */
+.markdown-body .md-table-shell {
+  margin: 12px 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.markdown-body .md-table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.markdown-body .md-table-meta {
+  font-weight: 500;
+}
+
+.markdown-body .md-table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.markdown-body .md-table-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.5;
+  transition: all 0.15s ease;
+}
+
+.markdown-body .md-table-btn:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.markdown-body .md-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 62vh;
+  scrollbar-gutter: stable;
+}
+
 .markdown-body table {
   width: 100%;
-  border-collapse: collapse;
-  margin: 12px 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
   font-size: 13px;
+}
+
+.markdown-body .md-table-shell.is-wide-table table.md-smart-table {
+  width: max-content;
+  min-width: 100%;
 }
 
 .markdown-body th,
 .markdown-body td {
-  border: 1px solid #dcdfe6;
-  padding: 8px 10px;
+  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  padding: 8px 11px;
   text-align: left;
+  vertical-align: top;
+  line-height: 1.65;
+}
+
+.markdown-body th:last-child,
+.markdown-body td:last-child {
+  border-right: none;
+}
+
+.markdown-body tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .markdown-body th {
-  background: #f5f7fa;
+  background: #f1f5f9;
   font-weight: 600;
+  color: #1e293b;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.markdown-body tbody tr:nth-child(even) td {
+  background: #fafbfc;
+}
+
+.markdown-body tbody tr:hover td {
+  background: #f0f7ff;
+}
+
+/* 4-tier smart column width classes */
+.markdown-body .md-col-xs {
+  min-width: 72px;
+  max-width: 124px;
+  white-space: nowrap;
+}
+
+.markdown-body .md-col-sm {
+  min-width: 112px;
+  max-width: 190px;
+  word-break: break-word;
+}
+
+.markdown-body .md-col-md {
+  min-width: 185px;
+  max-width: 290px;
+  word-break: break-word;
+}
+
+.markdown-body .md-col-lg {
+  min-width: 280px;
+  max-width: 440px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.markdown-body th.md-col-md,
+.markdown-body th.md-col-lg {
+  white-space: normal;
+}
+
+/* Sticky first identifier column on wide tables (>= 5 columns) */
+.markdown-body table.has-sticky-first-col th:first-child,
+.markdown-body table.has-sticky-first-col td:first-child {
+  position: sticky;
+  left: 0;
+  box-shadow: 2px 0 6px -3px rgba(15, 23, 42, 0.14);
+}
+
+.markdown-body table.has-sticky-first-col th:first-child {
+  z-index: 4;
+  background: #eef2f7;
+}
+
+.markdown-body table.has-sticky-first-col td:first-child {
+  z-index: 1;
+  background: #ffffff;
+  font-weight: 500;
+  color: #334155;
+}
+
+.markdown-body table.has-sticky-first-col tbody tr:nth-child(even) td:first-child {
+  background: #fafbfc;
+}
+
+.markdown-body table.has-sticky-first-col tbody tr:hover td:first-child {
+  background: #f0f7ff;
+}
+
+/* Long cell clamp & inline expand/collapse */
+.markdown-body .md-cell-clamp {
+  position: relative;
+}
+
+.markdown-body .md-cell-clamp .md-cell-body {
+  transition: max-height 0.18s ease;
+}
+
+.markdown-body .md-cell-clamp.is-clamped .md-cell-body {
+  max-height: 112px;
+  overflow: hidden;
+  position: relative;
+}
+
+.markdown-body .md-cell-clamp.is-clamped .md-cell-body::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 30px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.96) 90%);
+  pointer-events: none;
+}
+
+.markdown-body tbody tr:nth-child(even) .md-cell-clamp.is-clamped .md-cell-body::after {
+  background: linear-gradient(180deg, rgba(250, 251, 252, 0) 0%, rgba(250, 251, 252, 0.96) 90%);
+}
+
+.markdown-body tbody tr:hover .md-cell-clamp.is-clamped .md-cell-body::after {
+  background: linear-gradient(180deg, rgba(240, 247, 255, 0) 0%, rgba(240, 247, 255, 0.96) 90%);
+}
+
+.markdown-body .md-cell-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 1px 7px;
+  border: 1px solid #dbeafe;
+  border-radius: 4px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.5;
+  transition: all 0.14s ease;
+}
+
+.markdown-body .md-cell-toggle:hover {
+  background: #dbeafe;
+  color: #1d4ed8;
 }
 
 .markdown-body blockquote {

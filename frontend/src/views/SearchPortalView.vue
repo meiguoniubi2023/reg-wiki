@@ -431,13 +431,23 @@
     <!-- On-Demand Slide-Over Provenance Drawer (Hidden until user clicks a citation!) -->
     <el-drawer
       v-model="drawerVisible"
-      size="min(720px, 92vw)"
+      :size="drawerWide ? 'min(1180px, 95vw)' : 'min(760px, 92vw)'"
       append-to-body
       @closed="onDrawerClosed"
     >
       <template #header>
         <div class="drawer-head-wrap">
-          <div class="drawer-head-title">{{ drawerTitle }}</div>
+          <div class="drawer-head-top">
+            <div class="drawer-head-title" :title="drawerTitle">{{ drawerTitle }}</div>
+            <button
+              type="button"
+              class="drawer-width-btn"
+              :title="drawerWide ? '还原默认抽屉宽度' : '拉宽抽屉，方便查看宽表格或长法规正文'"
+              @click="drawerWide = !drawerWide"
+            >
+              {{ drawerWide ? '还原宽度' : '↔ 宽屏阅读' }}
+            </button>
+          </div>
           <!-- Fixed Header Back & Breadcrumb Bar (Pinned at top, visible when depth >= 2) -->
           <div v-if="drawerStack.length > 1" class="drawer-nav-bar">
             <button class="drawer-back-btn" @click="goBackInDrawer">
@@ -463,9 +473,16 @@
       <div v-if="activePill" ref="drawerInnerRef" class="drawer-inner">
         <div class="drawer-sub">{{ activePill.sub }}</div>
 
-        <!-- Type A: Layer 1 Raw Structured Table Hit -->
+        <!-- Type A: Layer 1 Raw Structured Table Hit or Verbatim Passage -->
         <template v-if="activePill.kind === 'raw'">
+          <RawTableEvidenceViewer
+            v-if="activePill.rawKind === 'table' && activePill.rawHeader && activePill.rawRows?.length"
+            :header="activePill.rawHeader"
+            :rows="activePill.rawRows"
+            :table-markdown="activePill.tableMarkdown"
+          />
           <div
+            v-else
             class="markdown-body drawer-table-wrap"
             v-html="renderWikiMarkdown(activePill.tableMarkdown || '')"
           />
@@ -516,16 +533,20 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, type CitationDisplayMode, type RecommendedQueryItem } from '../api'
+import RawTableEvidenceViewer from '../components/RawTableEvidenceViewer.vue'
 import { formatCategory, formatStatus } from '../utils/labels'
 import { normalizeWikiTitleKey, renderWikiMarkdown, stripWikilinksForCopy } from '../utils/markdown'
 
 interface SourcePill {
   key: string
   kind: 'raw' | 'wiki'
+  rawKind?: 'table' | 'passage'
   label: string
   sub: string
   rawPath?: string
   externalPath?: string
+  rawHeader?: string
+  rawRows?: string[]
   tableMarkdown?: string
   wikiPath?: string
   wikiTitle?: string
@@ -558,6 +579,7 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const proseRef = ref<HTMLElement | null>(null)
 const proseEnRef = ref<HTMLElement | null>(null)
 const drawerInnerRef = ref<HTMLElement | null>(null)
+const drawerWide = ref(false)
 const question = ref('')
 const activeQuery = ref('')
 const inputFocused = ref(false)
@@ -729,6 +751,7 @@ const sourcePills = computed<SourcePill[]>(() => {
       pills.push({
         key: `raw-psg-${i}-${h.section}`,
         kind: 'raw',
+        rawKind: 'passage',
         label: `原文 · ${secName}`,
         sub: `官方法规原文段落 · ${h.original_filename} · ${secName}${truncNote}`,
         rawPath: h.raw_path,
@@ -746,10 +769,13 @@ const sourcePills = computed<SourcePill[]>(() => {
       pills.push({
         key: `raw-${i}-${h.section}`,
         kind: 'raw',
+        rawKind: 'table',
         label: `${secName} · ${rowLabel}`,
         sub: `原始台账精准定位 · ${h.original_filename} · ${secName}${truncNote}`,
         rawPath: h.raw_path,
         externalPath: h.external_path,
+        rawHeader: h.header || '',
+        rawRows: h.rows || [],
         tableMarkdown: `${h.header}\n${sep}\n${(h.rows || []).join('\n')}`,
       })
     }
@@ -2246,6 +2272,12 @@ defineExpose({ resetToHome })
   min-width: 0;
   padding-right: 12px;
 }
+.drawer-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .drawer-head-title {
   font-size: 16px;
   font-weight: 600;
@@ -2254,6 +2286,24 @@ defineExpose({ resetToHome })
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+.drawer-width-btn {
+  flex-shrink: 0;
+  border: 1px solid #d8dde6;
+  background: #ffffff;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #374151;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.drawer-width-btn:hover {
+  border-color: #2563eb;
+  color: #2563eb;
+  background: #eff6ff;
 }
 .drawer-nav-bar {
   display: flex;

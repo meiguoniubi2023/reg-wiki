@@ -208,6 +208,7 @@ import {
 } from './api/http'
 import { useVaultStatus } from './composables/useVaultStatus'
 import KbChangelogPopover from './components/KbChangelogPopover.vue'
+import { handleSmartTableClick } from './utils/markdown'
 import SearchPortalView from './views/SearchPortalView.vue'
 import PipelineView from './views/PipelineView.vue'
 import RawLibraryView from './views/RawLibraryView.vue'
@@ -355,6 +356,9 @@ function handleEmbedMessage(e: MessageEvent) {
 
 onMounted(() => {
   loadStatus()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', handleSmartTableClick)
+  }
   if (isEmbedMode.value && typeof window !== 'undefined') {
     window.addEventListener('message', handleEmbedMessage)
   }
@@ -370,6 +374,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleSmartTableClick)
+  }
   if (isEmbedMode.value && typeof window !== 'undefined') {
     window.removeEventListener('message', handleEmbedMessage)
   }
