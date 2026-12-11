@@ -90,6 +90,8 @@ def test_public_query_feedback_and_admin_gap_board(tmp_path: Path, monkeypatch: 
         assert r_up.status_code == 200
         assert r_up.json()["ok"] is True and r_up.json()["rating"] == "up"
 
+        import urllib.parse
+
         r_down1 = client.post(
             "/api/query/feedback",
             json={
@@ -101,7 +103,10 @@ def test_public_query_feedback_and_admin_gap_board(tmp_path: Path, monkeypatch: 
                 "reason_tag": "missing_clause",
                 "comment": "=遗漏了微型纸盒第12条豁免细则",
             },
-            headers={"X-RegWiki-Source": "vue2_embed"},
+            headers={
+                "X-RegWiki-Source": "vue2_embed",
+                "X-RegWiki-User": urllib.parse.quote("李四(法规组)", safe=""),
+            },
         )
         assert r_down1.status_code == 200
 
@@ -127,7 +132,9 @@ def test_public_query_feedback_and_admin_gap_board(tmp_path: Path, monkeypatch: 
         assert data["feedback_reason_counts"]["outdated"] == 1
         assert len(data["feedback_issues"]) == 2
         assert data["feedback_issues"][0]["question"] == "PFAS 包装限值生效时间？"
+        assert data["feedback_issues"][0]["user_label"] == ""
         assert data["feedback_issues"][1]["reason_label"] == "遗漏条款/义务"
+        assert data["feedback_issues"][1]["user_label"] == "李四(法规组)"
 
         # 3) Audit events filter supports event_type=feedback & status=needs_fix
         r_ev = client.get("/api/audit/events?days=7&event_type=feedback&status=needs_fix", headers=admin_headers)

@@ -16,11 +16,27 @@
         <span class="sub-dot">·</span>
         <span>溯原文</span>
       </p>
+      <div class="hero-corpus-row">
+        <KbChangelogPopover
+          :raw-count="rawCount"
+          :refresh-key="changelogRefreshKey"
+        />
+      </div>
     </div>
 
     <!-- Single Persistent Search Bar (Never jumps away from current page) -->
     <div class="search-shell">
-      <div class="search-bar" :class="{ focused: inputFocused }">
+      <div class="search-row-flex">
+        <button
+          v-if="hasResult"
+          type="button"
+          class="top-home-btn"
+          title="清空当前搜索并返回初始主页"
+          @click="resetToHome"
+        >
+          ← 返回主页
+        </button>
+        <div class="search-bar" :class="{ focused: inputFocused }">
         <el-icon class="search-icon"><Search /></el-icon>
         <input
           ref="inputRef"
@@ -60,6 +76,7 @@
             <span class="bi-badge">中/EN</span>
             <span>双语搜索</span>
           </button>
+        </div>
         </div>
       </div>
 
@@ -526,6 +543,28 @@
         </template>
       </div>
     </el-drawer>
+
+    <!-- Bottom-Right Floating Action Dock: Admin on Landing, Back-to-Home after Search -->
+    <div class="portal-floating-dock">
+      <button
+        v-if="!hasResult"
+        type="button"
+        class="dock-btn dock-admin-btn"
+        title="进入法规知识库管理后台"
+        @click="emit('open-admin')"
+      >
+        管理后台 ↗
+      </button>
+      <button
+        v-else
+        type="button"
+        class="dock-btn dock-home-btn"
+        title="清空当前结果并返回搜索主页"
+        @click="resetToHome"
+      >
+        ← 返回搜索主页
+      </button>
+    </div>
   </div>
 </template>
 
@@ -533,6 +572,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, type CitationDisplayMode, type RecommendedQueryItem } from '../api'
+import KbChangelogPopover from '../components/KbChangelogPopover.vue'
 import RawTableEvidenceViewer from '../components/RawTableEvidenceViewer.vue'
 import { formatCategory, formatStatus } from '../utils/labels'
 import { normalizeWikiTitleKey, renderWikiMarkdown, stripWikilinksForCopy } from '../utils/markdown'
@@ -559,16 +599,24 @@ const props = withDefaults(
   defineProps<{
     embedMode?: boolean
     userLabel?: string
+    rawCount?: number
+    changelogRefreshKey?: number
     recommendedQueries?: RecommendedQueryItem[]
     citationDisplay?: CitationDisplayMode
   }>(),
   {
     embedMode: false,
     userLabel: '',
+    rawCount: 0,
+    changelogRefreshKey: 0,
     recommendedQueries: undefined,
     citationDisplay: 'full',
   }
 )
+
+const emit = defineEmits<{
+  (e: 'open-admin'): void
+}>()
 
 const isCompactCitations = computed(() => props.citationDisplay === 'compact')
 const zhCiteRenderMode = computed<'full' | 'compact'>(() => (isCompactCitations.value ? 'compact' : 'full'))
@@ -1336,18 +1384,30 @@ defineExpose({ resetToHome })
 <style scoped>
 .portal-page {
   box-sizing: border-box;
-  max-width: 820px;
+  max-width: 860px;
   width: 100%;
   margin: 0 auto;
-  padding: 9vh 24px 72px;
+  padding: 8vh 24px 84px;
   transition: max-width 0.24s ease, padding-top 0.24s ease;
 }
 .portal-page.has-result {
-  max-width: 1320px;
-  padding-top: 18px;
+  max-width: 1440px;
+  padding: 14px 24px 84px;
 }
 .portal-page.has-result.is-bilingual {
-  max-width: 1520px;
+  max-width: 1600px;
+}
+/* Embedded in business system's right content pane: remove excessive left whitespace */
+.portal-page.is-embed {
+  max-width: 980px;
+  margin: 0;
+  padding: 4.5vh 28px 84px;
+}
+.portal-page.is-embed.has-result,
+.portal-page.is-embed.has-result.is-bilingual {
+  max-width: 100%;
+  margin: 0;
+  padding: 12px 20px 84px;
 }
 
 .hero-head {
@@ -1398,23 +1458,105 @@ defineExpose({ resetToHome })
   color: #93c5fd;
   font-weight: 700;
 }
+.hero-corpus-row {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
 
 .search-shell {
   position: sticky;
-  top: 56px;
+  top: 0;
   z-index: 10;
   background: transparent;
-  padding: 6px 0 10px;
+  padding: 10px 0 10px;
 }
-.portal-page.is-embed .search-shell {
-  top: 0;
+.search-row-flex {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-.portal-page.is-embed .result-side-rail {
-  top: 108px;
+.search-row-flex .search-bar {
+  flex: 1;
+  min-width: 0;
+}
+.top-home-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1.5px solid #bfdbfe;
+  background: #ffffff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.16);
+  transition: all 0.15s ease;
+}
+.top-home-btn:hover {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1e40af;
+  transform: translateY(-1px);
+}
+.portal-page.has-result .result-side-rail {
+  top: 104px;
 }
 .portal-page.has-result .search-shell {
-  background: rgba(248, 250, 252, 0.9);
+  background: rgba(248, 250, 252, 0.92);
   backdrop-filter: blur(10px);
+}
+
+/* Bottom-Right Floating Dock */
+.portal-floating-dock {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: all 0.16s ease;
+}
+.dock-admin-btn {
+  border: 1px solid #cbd5e1;
+  background: rgba(255, 255, 255, 0.94);
+  color: #334155;
+  box-shadow: 0 6px 20px -4px rgba(15, 23, 42, 0.14);
+}
+.dock-admin-btn:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
+  transform: translateY(-1px);
+}
+.dock-home-btn {
+  border: 1.5px solid #2563eb;
+  background: rgba(37, 99, 235, 0.94);
+  color: #ffffff;
+  box-shadow: 0 8px 22px -4px rgba(37, 99, 235, 0.42);
+}
+.dock-home-btn:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px -4px rgba(29, 78, 216, 0.50);
 }
 .search-bar {
   display: flex;
@@ -1644,8 +1786,14 @@ defineExpose({ resetToHome })
   .search-btn-bilingual { padding: 7px 10px; font-size: 12px; }
 }
 @media (max-width: 640px) {
-  .portal-page { padding: 5vh 14px 48px; }
-  .portal-page.has-result { padding: 14px 12px 48px; }
+  .portal-page,
+  .portal-page.is-embed { padding: 4vh 14px 76px; }
+  .portal-page.has-result,
+  .portal-page.is-embed.has-result { padding: 10px 12px 76px; }
+  .search-row-flex { flex-wrap: wrap; }
+  .top-home-btn { height: 34px; padding: 0 12px; font-size: 12px; }
+  .portal-floating-dock { right: 14px; bottom: 14px; }
+  .dock-btn { padding: 8px 13px; font-size: 12.5px; }
   .hero-title { font-size: 26px; }
   .scenario-grid { grid-template-columns: 1fr; }
   .search-bar { border-radius: 18px; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }

@@ -666,7 +666,7 @@ def get_audit_summary(
                 rtag = str(ev.get("reason_tag") or "").strip().lower()
                 if rtag:
                     feedback_reason_counts[rtag] += 1
-                if len(feedback_issues) < 20:
+                if len(feedback_issues) < 50:
                     feedback_issues.append(
                         {
                             "id": str(ev.get("req_id") or ev.get("id") or ""),
@@ -679,6 +679,7 @@ def get_audit_summary(
                             "answer_preview": str(ev.get("answer_preview") or ""),
                             "bilingual": bool(ev.get("bilingual")),
                             "client_ip": ip,
+                            "user_label": ulabel,
                             "source": src,
                         }
                     )

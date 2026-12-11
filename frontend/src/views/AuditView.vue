@@ -224,13 +224,26 @@
             </el-tag>
           </div>
           <div class="feedback-reason-summary">
-            <span
+            <button
               v-for="(cnt, rtag) in (summary?.feedback_reason_counts || {})"
               :key="rtag"
-              class="fb-stat-pill"
+              type="button"
+              class="fb-stat-pill is-filterable"
+              :class="{ 'is-active': fbReasonFilter === String(rtag) }"
+              :title="fbReasonFilter === String(rtag) ? '点击取消筛选' : '点击仅看此类纠错'"
+              @click="toggleFbReasonFilter(String(rtag))"
             >
               {{ feedbackReasonLabel(String(rtag)) }}：<strong>{{ cnt }}</strong>
-            </span>
+            </button>
+            <el-button
+              v-if="fbReasonFilter"
+              size="small"
+              link
+              type="info"
+              @click="fbReasonFilter = ''; fbPage = 1"
+            >
+              清除筛选
+            </el-button>
             <el-button
               v-if="(kpis.feedback_up || 0) + (kpis.feedback_down || 0) > 0"
               size="small"
@@ -244,9 +257,9 @@
         </div>
       </template>
 
-      <div v-if="summary?.feedback_issues?.length" class="fb-issue-list">
+      <div v-if="pagedFeedbackIssues.length" class="fb-issue-list">
         <div
-          v-for="item in summary.feedback_issues"
+          v-for="item in pagedFeedbackIssues"
           :key="item.id || `${item.ts}-${item.question}`"
           class="fb-issue-row"
         >
@@ -255,7 +268,28 @@
               <span class="fb-issue-reason">{{ item.reason_label || '待核查' }}</span>
               <span class="fb-issue-q">{{ item.question }}</span>
               <el-tag v-if="item.bilingual" size="small" type="primary" effect="plain">双语</el-tag>
-              <span class="fb-issue-time">{{ formatTime(item.ts) }} · {{ item.client_ip }}</span>
+            </div>
+            <div class="fb-issue-meta-bar">
+              <button
+                v-if="item.user_label"
+                type="button"
+                class="fb-user-pill"
+                title="点击筛选该用户的全部访问与反馈记录"
+                @click="quickFilterIp(item.user_label)"
+              >
+                提交人：{{ item.user_label }}
+              </button>
+              <span v-else class="fb-user-anon">提交人：未带姓名</span>
+              <button
+                type="button"
+                class="fb-meta-ip"
+                title="点击筛选该 IP 的访问与反馈记录"
+                @click="quickFilterIp(item.client_ip)"
+              >
+                {{ item.client_ip }}
+              </button>
+              <span v-if="item.source" class="fb-meta-source">{{ sourceLabel(item.source) }}</span>
+              <span class="fb-issue-time">{{ formatTime(item.ts) }}</span>
             </div>
             <div v-if="item.comment" class="fb-issue-comment">
               用户补充说明：{{ item.comment }}
@@ -295,10 +329,33 @@
             </button>
           </div>
         </div>
+
+        <div v-if="filteredFeedbackIssues.length > fbPageSize || hasMoreFeedbackBeyondBoard" class="fb-board-footer">
+          <span v-if="hasMoreFeedbackBeyondBoard" class="fb-overflow-hint">
+            当前看板展示最近 {{ summary?.feedback_issues?.length || 0 }} 条（本区间共 {{ kpis.feedback_down }} 条纠错）
+            <el-button link type="primary" size="small" @click="quickFilterFeedbackIssues">
+              在下方查看全部 {{ kpis.feedback_down }} 条明细 →
+            </el-button>
+          </span>
+          <span v-else class="fb-overflow-hint">
+            共 {{ filteredFeedbackIssues.length }} 条待改进记录
+          </span>
+
+          <el-pagination
+            v-if="filteredFeedbackIssues.length > fbPageSize"
+            v-model:current-page="fbPage"
+            v-model:page-size="fbPageSize"
+            :page-sizes="[5, 10, 20]"
+            :total="filteredFeedbackIssues.length"
+            layout="sizes, prev, pager, next"
+            small
+            background
+          />
+        </div>
       </div>
       <el-empty
         v-else
-        description="当前统计区间内暂无用户纠错反馈（员工在前台点 👎 提交后将实时汇总至此）"
+        :description="fbReasonFilter ? '该原因分类下暂无纠错记录' : '当前统计区间内暂无用户纠错反馈（员工在前台点 👎 提交后将实时汇总至此）'"
         :image-size="48"
       />
     </el-card>
@@ -689,6 +746,30 @@ const emptyKpis: AuditSummaryKpis = {
 
 const kpis = computed(() => summary.value?.kpis || emptyKpis)
 
+const fbReasonFilter = ref('')
+const fbPage = ref(1)
+const fbPageSize = ref(5)
+
+const filteredFeedbackIssues = computed(() => {
+  const list = summary.value?.feedback_issues || []
+  if (!fbReasonFilter.value) return list
+  return list.filter((it) => (it.reason_tag || '') === fbReasonFilter.value)
+})
+
+const pagedFeedbackIssues = computed(() => {
+  const start = (fbPage.value - 1) * fbPageSize.value
+  return filteredFeedbackIssues.value.slice(start, start + fbPageSize.value)
+})
+
+const hasMoreFeedbackBeyondBoard = computed(
+  () => (kpis.value.feedback_down || 0) > (summary.value?.feedback_issues?.length || 0)
+)
+
+function toggleFbReasonFilter(tag: string) {
+  fbReasonFilter.value = fbReasonFilter.value === tag ? '' : tag
+  fbPage.value = 1
+}
+
 function buildDateParams(): { days?: number; start_date?: string; end_date?: string } {
   if (rangePreset.value === 'custom' && customDates.value && customDates.value.length === 2) {
     return { start_date: customDates.value[0], end_date: customDates.value[1] }
@@ -713,6 +794,7 @@ async function loadSummary() {
   loading.value = true
   try {
     summary.value = await api.getAuditSummary(buildDateParams())
+    fbPage.value = 1
   } catch (err: any) {
     ElMessage.error(err?.message || '读取使用监控汇总失败')
   } finally {
@@ -976,11 +1058,88 @@ onMounted(() => {
   font-size: 12px;
   color: #6b7280;
   background: #f3f4f6;
+  border: 1px solid transparent;
   padding: 2px 9px;
   border-radius: 999px;
 }
+.fb-stat-pill.is-filterable {
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.fb-stat-pill.is-filterable:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.fb-stat-pill.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
 .fb-stat-pill strong {
   color: #111827;
+}
+.fb-issue-meta-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.fb-user-pill {
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.fb-user-pill:hover {
+  background: #dbeafe;
+  border-color: #60a5fa;
+}
+.fb-user-anon {
+  font-size: 11.5px;
+  color: #9ca3af;
+}
+.fb-meta-ip {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  color: #4b5563;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+}
+.fb-meta-ip:hover {
+  color: #2563eb;
+  text-decoration: underline;
+}
+.fb-meta-source {
+  font-size: 11px;
+  color: #4b5563;
+  background: #f3f4f6;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.fb-board-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed #fde68a;
+}
+.fb-overflow-hint {
+  font-size: 12px;
+  color: #6b7280;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .fb-issue-list {
   display: flex;

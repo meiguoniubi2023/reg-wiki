@@ -1,7 +1,7 @@
 <template>
   <el-popover
     v-model:visible="popoverVisible"
-    placement="bottom-end"
+    placement="bottom"
     :width="456"
     trigger="hover"
     :show-after="120"

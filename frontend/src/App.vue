@@ -3,30 +3,16 @@
   <!-- MODE 1 (DEFAULT): 极简用户端门户 (单页 AI 法规智搜，前后台职责隔离) -->
   <!-- =================================================================== -->
   <div v-if="appMode === 'portal'" class="portal-shell" :class="{ 'is-embed-shell': isEmbedMode }">
-    <header class="portal-topbar">
-      <div class="portal-brand" @click="goPortalSearch">
-        <div class="portal-logo">法</div>
-        <span>企业法规智搜</span>
-      </div>
-
-      <nav class="portal-nav">
-        <KbChangelogPopover
-          :raw-count="status?.raw_count ?? 0"
-          :refresh-key="changelogRefreshKey"
-        />
-        <button class="portal-admin-btn" @click="enterAdmin('pipeline')">
-          管理后台 ↗
-        </button>
-      </nav>
-    </header>
-
     <main class="portal-main">
       <SearchPortalView
         ref="portalSearchRef"
         :embed-mode="isEmbedMode"
         :user-label="embedUserLabel"
+        :raw-count="status?.raw_count ?? 0"
+        :changelog-refresh-key="changelogRefreshKey"
         :recommended-queries="status?.recommended_queries"
         :citation-display="status?.query_citation_display"
+        @open-admin="enterAdmin('pipeline')"
       />
     </main>
   </div>
@@ -207,7 +193,6 @@ import {
   setCurrentUserLabel,
 } from './api/http'
 import { useVaultStatus } from './composables/useVaultStatus'
-import KbChangelogPopover from './components/KbChangelogPopover.vue'
 import { handleSmartTableClick } from './utils/markdown'
 import SearchPortalView from './views/SearchPortalView.vue'
 import PipelineView from './views/PipelineView.vue'
@@ -253,10 +238,6 @@ const adminHeaderTitle = computed(() => {
   }
   return map[adminTab.value] || ''
 })
-
-function goPortalSearch() {
-  portalSearchRef.value?.resetToHome()
-}
 
 function focusPasswordInput() {
   nextTick(() => {
@@ -393,82 +374,6 @@ onUnmounted(() => {
     linear-gradient(180deg, #f5f9ff 0%, #f8fafc 48%, #ffffff 100%);
   display: flex;
   flex-direction: column;
-}
-.portal-topbar {
-  height: 56px;
-  padding: 0 28px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid rgba(219, 234, 254, 0.85);
-  position: sticky;
-  top: 0;
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(12px);
-  z-index: 30;
-}
-.portal-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 15.5px;
-  font-weight: 700;
-  color: #0f172a;
-  cursor: pointer;
-}
-.portal-logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32);
-}
-.portal-nav {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.portal-corpus-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: #1e40af;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
-  user-select: none;
-}
-.corpus-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
-}
-.portal-admin-btn {
-  padding: 6px 13px;
-  border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: rgba(255, 255, 255, 0.92);
-  font-size: 13px;
-  font-weight: 500;
-  color: #334155;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.portal-admin-btn:hover {
-  border-color: #2563eb;
-  color: #2563eb;
-  background: #eff6ff;
 }
 .portal-main {
   flex: 1;

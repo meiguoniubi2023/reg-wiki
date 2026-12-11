@@ -153,6 +153,7 @@ export interface AuditFeedbackIssueItem {
   answer_preview: string
   bilingual: boolean
   client_ip: string
+  user_label?: string
   source: string
 }
 
