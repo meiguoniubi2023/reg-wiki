@@ -98,12 +98,20 @@ def test_welcome_notice_api_auth_validation_and_status_delivery(
         )
         assert r_bad.status_code == 400
 
+        # Removed legacy 'once' frequency is rejected on write
+        r_once = client.put(
+            "/api/config/welcome-notice",
+            json={"enabled": True, "frequency": "once", "title": "t", "content": "c"},
+            headers=admin_headers,
+        )
+        assert r_once.status_code == 400
+
         # Valid admin update persists and appears in /api/status and /api/config
         r_ok = client.put(
             "/api/config/welcome-notice",
             json={
                 "enabled": True,
-                "frequency": "once",
+                "frequency": "always",
                 "badge": "试用提醒",
                 "title": "内部试用须知",
                 "content": "- 仅供内部参考\n- 欢迎点踩反馈",
@@ -113,7 +121,7 @@ def test_welcome_notice_api_auth_validation_and_status_delivery(
         )
         assert r_ok.status_code == 200
         assert r_ok.json()["saved"] is True
-        assert r_ok.json()["welcome_notice"]["frequency"] == "once"
+        assert r_ok.json()["welcome_notice"]["frequency"] == "always"
 
         r_status2 = client.get("/api/status")
         assert r_status2.json()["welcome_notice"]["title"] == "内部试用须知"

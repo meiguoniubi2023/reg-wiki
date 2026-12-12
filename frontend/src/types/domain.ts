@@ -5,7 +5,7 @@ export interface RecommendedQueryItem {
   query: string
 }
 
-export type WelcomeNoticeFrequency = 'daily' | 'always' | 'once'
+export type WelcomeNoticeFrequency = 'daily' | 'always'
 
 export interface WelcomeNoticeConfig {
   enabled: boolean

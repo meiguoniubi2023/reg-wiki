@@ -800,7 +800,7 @@
           </template>
 
           <div class="wn-intro-tip">
-            用户进入前台搜索页时以友好弹框展示当前系统说明（例如提示处于试点试用期、说明收录边界、引导点击 👎 提意见）。保存后前台免重启热生效；若在「每天首次」或「每版仅首次」模式下修改了文案，用户下次进入会自动重新提醒一次。
+            用户进入前台搜索页时以友好弹框展示当前系统说明（例如提示处于试点试用期、说明收录边界、引导点击 👎 提意见）。保存后前台免重启热生效；若在「每天首次」模式下修改了文案，用户下次进入会自动重新提醒一次。
           </div>
 
           <el-form label-width="110px" size="small" class="wn-form">
@@ -815,7 +815,6 @@
               <el-radio-group v-model="welcomeNoticeForm.frequency" :disabled="!welcomeNoticeForm.enabled">
                 <el-radio-button label="daily">每天首次进入（推荐）</el-radio-button>
                 <el-radio-button label="always">每次进入都弹出</el-radio-button>
-                <el-radio-button label="once">每版文案仅首次弹出</el-radio-button>
               </el-radio-group>
             </el-form-item>
 
@@ -1548,7 +1547,7 @@ async function handleSavePortalTexts() {
 function applyWelcomeNoticeToForm(n: Partial<WelcomeNoticeConfig>) {
   welcomeNoticeForm.enabled = Boolean(n.enabled ?? true)
   welcomeNoticeForm.frequency =
-    n.frequency === 'always' || n.frequency === 'once' ? n.frequency : 'daily'
+    n.frequency === 'always' ? 'always' : 'daily'
   welcomeNoticeForm.badge = String(n.badge ?? '')
   welcomeNoticeForm.title = String(n.title ?? '')
   welcomeNoticeForm.content = String(n.content ?? '')

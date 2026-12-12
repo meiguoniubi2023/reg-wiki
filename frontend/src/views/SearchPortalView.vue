@@ -755,7 +755,6 @@ function shouldAutoShowWelcomeNotice(n: WelcomeNoticeConfig): boolean {
   const curVersion = String(n.updated_at || '')
   if (!prev) return true
   if (prev.version !== curVersion) return true
-  if (freq === 'once') return false
   return prev.date !== getTodayLocalDateKey()
 }
 

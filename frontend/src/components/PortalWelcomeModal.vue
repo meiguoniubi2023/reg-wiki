@@ -62,7 +62,6 @@ const renderedContent = computed(() => {
 const frequencyHint = computed(() => {
   const f = props.notice?.frequency || 'daily'
   if (f === 'always') return '每次进入提示 · 可随时点击右下角「试用说明」重看'
-  if (f === 'once') return '确认后不再重复弹出 · 右下角「试用说明」可随时重看'
   return '今日内不再重复弹出 · 右下角「试用说明」可随时重看'
 })
 

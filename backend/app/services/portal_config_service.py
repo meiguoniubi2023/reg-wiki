@@ -10,7 +10,7 @@ from app.repositories.vault_repo import normalize_timestamp_iso, now_timestamp
 
 _PORTAL_CFG_LOCK = threading.RLock()
 VALID_TONES = ("blue", "emerald", "violet", "amber")
-VALID_NOTICE_FREQUENCIES = ("daily", "always", "once")
+VALID_NOTICE_FREQUENCIES = ("daily", "always")
 MAX_RECOMMENDED_QUERIES = 8
 
 DEFAULT_WELCOME_NOTICE: Dict[str, Any] = {
@@ -373,7 +373,7 @@ def save_welcome_notice(vault_root: Path, raw_notice: Dict[str, Any]) -> Dict[st
         raise BadRequestError("welcome_notice 必须是对象。")
     freq = str(raw_notice.get("frequency") or "daily").strip().lower()
     if freq not in VALID_NOTICE_FREQUENCIES:
-        raise BadRequestError(f"不支持的弹出频次：{freq}（可选：daily / always / once）")
+        raise BadRequestError(f"不支持的弹出频次：{freq}（可选：daily / always）")
     title = str(raw_notice.get("title") or "").strip()[:80]
     content = str(raw_notice.get("content") or "").replace("\r\n", "\n").strip()[:2000]
     if bool(raw_notice.get("enabled", True)) and (not title or not content):
