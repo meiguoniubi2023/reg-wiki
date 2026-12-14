@@ -2234,19 +2234,13 @@ defineExpose({ resetToHome })
 .prose :deep(h3) {
   scroll-margin-top: 164px;
 }
-.prose :deep(table) {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  overflow-x: auto;
-  border-radius: 8px;
-}
 /* Let answer tables flow naturally with the main page scroll (no nested vertical scrollbar),
  * while keeping horizontal scrolling for wide Excel tables. */
 .result-area .markdown-body :deep(.md-table-scroll) {
   max-height: none;
   overflow-y: visible;
   overflow-x: auto;
+  scrollbar-gutter: auto;
 }
 
 /* Sticky Right Rail (Sources, TOC, Follow-ups) */

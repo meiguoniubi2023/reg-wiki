@@ -134,6 +134,11 @@ html.is-embed-doc body::-webkit-scrollbar-thumb:hover {
   min-width: 100%;
 }
 
+.markdown-body .md-table-shell.is-fluid-table table.md-smart-table {
+  width: 100%;
+  table-layout: auto;
+}
+
 .markdown-body th,
 .markdown-body td {
   border-right: 1px solid #e2e8f0;
@@ -171,34 +176,53 @@ html.is-embed-doc body::-webkit-scrollbar-thumb:hover {
   background: #f0f7ff;
 }
 
-/* 4-tier smart column width classes */
-.markdown-body .md-col-xs {
+/* Fluid column sizing for regular 2–4 column tables: fill full container width naturally */
+.markdown-body .md-table-shell.is-fluid-table .md-col-xs {
+  width: 1%;
+  min-width: 88px;
+  white-space: nowrap;
+}
+
+.markdown-body .md-table-shell.is-fluid-table .md-col-sm {
+  min-width: 132px;
+  word-break: break-word;
+}
+
+.markdown-body .md-table-shell.is-fluid-table .md-col-md,
+.markdown-body .md-table-shell.is-fluid-table .md-col-lg {
+  min-width: 180px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+/* 4-tier capped column widths strictly for wide multi-column tables (>= 5 cols or dense 4-col tables) */
+.markdown-body .md-table-shell.is-wide-table .md-col-xs {
   min-width: 72px;
   max-width: 124px;
   white-space: nowrap;
 }
 
-.markdown-body .md-col-sm {
+.markdown-body .md-table-shell.is-wide-table .md-col-sm {
   min-width: 112px;
   max-width: 190px;
   word-break: break-word;
 }
 
-.markdown-body .md-col-md {
+.markdown-body .md-table-shell.is-wide-table .md-col-md {
   min-width: 185px;
   max-width: 290px;
   word-break: break-word;
 }
 
-.markdown-body .md-col-lg {
+.markdown-body .md-table-shell.is-wide-table .md-col-lg {
   min-width: 280px;
   max-width: 440px;
   white-space: normal;
   word-break: break-word;
 }
 
-.markdown-body th.md-col-md,
-.markdown-body th.md-col-lg {
+.markdown-body .md-table-shell.is-wide-table th.md-col-md,
+.markdown-body .md-table-shell.is-wide-table th.md-col-lg {
   white-space: normal;
 }
 

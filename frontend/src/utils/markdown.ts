@@ -317,7 +317,8 @@ function enhanceMarkdownTables(html: string): string {
       if (st.maxLen <= 90 && st.maxBr <= 2) return 'md-col-md'
       return 'md-col-lg'
     })
-    const hasLgCol = colClasses.includes('md-col-lg')
+    const lgColCount = colClasses.filter((c) => c === 'md-col-lg').length
+    const isWideTable = colCount >= 5 || (colCount === 4 && lgColCount >= 2)
 
     headCells.forEach((th, idx) => {
       if (colClasses[idx]) th.classList.add(colClasses[idx])
@@ -363,18 +364,16 @@ function enhanceMarkdownTables(html: string): string {
 
     const shell = document.createElement('div')
     shell.className = 'md-table-shell'
-    if (colCount >= 5 || hasLgCol) {
-      shell.classList.add('is-wide-table')
-    }
+    shell.classList.add(isWideTable ? 'is-wide-table' : 'is-fluid-table')
 
-    const showBar = clampedCount > 0 || colCount >= 5 || bodyRows.length >= 8
+    const showBar = clampedCount > 0 || isWideTable || bodyRows.length >= 8
     if (showBar) {
       const bar = document.createElement('div')
       bar.className = 'md-table-bar'
 
       const meta = document.createElement('span')
       meta.className = 'md-table-meta'
-      const scrollHint = colCount >= 5 || hasLgCol ? ' · 支持横向滚动' : ''
+      const scrollHint = isWideTable ? ' · 支持横向滚动' : ''
       meta.textContent = `共 ${bodyRows.length} 行 · ${colCount} 列${scrollHint}`
       bar.appendChild(meta)
 
