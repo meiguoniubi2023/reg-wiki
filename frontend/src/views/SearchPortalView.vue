@@ -1549,11 +1549,13 @@ defineExpose({ resetToHome })
 .portal-page.has-result.is-bilingual {
   max-width: 1600px;
 }
-/* Embedded in business system's right content pane: remove excessive left whitespace */
+/* Embedded in business system's right content pane:
+ * - Default landing homepage stays centered so it doesn't hug the host's left sidebar
+ * - Search result view expands left-aligned across the content pane to avoid wasted space */
 .portal-page.is-embed {
-  max-width: 980px;
-  margin: 0;
-  padding: 4.5vh 28px 84px;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 6vh 24px 84px;
 }
 .portal-page.is-embed.has-result,
 .portal-page.is-embed.has-result.is-bilingual {
@@ -2024,6 +2026,11 @@ defineExpose({ resetToHome })
   grid-template-columns: minmax(0, 1fr);
   max-width: 960px;
   margin-left: auto;
+  margin-right: auto;
+}
+.portal-page.is-embed.has-result .result-layout.is-single-col {
+  max-width: 1080px;
+  margin-left: 0;
   margin-right: auto;
 }
 .result-area {
