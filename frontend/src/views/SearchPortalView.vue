@@ -77,8 +77,8 @@
         </div>
       </div>
 
-      <!-- Compact Example Chips shown ONLY in result mode so reading stays uncluttered -->
-      <div v-if="hasResult && quickChips.length > 0" class="chips-row">
+      <!-- Compact Example Chips shown ONLY in standalone result mode; embedded mode keeps a slim single-row bar (follow-ups live in the right rail) -->
+      <div v-if="hasResult && !embedMode && quickChips.length > 0" class="chips-row">
         <button
           v-for="chip in quickChips"
           :key="chip"
@@ -391,12 +391,12 @@
               <span class="side-source-arrow">›</span>
             </button>
             <button
-              v-if="isCompactCitations && sourcePills.length > 4"
+              v-if="sourceCollapseLimit > 0 && sourcePills.length > sourceCollapseLimit"
               type="button"
               class="side-source-more-btn"
               @click="sourcesExpanded = !sourcesExpanded"
             >
-              {{ sourcesExpanded ? '收起次要依据 ▴' : `展开其余 ${sourcePills.length - 4} 条依据 ▾` }}
+              {{ sourcesExpanded ? '收起次要依据 ▴' : `展开其余 ${sourcePills.length - sourceCollapseLimit} 条依据 ▾` }}
             </button>
           </div>
         </div>
@@ -541,8 +541,8 @@
       </div>
     </el-drawer>
 
-    <!-- Bottom-Right Floating Action Dock: Welcome Guide + Admin on Landing, Back-to-Home after Search -->
-    <div class="portal-floating-dock">
+    <!-- Bottom-Right Floating Action Dock: Welcome Guide + Admin on Landing; in embedded result mode the pinned top-left back button stays always visible so omit duplicate bottom-right button -->
+    <div v-if="!hasResult || !embedMode" class="portal-floating-dock">
       <template v-if="!hasResult">
         <button
           v-if="welcomeNotice?.enabled"
@@ -1005,9 +1005,16 @@ const sourcePills = computed<SourcePill[]>(() => {
 
 const totalEvidenceCount = computed(() => sourcePills.value.length)
 
+const sourceCollapseLimit = computed(() => {
+  if (isCompactCitations.value) return 4
+  if (props.embedMode) return 5
+  return 0
+})
+
 const visibleSourcePills = computed(() => {
-  if (isCompactCitations.value && !sourcesExpanded.value && sourcePills.value.length > 4) {
-    return sourcePills.value.slice(0, 4)
+  const limit = sourceCollapseLimit.value
+  if (limit > 0 && !sourcesExpanded.value && sourcePills.value.length > limit) {
+    return sourcePills.value.slice(0, limit)
   }
   return sourcePills.value
 })
@@ -1105,6 +1112,17 @@ function scrollToHeading(idx: number) {
   const nodes = root.querySelectorAll('h2, h3')
   const el = nodes[idx] as HTMLElement | undefined
   if (!el) return
+  const scrollPane = el.closest('.result-main-card') as HTMLElement | null
+  if (scrollPane) {
+    const oy = window.getComputedStyle(scrollPane).overflowY
+    if ((oy === 'auto' || oy === 'scroll') && scrollPane.scrollHeight > scrollPane.clientHeight + 2) {
+      const paneRect = scrollPane.getBoundingClientRect()
+      const elRect = el.getBoundingClientRect()
+      const targetTop = Math.max(0, scrollPane.scrollTop + (elRect.top - paneRect.top) - 16)
+      scrollPane.scrollTo({ top: targetTop, behavior: 'smooth' })
+      return
+    }
+  }
   el.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
@@ -2223,6 +2241,13 @@ defineExpose({ resetToHome })
   overflow-x: auto;
   border-radius: 8px;
 }
+/* Let answer tables flow naturally with the main page scroll (no nested vertical scrollbar),
+ * while keeping horizontal scrolling for wide Excel tables. */
+.result-area .markdown-body :deep(.md-table-scroll) {
+  max-height: none;
+  overflow-y: visible;
+  overflow-x: auto;
+}
 
 /* Sticky Right Rail (Sources, TOC, Follow-ups) */
 .result-side-rail {
@@ -2234,6 +2259,108 @@ defineExpose({ resetToHome })
   flex-direction: column;
   gap: 14px;
   padding-bottom: 6px;
+}
+
+/* Embedded desktop split-pane workbench (Scheme A):
+ * Lock the outer iframe page height (0 page scrollbar), pin the search header on top,
+ * and let the left answer pane and right sources/TOC rail scroll independently side-by-side. */
+@media (min-width: 1041px) {
+  .portal-page.is-embed.has-result,
+  .portal-page.is-embed.has-result.is-bilingual {
+    height: 100vh;
+    max-height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 14px 12px;
+  }
+  .portal-page.is-embed.has-result .search-shell {
+    position: static;
+    flex-shrink: 0;
+    padding: 2px 0 8px;
+    background: transparent;
+    backdrop-filter: none;
+  }
+  .portal-page.is-embed.has-result .top-home-btn {
+    height: 40px;
+    padding: 0 14px;
+    font-size: 12.5px;
+  }
+  .portal-page.is-embed.has-result .search-bar {
+    padding: 4px 5px 4px 14px;
+  }
+  .portal-page.is-embed.has-result .search-btn {
+    padding: 7px 15px;
+    font-size: 13px;
+  }
+  .portal-page.is-embed.has-result .search-btn-bilingual {
+    padding: 6px 11px;
+    font-size: 12.5px;
+  }
+  .portal-page.is-embed.has-result .result-layout {
+    flex: 1;
+    min-height: 0;
+    margin-top: 2px;
+    gap: 14px;
+    align-items: stretch;
+    overflow: hidden;
+  }
+  .portal-page.is-embed.has-result > .result-area {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .portal-page.is-embed.has-result .result-main-card {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 18px 24px 24px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+  }
+  .portal-page.is-embed.has-result .result-side-rail {
+    position: static;
+    top: auto;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 0 4px 16px 0;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+  }
+  .portal-page.is-embed.has-result .result-main-card:hover,
+  .portal-page.is-embed.has-result .result-side-rail:hover {
+    scrollbar-color: rgba(148, 163, 184, 0.58) transparent;
+  }
+  .portal-page.is-embed.has-result .result-main-card::-webkit-scrollbar,
+  .portal-page.is-embed.has-result .result-side-rail::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .portal-page.is-embed.has-result .result-main-card::-webkit-scrollbar-track,
+  .portal-page.is-embed.has-result .result-side-rail::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .portal-page.is-embed.has-result .result-main-card::-webkit-scrollbar-thumb,
+  .portal-page.is-embed.has-result .result-side-rail::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.24);
+    border-radius: 999px;
+  }
+  .portal-page.is-embed.has-result .result-main-card:hover::-webkit-scrollbar-thumb,
+  .portal-page.is-embed.has-result .result-side-rail:hover::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.52);
+  }
+  .portal-page.is-embed.has-result .result-main-card::-webkit-scrollbar-thumb:hover,
+  .portal-page.is-embed.has-result .result-side-rail::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.78);
+  }
+  .portal-page.is-embed.has-result .prose :deep(h2),
+  .portal-page.is-embed.has-result .prose :deep(h3) {
+    scroll-margin-top: 16px;
+  }
 }
 .side-card {
   padding: 15px 16px;

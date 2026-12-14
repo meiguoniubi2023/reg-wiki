@@ -16,6 +16,30 @@ body,
   color: #303133;
 }
 
+/* Slim, unobtrusive scrollbar when embedded inside host business system iframe */
+html.is-embed-doc {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+html.is-embed-doc::-webkit-scrollbar,
+html.is-embed-doc body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+html.is-embed-doc::-webkit-scrollbar-track,
+html.is-embed-doc body::-webkit-scrollbar-track {
+  background: transparent;
+}
+html.is-embed-doc::-webkit-scrollbar-thumb,
+html.is-embed-doc body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.5);
+  border-radius: 999px;
+}
+html.is-embed-doc::-webkit-scrollbar-thumb:hover,
+html.is-embed-doc body::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.72);
+}
+
 .markdown-body {
   font-size: 14px;
   line-height: 1.75;

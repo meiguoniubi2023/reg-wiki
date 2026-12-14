@@ -344,6 +344,9 @@ onMounted(() => {
   }
   if (isEmbedMode.value && typeof window !== 'undefined') {
     window.addEventListener('message', handleEmbedMessage)
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.add('is-embed-doc')
+    }
   }
   onAdminUnauthorized(() => {
     if (appMode.value === 'admin') {
@@ -362,6 +365,9 @@ onUnmounted(() => {
   }
   if (isEmbedMode.value && typeof window !== 'undefined') {
     window.removeEventListener('message', handleEmbedMessage)
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.remove('is-embed-doc')
+    }
   }
   onAdminUnauthorized(null)
 })
@@ -377,8 +383,12 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
 }
+.portal-shell.is-embed-shell {
+  min-height: 100%;
+}
 .portal-main {
   flex: 1;
+  min-height: 0;
 }
 
 /* Admin Workbench Shell */
