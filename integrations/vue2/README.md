@@ -2,10 +2,12 @@
 
 本目录提供面向 Vue 2 业务系统与 **企业低代码平台（Vue 2 → JSON 元数据编译）** 的极简零依赖 **`<iframe>` 嵌入壳组件** [RegWikiIframePage.vue](./RegWikiIframePage.vue)。
 
-- **零同步成本**：外部业务系统只托管约 3 KB 的极简纯 ES5 壳组件，RegWiki 服务端升级（如收录范围悬浮窗、推荐搜索、结论先行 + 极简数字角标、双语搜索、管理后台等）**自动实时生效，业务系统零发版**；
+- **零同步成本**：外部业务系统只托管约 3.5 KB 的极简纯 ES5 壳组件，RegWiki 服务端升级（如收录范围悬浮窗、前台多语言文案与试用版提示弹框、3 档回答风格 + 极简数字角标、双语搜索、智能宽表/常规流式表、管理后台等）**自动实时生效，业务系统零发版**；
 - **纯 ES5 低代码安全**：0 外部 `import`、0 ES6 语法、0 正则字面量、0 `>>>` 深度选择器，直接兼容老旧 Vue 2 与低代码平台编译；
-- **自动识别中文登录人**：未显式传入 `:user-label` 时，自动调用 `this.$service.base.getUserInfoSync().userCN` 获取当前业务系统登录人，并通过 `/?embed=1&user=xxx` 及 `postMessage` 透传至 RegWiki；
-- **全链路审计打通**：主站识别 `?embed=1` 后保留完整顶部栏（可查收录范围并直达「管理后台」），所有前台搜索、`👍/👎` 纠错及后台登录/退出/管理操作均自动附带 `X-RegWiki-Source: vue2_embed` 与中文 `X-RegWiki-User` 写入审计日志。
+- **视口高度自适应 + 双栏独立滚动（彻底告别多层滚动条）**：
+  - 壳组件默认 `height="auto"`（配合 `bottomOffset=16`），在挂载、`activated`（兼容 `<keep-alive>`）、窗口缩放与 iframe 加载时自动测量 `getBoundingClientRect().top` 精确贴合宿主剩余可视高度，杜绝撑出业务系统外层第二条滚动条；
+  - 主站识别 `?embed=1` 后去掉冗余顶栏（避免与宿主左上角标题重复）：默认搜索首页居中展示、右下角悬浮「试用说明 / 管理后台」；搜索结果态切换为极简单行固定搜索栏（左上角 `← 返回主页`）+ 左右双栏独立平滑滚动（整页 0 滚动条、点击右侧目录左栏精准定位）。
+- **自动识别中文登录人 + 全链路审计**：未显式传入 `:user-label` 时，自动调用 `this.$service.base.getUserInfoSync().userCN` 获取当前业务系统登录人，并通过 `/?embed=1&user=xxx` 及 `postMessage` 透传至 RegWiki；所有前台搜索、`👍/👎` 纠错及后台操作均自动附带 `X-RegWiki-Source: vue2_embed` 与 `X-RegWiki-User` 写入审计日志。
 
 ---
 
@@ -15,11 +17,11 @@
 将 [RegWikiIframePage.vue](./RegWikiIframePage.vue) 导入页面并传入 RegWiki 主站访问地址（如未传 `:user-label` 将自动读取 `getUserInfoSync().userCN`）：
 
 ```html
-<!-- 情况 1：HTTPS 业务系统（Nginx 同源代理 /regwiki -> RegWiki prod 单端口服务） -->
-<RegWikiIframePage src-base="/regwiki" height="calc(100vh - 84px)" />
+<!-- 情况 1：HTTPS 业务系统（Nginx 同源代理 /regwiki -> RegWiki prod 单端口服务，默认 height="auto" 自动贴合可视高度） -->
+<RegWikiIframePage src-base="/regwiki" />
 
-<!-- 情况 2：HTTP 内网直连（也支持手动显式传入 user-label） -->
-<RegWikiIframePage src-base="http://192.168.0.108:18801" :user-label="currentUser.name" />
+<!-- 情况 2：HTTP 内网直连（可按需传 user-label、bottom-offset 或手动固定 height） -->
+<RegWikiIframePage src-base="http://192.168.0.108:18801" :user-label="currentUser.name" :bottom-offset="16" />
 ```
 
 ### 2. HTTPS 业务系统 Nginx 透传配置（代理 RegWiki `prod` 单端口站点）

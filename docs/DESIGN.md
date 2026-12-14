@@ -287,14 +287,14 @@ updated: "YYYY-MM-DD"
 
 | 配置分组 | 核心配置项（`backend/.env`） | 说明与关键适配策略 |
 | :--- | :--- | :--- |
-| **问答 / 编译模型** | `LLM_BASE_URL`、`LLM_MODEL`、`TOKEN_BUDGET` | 原生对接 Responses API（兼容 OpenAI `/chat/completions`）；显式控制 `thinking: {"type": "disabled"}` 并设置充足 `max_output_tokens`，支持原生 SSE 流式输出（`chat_text_stream`）。 |
-| **语义向量模型** | `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL` | 可选配置：按内容哈希增量更新 L2 归一化向量；留空时自动退化为 BM25Plus + 2 跳图混合检索。 |
-| **多机内网部署** | `APP_MODE`（`dev`/`prod`）、`BIND_HOST`（默认 `0.0.0.0`）、`BACKEND_PORT`、`FRONTEND_PORT`、`PUBLIC_HOST` | `prod` 模式下 FastAPI 直接托管 `frontend/dist` 与 SPA 路由（防目录越权，未知 `/api/*` 严格返回 404），内网部署仅需 1 进程、1 端口。 |
-| **回答输出与双语策略** | `QUERY_STYLE_PRESET`、`QUERY_BILINGUAL_MODE`（`parallel`/`mirror_translate`）、`QUERY_TEMPERATURE`、`QUERY_MAX_OUTPUT_TOKENS`、`QUERY_NONSENSE_GUARD_ENABLED`、`QUERY_MIN_VECTOR_SIM`、`QUERY_REFUSAL_MESSAGE`、`QUERY_CUSTOM_RULES` | 支持管理后台「回答风格与防乱答」免重启热切换、原地写回 `.env`、自动清缓存及 10 版快照一键回退。 |
+| **问答 / 编译模型** | `LLM_BASE_URL`、`LLM_MODEL`、`TOKEN_BUDGET`、`OUTBOUND_MAX_PAYLOAD_KB` | 严格按配置的完整协议地址调用（如 `/api/v3/responses` 或 `/chat/completions`，不做隐式路径猜测）；兼容智谱等 OpenAI 网关（`bigmodel.cn` 自动钳制 `temperature` 在 `[0.01, 0.99]`）；显式控制 `thinking: {"type": "disabled"}`、对话请求体默认 `850 KB` 裁剪护栏（可按内网代理权限调低），支持原生 SSE 流式输出（`chat_text_stream`）。 |
+| **语义向量模型** | `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL` | 可选配置（严格填写完整接口路径，如 `/embeddings/multimodal` 或 `/embeddings`）：按内容哈希增量更新 L2 归一化向量；遇 HTTP 400 超长输入自动裁剪重试（`2400 → 900`）；留空时自动退化为 BM25Plus + 2 跳图混合检索。 |
+| **多机内网部署与跨时区** | `APP_MODE`（`dev`/`prod`）、`BIND_HOST`（默认 `0.0.0.0`）、`BACKEND_PORT`（默认 `18801`）、`FRONTEND_PORT`（默认 `15173`）、`PUBLIC_HOST` | `prod` 模式下 FastAPI 直接托管 `frontend/dist` 与 SPA 路由（防目录越权，未知 `/api/*` 严格返回 404）；后端所有审计/更新/反馈时间戳统一按 **UTC ISO-8601 (`Z`)** 存储，前端按访问者浏览器本地时区渲染（`frontend/src/utils/time.ts`）。 |
+| **回答输出与双语策略** | `QUERY_STYLE_PRESET`（3 档：`balanced`/`conclusion_first`/`strict_table`，旧值自动兼容回退）、`QUERY_CITATION_DISPLAY`（`full`/`compact`）、`QUERY_BILINGUAL_MODE`（`parallel`/`mirror_translate`）、`QUERY_TEMPERATURE`、`QUERY_MAX_OUTPUT_TOKENS`、`QUERY_NONSENSE_GUARD_ENABLED`、`QUERY_MIN_VECTOR_SIM`、`QUERY_REFUSAL_MESSAGE`、`QUERY_CUSTOM_RULES` | 支持管理后台「回答风格与防乱答」免重启热切换、原地写回 `.env`、自动清缓存及 10 版快照一键回退。 |
 | **容量与防刷熔断** | `MAX_RAW_DOCS`、`MAX_UPLOAD_BATCH`、`MAX_UPLOAD_FILE_MB`、`MAX_QUESTION_CHARS`、`RATE_LIMIT_QUERY_PER_MIN`、`RATE_LIMIT_QUERY_PER_HOUR`、`MAX_CONCURRENT_LLM_QUERIES`、`DAILY_LLM_CALL_LIMIT`、`DAILY_TOKEN_BUDGET` | 任一项设为 `0` 表示不限制；均支持管理后台「系统与模型配置」免重启热修改并持久化写回 `.env`。 |
 
 > [!CAUTION]
-> **密钥零明文红线**：`ARK_API_KEY`（可选独立覆盖 `LLM_API_KEY` / `EMBEDDING_API_KEY`）与 `ADMIN_PASSWORD` 严禁硬编码在代码、前端表单、`.env` 文件或便携包中。后端统一在运行时通过 `os.environ.get(...)` 动态读取，API 与前端界面仅展示检测状态（如 `ENV: ARK_API_KEY`），永不回显或落盘密钥明文。
+> **密钥零明文红线**：`ARK_API_KEY`（可选独立覆盖 `LLM_API_KEY` / `EMBEDDING_API_KEY`）、`ADMIN_PASSWORD` 与显式出向代理凭据严禁硬编码在代码、前端表单、`.env` 文件或便携包中。推荐通过 **`ops\manage.bat` 选 `[1]` 写入 Windows DPAPI 加密库（`backend/.secrets/secrets.dpapi`，仅 `SYSTEM` + `Administrators` 可读）**，兼容宿主机环境变量注入；API 与前端界面仅展示检测状态，永不回显或落盘明文。
 
 ---
 
@@ -319,6 +319,8 @@ updated: "YYYY-MM-DD"
 | `POST` | `/api/config/rollback-query-output` | 管理员 | 一键回退回答输出控制配置至上一版或指定历史快照并清空问答缓存 |
 | `POST` | `/api/config/reset-query-output` | 管理员 | 一键恢复回答输出控制配置为系统出厂默认基线（恢复前自动留档快照） |
 | `PUT` | `/api/config/recommended-queries` | 管理员 | 配置首页推荐搜索场景卡片（0~8 条，持久化至 `vault/.index/portal_config.json`，通过 `/api/status` 下发前台） |
+| `PUT` | `/api/config/welcome-notice` | 管理员 | 配置前台进入友好提示弹框（开关、标题/正文/免责/按钮文案、频率 `daily`/`always`） |
+| `PUT` | `/api/config/portal-texts` | 管理员 | 配置前台 33 项多语言/多地区门户展示文案（内置中文/英文/双语预设，持久化至 `portal_config.json`） |
 | `POST` | `/api/test-models` | 管理员 | 实测当前配置的对话模型与向量模型连通性 |
 | `GET` | `/api/raw` | 公开 | 列出 Layer 1 原始资料目录、编译状态与衍生百科数（`include_superseded` 控制是否含历史归档） |
 | `GET` | `/api/raw/detail` | 公开 | 读取指定 `raw/*.md` 规范正文、Sheet/页码大纲与 **Raw → Wiki 血缘列表** |
@@ -339,9 +341,9 @@ updated: "YYYY-MM-DD"
 | `POST` | `/api/wiki/writeback/draft` | 管理员 | 通道 A 起草：从已验证问答起草专题/对比页（强制继承 `raw/*.md` 来源 + 相似防建重 + 事实锚点核验） |
 | `POST` | `/api/wiki/writeback/commit` | 管理员 | 通道 A 入库：自动快照留档至 `.snapshots/`、写入 `origin: query_writeback` 专题页并刷新索引/向量/缓存 |
 | `POST` | `/api/wiki/writeback/alias` | 管理员 | 通道 B 零成本口语别名回补（0 Token、不改正文、即刻享受 BM25 3× 权重加成） |
-| `GET` | `/api/audit/summary` | 管理员 | 多人使用监控与搜索审计聚合统计（核心指标、热门搜索、未命中盲区、活跃 IP 与每日趋势） |
-| `GET` | `/api/audit/events` | 管理员 | 分页与多维筛选查询 `vault/.audit/events-YYYY-MM-DD.jsonl` 审计明细 |
-| `GET` | `/api/audit/export` | 管理员 | 导出 UTF-8 BOM 防 Excel 公式注入的搜索审计 CSV 报表 |
+| `GET` | `/api/audit/summary` | 管理员 | 多人使用监控与搜索审计聚合统计（核心指标、热门搜索、未命中盲区、活跃 IP、纠错看板与每日趋势，支持 `tz_offset` 对齐访问者本地日期） |
+| `GET` | `/api/audit/events` | 管理员 | 分页与多维筛选查询 `vault/.audit/events-YYYY-MM-DD.jsonl` 审计明细（含提交人标签与 `tz_offset` 日期对齐） |
+| `GET` | `/api/audit/export` | 管理员 | 导出 UTF-8 BOM 防 Excel 公式注入的搜索审计 CSV 报表（支持按 `tz_offset` 本地时间格式化导出） |
 | `GET` | `/api/file` | 公开 | 读取任意 Vault 允许范围内的 Markdown/文本文件 |
 | `PUT` | `/api/file` | 管理员 | 在线保存 `SCHEMA.md` 或 `wiki/*.md`（严格拦截写 `raw/` 与 `.index/` 返回 403） |
 | `DELETE` | `/api/wiki/page` | 管理员 | 删除五类标准目录下的单篇 Wiki 页面（控制文件受 403 保护） |
@@ -356,9 +358,10 @@ updated: "YYYY-MM-DD"
 * **开发 / 单机一键启停**：双击根目录 `start.bat`（或 `.\start.ps1`）自动读取 `.env` 并优先识别内置绿色 Python；`APP_MODE=dev` 拉起前后端双日志窗，`APP_MODE=prod` 仅拉起 1 个单端口 `RegWiki Server`；`stop.bat` / `.\stop.ps1` 按 PID 树与窗口标题彻底清理进程。
 * **完全离线 Windows 绿色便携包（`build_portable.ps1`）**：一键构建 `release/RegWiki-Portable.zip`（约 215 MB），内嵌官方 Python 3.11.9 Embeddable（`python311._pth` + `PYTHONNOUSERSITE=1` 环境隔离）、全部运行时依赖、4 个版本匹配 VC++ DLL（`vcruntime140*.dll` / `msvcp140*.dll`）、本地 RapidOCR 3 个 ONNX 模型、前端 `dist` 与 `ops/` 脚本，并内置**版本 + 15 条关键 API 路由（全量 36 条路由）+ SPA/API 实测分发门禁**，拷贝至无外网、无 Python/Node 的新 Win10 电脑解压即用。
 * **Windows 原生高可用运维套件（`ops/`）**：
-  * `set_secrets.ps1` + `common.ps1`：基于 Windows DPAPI（`backend/.secrets/secrets.dpapi`，仅 `SYSTEM` + `Administrators` 可读）统一加密托管 `ARK_API_KEY`、`ADMIN_PASSWORD` 与显式出向代理公共账号密码，支持一键清理明文环境变量与 0-Token 代理连通实测；
-  * `install_service.ps1` / `uninstall_service.ps1` / `restart_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、热重启与自动放行防火墙端口；
+  * `manage.bat` + `manage.ps1`：5 项精简管理员控制台（`[1]` 凭据与代理、`[2]` 安装/重装服务、`[3]` 热重启、`[4]` 卸载、`[5]` 备份管理），自动检测非中文 Windows 系统并切换纯英文输出防乱码；
+  * `set_secrets.ps1` + `common.ps1`：基于 Windows DPAPI（`backend/.secrets/secrets.dpapi`，仅 `SYSTEM` + `Administrators` 可读）统一加密托管 `ARK_API_KEY`、`ADMIN_PASSWORD` 与显式出向代理公共账号密码，支持一键清理明文环境变量、0-Token 代理探活及 `--probe-payload-tiers` 体积阶梯压测；
+  * `install_service.ps1` / `uninstall_service.ps1` / `restart_service.ps1` + `service_runner.ps1`：基于 Windows 任务计划程序（`NT AUTHORITY\SYSTEM`）实现免登录开机静默自启、无黑框防冻结、崩溃 5 秒自愈、日志 10 MB 自动轮转、热重启重载 `.env`（含 `BIND_HOST`/`BACKEND_PORT`）与实际监听地址 30 秒就绪探测；
   * `backup_vault.ps1` + `install_backup_task.ps1`：与后端 `config.py` 同规则解析 `VAULT_DIR`（`ENV:VAULT_DIR` > `backend/.env` > `../vault`），每日 02:00 自动压缩备份真实在用知识库与非敏感配置，并在包内写入含源路径与逐文件 SHA256 的 `backup-manifest.json`，默认滚动保留 14 天（在 `manage.bat` `[5]` 一键开关）。
 * **自动化测试与构建门禁**：
-  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -v tests/`（**60 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、回答输出可控策略/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计、可控知识回补、DPAPI 跨语言加密库/显式代理/阶梯探针/外发字节护栏以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
-  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 低代码平台兼容门禁。
+  * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -q`（**68 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错提交人/分页看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、3 档回答风格预设与旧值兼容回退/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计与 UTC 跨时区对齐、前台试用版欢迎弹框（`daily`/`always`）与 33 项多语言文案配置、智谱/OpenAI 网关参数兼容、可控知识回补、DPAPI 加密库/显式代理/阶梯探针/外发字节护栏以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
+  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 语法与视口高度自适应逻辑。
