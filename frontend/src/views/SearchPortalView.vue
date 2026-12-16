@@ -541,8 +541,8 @@
       </div>
     </el-drawer>
 
-    <!-- Bottom-Right Floating Action Dock: Welcome Guide + Admin on Landing; in embedded result mode the pinned top-left back button stays always visible so omit duplicate bottom-right button -->
-    <div v-if="!hasResult || !embedMode" class="portal-floating-dock">
+    <!-- Bottom-Right Floating Action Dock: Welcome Guide + Admin on Landing, Back-to-Home after Search -->
+    <div class="portal-floating-dock" :class="{ 'is-embed-dock': embedMode }">
       <template v-if="!hasResult">
         <button
           v-if="welcomeNotice?.enabled"
@@ -1694,6 +1694,14 @@ defineExpose({ resetToHome })
   align-items: center;
   gap: 8px;
 }
+.portal-floating-dock.is-embed-dock {
+  right: 18px;
+  bottom: 14px;
+}
+.portal-floating-dock.is-embed-dock .dock-btn {
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
 .dock-btn {
   display: inline-flex;
   align-items: center;
@@ -1976,7 +1984,15 @@ defineExpose({ resetToHome })
   .search-row-flex { flex-wrap: wrap; }
   .top-home-btn { height: 34px; padding: 0 12px; font-size: 12px; }
   .portal-floating-dock { right: 14px; bottom: 14px; }
-  .dock-btn { padding: 8px 13px; font-size: 12.5px; }
+  .portal-floating-dock.is-embed-dock {
+  right: 18px;
+  bottom: 14px;
+}
+.portal-floating-dock.is-embed-dock .dock-btn {
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+.dock-btn { padding: 8px 13px; font-size: 12.5px; }
   .hero-title { font-size: 26px; }
   .scenario-grid { grid-template-columns: 1fr; }
   .search-bar { border-radius: 18px; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
@@ -2261,9 +2277,12 @@ defineExpose({ resetToHome })
 @media (min-width: 1041px) {
   .portal-page.is-embed.has-result,
   .portal-page.is-embed.has-result.is-bilingual {
-    height: 100vh;
-    max-height: 100vh;
+    flex: 1;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     display: flex;
     flex-direction: column;
     padding: 6px 14px 12px;
@@ -2296,6 +2315,7 @@ defineExpose({ resetToHome })
     min-height: 0;
     margin-top: 2px;
     gap: 14px;
+    grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
     overflow: hidden;
   }
@@ -2303,13 +2323,16 @@ defineExpose({ resetToHome })
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 84px;
   }
   .portal-page.is-embed.has-result .result-main-card {
     height: 100%;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 18px 24px 24px;
+    overscroll-behavior: contain;
+    padding: 18px 24px 84px;
     scrollbar-width: thin;
     scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
   }
@@ -2321,7 +2344,8 @@ defineExpose({ resetToHome })
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 0 4px 16px 0;
+    overscroll-behavior: contain;
+    padding: 0 4px 84px 0;
     scrollbar-width: thin;
     scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
   }

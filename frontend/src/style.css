@@ -20,6 +20,7 @@ body,
 html.is-embed-doc {
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+  overscroll-behavior: none;
 }
 html.is-embed-doc::-webkit-scrollbar,
 html.is-embed-doc body::-webkit-scrollbar {

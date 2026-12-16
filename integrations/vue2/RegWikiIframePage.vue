@@ -27,21 +27,23 @@ export default {
       type: String,
       default: '',
     },
-    // 容器高度：默认 'auto' 自动精确贴合当前可视剩余高度（避免撑出宿主外层第二条滚动条）；也可手动传固定 CSS 高度如 'calc(100vh - 110px)'
+    // 容器高度：默认 'auto' 自动精确贴合宿主滚动容器与当前可视区剩余高度（避免撑出宿主外层第二条滚动条）；也可手动传固定 CSS 高度
     height: {
       type: String,
       default: 'auto',
     },
-    // 仅在 height='auto' 时生效：距浏览器底部的安全缓冲像素，防止宿主容器 padding 触发外层滚动条
+    // 仅在 height='auto' 时生效：距容器底部的额外安全缓冲像素（默认 8px，容器自身 paddingBottom 会额外自动扣除）
     bottomOffset: {
       type: Number,
-      default: 16,
+      default: 8,
     },
   },
   data: function () {
     return {
       computedHeight: 'calc(100vh - 110px)',
       resizeTimer: null,
+      initTimers: [],
+      resizeObserver: null,
     }
   },
   computed: {
@@ -90,7 +92,19 @@ export default {
     this.updateFrameHeight()
     this.$nextTick(function () {
       self.updateFrameHeight()
+      self.setupResizeObserver()
     })
+    // 覆盖宿主多标签栏、面包屑或异步通知条延迟撑开顶栏的场景
+    this.initTimers.push(
+      setTimeout(function () {
+        self.updateFrameHeight()
+      }, 150)
+    )
+    this.initTimers.push(
+      setTimeout(function () {
+        self.updateFrameHeight()
+      }, 500)
+    )
     if (typeof window !== 'undefined' && window.addEventListener) {
       window.addEventListener('resize', this.scheduleHeightUpdate)
     }
@@ -105,6 +119,14 @@ export default {
     if (this.resizeTimer) {
       clearTimeout(this.resizeTimer)
       this.resizeTimer = null
+    }
+    for (var i = 0; i < this.initTimers.length; i++) {
+      clearTimeout(this.initTimers[i])
+    }
+    this.initTimers = []
+    if (this.resizeObserver && typeof this.resizeObserver.disconnect === 'function') {
+      this.resizeObserver.disconnect()
+      this.resizeObserver = null
     }
   },
   methods: {
@@ -127,6 +149,35 @@ export default {
       }
       return u.slice(0, 64)
     },
+    findScrollContainer: function (el) {
+      if (!el || typeof window === 'undefined' || !window.getComputedStyle) return null
+      var cur = el.parentElement
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        var style = window.getComputedStyle(cur)
+        var oy = style ? style.overflowY : ''
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+          return cur
+        }
+        cur = cur.parentElement
+      }
+      return null
+    },
+    setupResizeObserver: function () {
+      var self = this
+      if (typeof window === 'undefined' || typeof window.ResizeObserver !== 'function') return
+      var el = this.$el
+      if (!el) return
+      var target = this.findScrollContainer(el) || el.parentElement
+      if (!target) return
+      try {
+        this.resizeObserver = new window.ResizeObserver(function () {
+          self.scheduleHeightUpdate()
+        })
+        this.resizeObserver.observe(target)
+      } catch (_e) {
+        // ignore ResizeObserver errors on legacy environments
+      }
+    },
     scheduleHeightUpdate: function () {
       var self = this
       if (this.resizeTimer) {
@@ -145,14 +196,32 @@ export default {
       if (typeof window === 'undefined') return
       var el = this.$el
       if (!el || typeof el.getBoundingClientRect !== 'function') return
+
       var rect = el.getBoundingClientRect()
       var top = rect && typeof rect.top === 'number' ? Math.max(0, Math.ceil(rect.top)) : 0
       var gap = Number(this.bottomOffset)
       if (isNaN(gap) || gap < 0) {
-        gap = 16
+        gap = 8
       }
-      var avail = Math.floor(window.innerHeight - top - gap)
-      this.computedHeight = Math.max(460, avail) + 'px'
+
+      // 1) 基于当前浏览器视口计算的可用高度
+      var viewportAvail = Math.floor(window.innerHeight - top - gap)
+      var finalAvail = viewportAvail
+
+      // 2) 若外层存在独立滚动的业务系统内容容器，扣除容器内相对偏移与自身 paddingBottom 后取较小值，杜绝外层溢出（含底部 footer 场景）
+      var scrollParent = this.findScrollContainer(el)
+      if (scrollParent && typeof scrollParent.getBoundingClientRect === 'function') {
+        var parentRect = scrollParent.getBoundingClientRect()
+        var pStyle = window.getComputedStyle ? window.getComputedStyle(scrollParent) : null
+        var padBottom = pStyle ? parseFloat(pStyle.paddingBottom) || 0 : 0
+        var offsetInParent = Math.max(0, Math.ceil(rect.top - parentRect.top + (scrollParent.scrollTop || 0)))
+        var parentAvail = Math.floor(scrollParent.clientHeight - offsetInParent - padBottom - gap)
+        if (parentAvail > 0 && parentAvail < finalAvail) {
+          finalAvail = parentAvail
+        }
+      }
+
+      this.computedHeight = Math.max(360, finalAvail) + 'px'
     },
     onFrameLoad: function () {
       this.updateFrameHeight()
@@ -182,7 +251,7 @@ export default {
 <style>
 .rw-iframe-host {
   width: 100%;
-  min-height: 460px;
+  min-height: 360px;
   box-sizing: border-box;
   overflow: hidden;
   background: #f8fafc;
