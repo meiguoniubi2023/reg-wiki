@@ -22,11 +22,6 @@ backups/
 # Runtime Knowledge Base Data (keep code & business data strictly separated)
 vault/
 
-# Sample binary downloads (keep sample_data/README.md)
-sample_data/**/*.pdf
-sample_data/**/*.xlsx
-sample_data/**/*.docx
-sample_data/**/*.pptx
 
 # OS & IDE
 .DS_Store

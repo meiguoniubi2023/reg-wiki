@@ -6,7 +6,6 @@
 - **用户操作手册（推荐首次使用必读 · 覆盖全部前后台与运维功能）**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)
 - **常见问题汇总（持续更新 · 配置原理与高频实操答疑）**：[docs/FAQ.md](./docs/FAQ.md)
 - **项目分享与宣讲指南（推荐对外/跨部门讲解）**：[docs/PRESENTATION.md](./docs/PRESENTATION.md)
-- **预研与落地培训总结（从 0 到 1 演进复盘 · 含最新 10 页实战 PPT 与口头讲稿）**：[docs/TRAINING_TIMELINE_SUMMARY.md](./docs/TRAINING_TIMELINE_SUMMARY.md) / [docs/PPT逐页口头个人总结讲稿.md](./docs/PPT逐页口头个人总结讲稿.md)
 - **系统设计与架构说明**：[docs/DESIGN.md](./docs/DESIGN.md)
 - **需求规格与功能变更日志**：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md)
 - **Vue 2 / 业务系统 Iframe 嵌入集成指南**：[integrations/vue2/README.md](./integrations/vue2/README.md)
