@@ -27,12 +27,12 @@ export default {
       type: String,
       default: '',
     },
-    // 容器高度：默认 'auto' 自动精确贴合宿主滚动容器与当前可视区剩余高度（避免撑出宿主外层第二条滚动条）；也可手动传固定 CSS 高度
+    // 容器高度：默认 'auto' 按视口剩余高度幂等计算（绝不依赖父容器动态高度，避免反馈缩水）；也可手动传固定 CSS 高度如 'calc(100vh - 110px)'
     height: {
       type: String,
       default: 'auto',
     },
-    // 仅在 height='auto' 时生效：距容器底部的额外安全缓冲像素（默认 8px，容器自身 paddingBottom 会额外自动扣除）
+    // 仅在 height='auto' 时生效：距浏览器底部的额外安全缓冲像素（若宿主底部有固定版权栏，可调大为版权栏高度 + 8）
     bottomOffset: {
       type: Number,
       default: 8,
@@ -43,7 +43,6 @@ export default {
       computedHeight: 'calc(100vh - 110px)',
       resizeTimer: null,
       initTimers: [],
-      resizeObserver: null,
     }
   },
   computed: {
@@ -92,9 +91,8 @@ export default {
     this.updateFrameHeight()
     this.$nextTick(function () {
       self.updateFrameHeight()
-      self.setupResizeObserver()
     })
-    // 覆盖宿主多标签栏、面包屑或异步通知条延迟撑开顶栏的场景
+    // 仅做 2 次一次性延时校准（覆盖宿主顶栏/标签栏异步渲染），不使用 ResizeObserver 监听父元素以杜绝缩水死循环
     this.initTimers.push(
       setTimeout(function () {
         self.updateFrameHeight()
@@ -124,10 +122,6 @@ export default {
       clearTimeout(this.initTimers[i])
     }
     this.initTimers = []
-    if (this.resizeObserver && typeof this.resizeObserver.disconnect === 'function') {
-      this.resizeObserver.disconnect()
-      this.resizeObserver = null
-    }
   },
   methods: {
     resolveUserLabel: function () {
@@ -162,22 +156,6 @@ export default {
       }
       return null
     },
-    setupResizeObserver: function () {
-      var self = this
-      if (typeof window === 'undefined' || typeof window.ResizeObserver !== 'function') return
-      var el = this.$el
-      if (!el) return
-      var target = this.findScrollContainer(el) || el.parentElement
-      if (!target) return
-      try {
-        this.resizeObserver = new window.ResizeObserver(function () {
-          self.scheduleHeightUpdate()
-        })
-        this.resizeObserver.observe(target)
-      } catch (_e) {
-        // ignore ResizeObserver errors on legacy environments
-      }
-    },
     scheduleHeightUpdate: function () {
       var self = this
       if (this.resizeTimer) {
@@ -198,30 +176,25 @@ export default {
       if (!el || typeof el.getBoundingClientRect !== 'function') return
 
       var rect = el.getBoundingClientRect()
-      var top = rect && typeof rect.top === 'number' ? Math.max(0, Math.ceil(rect.top)) : 0
       var gap = Number(this.bottomOffset)
       if (isNaN(gap) || gap < 0) {
         gap = 8
       }
 
-      // 1) 基于当前浏览器视口计算的可用高度
-      var viewportAvail = Math.floor(window.innerHeight - top - gap)
-      var finalAvail = viewportAvail
-
-      // 2) 若外层存在独立滚动的业务系统内容容器，扣除容器内相对偏移与自身 paddingBottom 后取较小值，杜绝外层溢出（含底部 footer 场景）
+      // 仅读取宿主滚动容器的静态 paddingBottom 与当前 scrollTop，绝不读取父容器动态 clientHeight，保证计算严格幂等、永不自反馈缩水
       var scrollParent = this.findScrollContainer(el)
-      if (scrollParent && typeof scrollParent.getBoundingClientRect === 'function') {
-        var parentRect = scrollParent.getBoundingClientRect()
-        var pStyle = window.getComputedStyle ? window.getComputedStyle(scrollParent) : null
-        var padBottom = pStyle ? parseFloat(pStyle.paddingBottom) || 0 : 0
-        var offsetInParent = Math.max(0, Math.ceil(rect.top - parentRect.top + (scrollParent.scrollTop || 0)))
-        var parentAvail = Math.floor(scrollParent.clientHeight - offsetInParent - padBottom - gap)
-        if (parentAvail > 0 && parentAvail < finalAvail) {
-          finalAvail = parentAvail
-        }
+      var padBottom = 0
+      var parentScrollTop = 0
+      if (scrollParent && window.getComputedStyle) {
+        var pStyle = window.getComputedStyle(scrollParent)
+        padBottom = pStyle ? parseFloat(pStyle.paddingBottom) || 0 : 0
+        parentScrollTop = scrollParent.scrollTop || 0
       }
 
-      this.computedHeight = Math.max(360, finalAvail) + 'px'
+      var rawTop = rect && typeof rect.top === 'number' ? rect.top + parentScrollTop : 0
+      var naturalTop = Math.max(0, Math.ceil(rawTop))
+      var avail = Math.floor(window.innerHeight - naturalTop - padBottom - gap)
+      this.computedHeight = Math.max(460, avail) + 'px'
     },
     onFrameLoad: function () {
       this.updateFrameHeight()
@@ -251,7 +224,7 @@ export default {
 <style>
 .rw-iframe-host {
   width: 100%;
-  min-height: 360px;
+  min-height: 460px;
   box-sizing: border-box;
   overflow: hidden;
   background: #f8fafc;
