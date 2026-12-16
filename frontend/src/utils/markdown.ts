@@ -232,6 +232,22 @@ export function stripWikilinksForCopy(md: string): string {
 }
 
 /**
+ * Format answer Markdown for clipboard copy:
+ * - compact=true: strip citation tags completely for clean prose
+ * - compact=false: unwrap raw `[[Target|Label]]` / `[[Title]]` brackets into plain readable titles
+ */
+export function formatMarkdownForCopy(md: string, compact: boolean): string {
+  if (!md) return ''
+  if (compact) return stripWikilinksForCopy(md)
+  return md
+    .replace(/`?\[\[([^\[\]|\n]+?)(?:\|([^\[\]\n]+?))?\]\]`?/g, (_m, target: string, label?: string) =>
+      (label || target || '').trim()
+    )
+    .replace(/[ \t]+([。，、；：！？.,;:!?])/g, '$1')
+    .trim()
+}
+
+/**
  * Parse a single GFM Markdown table row into cell strings while respecting escaped pipes (`\|`).
  */
 export function parseMarkdownTableRow(line: string): string[] {

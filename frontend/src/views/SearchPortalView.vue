@@ -596,7 +596,7 @@ import KbChangelogPopover from '../components/KbChangelogPopover.vue'
 import PortalWelcomeModal from '../components/PortalWelcomeModal.vue'
 import RawTableEvidenceViewer from '../components/RawTableEvidenceViewer.vue'
 import { formatCategory, formatStatus } from '../utils/labels'
-import { normalizeWikiTitleKey, renderWikiMarkdown, stripWikilinksForCopy } from '../utils/markdown'
+import { formatMarkdownForCopy, normalizeWikiTitleKey, renderWikiMarkdown } from '../utils/markdown'
 
 interface SourcePill {
   key: string
@@ -1524,18 +1524,66 @@ function handleDrawerProseClick(e: MouseEvent) {
   resolveAndOpenWikilink(e, true)
 }
 
+function fallbackExecCommandCopy(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.position = 'fixed'
+  ta.style.top = '-9999px'
+  ta.style.left = '-9999px'
+  ta.style.opacity = '0'
+  ta.style.pointerEvents = 'none'
+  const prevActive = document.activeElement as HTMLElement | null
+  document.body.appendChild(ta)
+  let copied = false
+  try {
+    ta.focus({ preventScroll: true })
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+  } catch {
+    copied = false
+  } finally {
+    document.body.removeChild(ta)
+    if (prevActive && typeof prevActive.focus === 'function') {
+      try {
+        prevActive.focus({ preventScroll: true })
+      } catch {
+        // ignore focus restore failure
+      }
+    }
+  }
+  return copied
+}
+
 async function copyText(text: string, okMsg: string) {
   if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
+  const canUseAsyncClipboard =
+    typeof window !== 'undefined' &&
+    Boolean(window.isSecureContext) &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.clipboard?.writeText)
+
+  if (canUseAsyncClipboard) {
+    try {
+      await navigator.clipboard.writeText(text)
+      ElMessage.success(okMsg)
+      return
+    } catch {
+      // Fall through to synchronous execCommand fallback (e.g. restricted cross-origin iframe)
+    }
+  }
+
+  if (fallbackExecCommandCopy(text)) {
     ElMessage.success(okMsg)
-  } catch {
-    ElMessage.info('请手动选中正文复制')
+  } else {
+    ElMessage.info('当前浏览器限制自动复制，请手动选中正文复制')
   }
 }
 
 function formatTextForCopy(md: string): string {
-  return isCompactCitations.value ? stripWikilinksForCopy(md) : md
+  return formatMarkdownForCopy(md, isCompactCitations.value)
 }
 
 async function copyAnswer() {
