@@ -70,7 +70,7 @@ reg-wiki-Antigravity/
 ├── build_portable.bat / build_portable.ps1 # Windows 完全离线绿色便携包一键打包（双击即用，产出 release/RegWiki-Portable.zip）
 ├── ops/                         # Windows 多人高可用生产运维套件（纯原生 PowerShell，零第三方依赖）
 │   ├── common.ps1               # 运维公共工具库（UTF-8 控制台初始化、.env 读写、DPAPI 状态检测）
-│   ├── manage.bat / manage.ps1  # 双击自动 UAC 提权 + Bypass 的交互式中文运维控制台（[1]-[5] 精简主入口）
+│   ├── manage.bat / manage.ps1  # 双击自动 UAC 提权 + Bypass 的中/英自适应运维控制台（[1]-[5] 精简主入口）
 │   ├── set_secrets.ps1          # DPAPI 零明文加密凭据库 + 显式出向代理配置 + 清理明文环境变量 + 0-Token 代理探活
 │   ├── install_service.ps1      # 注册 SYSTEM 开机静默自启服务 + 放行防火墙端口
 │   ├── uninstall_service.ps1    # 停止并卸载后台自启服务（可选 -RemoveFirewall）
@@ -81,6 +81,7 @@ reg-wiki-Antigravity/
 ├── README.md                    # 项目总览与快速部署指南
 ├── docs/
 │   ├── USER_MANUAL.md           # 全角色用户操作手册（员工智搜 / 管理员治理 / IT 运维）
+│   ├── FAQ.md                   # 常见问题汇总（配置原理、模型成本与高频实操答疑）
 │   ├── PRESENTATION.md          # 项目分享与宣讲指南（混合受众深度讲稿 + PPT 编排 + Demo 脚本 + Q&A）
 │   ├── DESIGN.md                # 本文档：系统架构与详细设计说明
 │   └── REQUIREMENTS.md          # 需求基线、验收状态矩阵与功能变更日志（活文档）
@@ -364,4 +365,4 @@ updated: "YYYY-MM-DD"
   * `backup_vault.ps1` + `install_backup_task.ps1`：与后端 `config.py` 同规则解析 `VAULT_DIR`（`ENV:VAULT_DIR` > `backend/.env` > `../vault`），每日 02:00 自动压缩备份真实在用知识库与非敏感配置，并在包内写入含源路径与逐文件 SHA256 的 `backup-manifest.json`，默认滚动保留 14 天（在 `manage.bat` `[5]` 一键开关）。
 * **自动化测试与构建门禁**：
   * 后端测试：`cd backend; .\.venv\Scripts\python.exe -m pytest -q`（**68 项自动化回归用例全绿**，覆盖全链路编译问答、越权防线、离线 OCR、口令锁、4 层限流熔断与异步 FIFO 排队、内存常驻索引 `mtime` 热重载、20 并发 Single-Flight 合并与 Leader 中途取消接管、共享 HTTP 连接池复用、公开 👍/👎 反馈与后台纠错提交人/分页看板、CORS/PNA、文档版本替代防旧数泄漏、原地 `.env` 更新、下划线版本号正则边界、模型切换向量自动重算、3 档回答风格预设与旧值兼容回退/0-Token 乱码拦截/沙箱预览/历史回退与复位、双语双策略 `parallel`/`mirror_translate` 并发流式与热切换缓存隔离、白盒规划/定向抽文/事实锚点/缩水预警/自动快照回滚、多人审计与 UTC 跨时区对齐、前台试用版欢迎弹框（`daily`/`always`）与 33 项多语言文案配置、智谱/OpenAI 网关参数兼容、可控知识回补、DPAPI 加密库/显式代理/阶梯探针/外发字节护栏以及 200 原件 / 800 百科冷启动 `< 250ms` 真实性能压测）。
-  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 语法与视口高度自适应逻辑。
+  * 前端校验：`cd frontend; .\node_modules\.bin\tsc.cmd --noEmit; npm run build`（Node 16.20 + Vite 4.5 严格 0 报错，含嵌入双栏防滚动穿透、右下角悬浮返回、双通道剪贴板复制与流式/宽表双引擎），并同步校验 `integrations/vue2/RegWikiIframePage.vue` 纯 ES5 语法与严格幂等视口高度自适应逻辑。
