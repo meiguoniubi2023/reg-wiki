@@ -330,9 +330,17 @@ function jumpToQueryInAdmin(q: string) {
 
 function notifyEmbedReady() {
   if (!isEmbedMode.value || typeof window === 'undefined') return
+  const msg = { type: 'regwiki:ready', embed: true }
   if (window.parent && window.parent !== window) {
     try {
-      window.parent.postMessage({ type: 'regwiki:ready', embed: true }, '*')
+      window.parent.postMessage(msg, '*')
+    } catch {
+      // ignore cross-origin postMessage restrictions
+    }
+  }
+  if (window.top && window.top !== window && window.top !== window.parent) {
+    try {
+      window.top.postMessage(msg, '*')
     } catch {
       // ignore cross-origin postMessage restrictions
     }

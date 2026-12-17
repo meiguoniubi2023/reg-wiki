@@ -1,5 +1,33 @@
 <template>
   <div class="rw-iframe-host" :style="hostStyle">
+    <div v-if="showMixedBanner" class="rw-mixed-bar" :class="{ 'is-warn': downgradeLoopDetected }">
+      <div class="rw-mixed-bar-text">
+        <span v-if="downgradeLoopDetected">
+          已尝试切换至 HTTP，但浏览器或网关自动跳回了 HTTPS（可能启用了 HSTS），请联系管理员为知识库配置 HTTPS 证书。
+        </span>
+        <span v-else>
+          若下方页面空白或无法加载（HTTPS 浏览器安全限制），可点击右侧切换至 HTTP 模式访问（当前页刷新，不弹新窗口）。
+        </span>
+      </div>
+      <div class="rw-mixed-bar-actions">
+        <button
+          v-if="canSwitchToHttp && !downgradeLoopDetected"
+          type="button"
+          class="rw-mixed-btn"
+          @click="switchToHttpMode"
+        >
+          切换至 HTTP 访问
+        </button>
+        <button
+          type="button"
+          class="rw-mixed-close"
+          title="关闭提示条"
+          @click="dismissMixedBanner"
+        >
+          ×
+        </button>
+      </div>
+    </div>
     <iframe
       ref="frameRef"
       class="rw-iframe-el"
@@ -10,28 +38,6 @@
       title="企业法规智能搜索"
       @load="onFrameLoad"
     ></iframe>
-    <div v-if="showMixedOverlay" class="rw-mixed-notice">
-      <div class="rw-mixed-card">
-        <div class="rw-mixed-title">当前浏览器暂无法在 HTTPS 下加载内嵌知识库</div>
-        <div class="rw-mixed-desc">
-          检测到当前业务系统通过 <strong>HTTPS</strong> 打开，而您的浏览器阻止了内嵌明文 <strong>HTTP</strong> 知识库地址（<code>{{ effectiveSrcBase }}</code>）。
-        </div>
-        <div v-if="downgradeLoopDetected" class="rw-mixed-warn">
-          已尝试切换至 HTTP，但浏览器或业务网关自动跳回了 HTTPS（可能启用了 HSTS 或强制 HTTPS 策略），无法自动降级。
-        </div>
-        <div v-if="canSwitchToHttp" class="rw-mixed-actions">
-          <button type="button" class="rw-mixed-btn" @click="switchToHttpMode">
-            切换至 HTTP 模式访问（当前页刷新）
-          </button>
-          <div class="rw-mixed-action-note">
-            将在当前窗口切换为 HTTP 地址（不弹新窗口），若提示重新登录属浏览器跨协议正常现象。
-          </div>
-        </div>
-        <div class="rw-mixed-tip">
-          长期建议：联系管理员为 RegWiki 配置公司内网受信任 CA 证书以启用 HTTPS（并将 <code>src-base</code> / <code>https-src-base</code> 更新为 HTTPS 地址）。
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -64,20 +70,25 @@ export default {
       type: Number,
       default: 8,
     },
-    // HTTPS 宿主内嵌 HTTP 目标时，等待 RegWiki 握手确认的超时毫秒数（仅对实际被拦截打不开的浏览器生效）
+    // HTTPS 宿主内嵌 HTTP 目标时，等待 RegWiki 首包握手的超时毫秒数（默认 6000ms，兼容跨洲高延迟网络）
     mixedCheckTimeout: {
       type: Number,
-      default: 3500,
+      default: 6000,
     },
-    // 当检测到当前浏览器拦截混合内容时，是否显示「切换至 HTTP 模式访问」按钮
+    // 是否在顶部展示混合内容轻量提示条（默认 false：静默无感，避免用户误以为系统报错；按需可传 true 显示提示条）
+    showMixedNotice: {
+      type: Boolean,
+      default: false,
+    },
+    // 当 showMixedNotice=true 显示提示条时，是否在提示条中提供「切换至 HTTP 访问」手动按钮
     allowHttpDowngrade: {
       type: Boolean,
       default: true,
     },
-    // 可选：当检测到当前浏览器拦截混合内容时，是否自动在当前页跳转至 HTTP（内置 15 秒防死循环熔断，默认关闭以防打断未保存页面）
+    // 当检测到当前浏览器拦截混合内容（超时未握手）时，是否自动在当前页静默切换至 HTTP（默认 true，内置同标签页会话级仅尝试 1 次防死循环锁）
     autoDowngradeToHttp: {
       type: Boolean,
-      default: false,
+      default: true,
     },
     // 可选：显式指定业务系统的 HTTP 源（如 'http://10.x.x.x:8080'）；留空则自动将当前地址的 https:// 替换为 http://
     httpOrigin: {
@@ -93,6 +104,7 @@ export default {
       frameReady: false,
       mixedBlockedDetected: false,
       downgradeLoopDetected: false,
+      bannerDismissed: false,
       mixedCheckTimer: null,
     }
   },
@@ -112,8 +124,14 @@ export default {
       var lower = this.effectiveSrcBase.toLowerCase()
       return lower.indexOf('http://') === 0
     },
-    showMixedOverlay: function () {
-      return Boolean(this.isPotentialMixedContent && !this.frameReady && this.mixedBlockedDetected)
+    showMixedBanner: function () {
+      return Boolean(
+        this.showMixedNotice &&
+          this.isPotentialMixedContent &&
+          !this.frameReady &&
+          this.mixedBlockedDetected &&
+          !this.bannerDismissed
+      )
     },
     httpFallbackUrl: function () {
       if (typeof window === 'undefined' || !window.location) return ''
@@ -181,8 +199,13 @@ export default {
       this.startMixedProbe()
     },
     autoDowngradeToHttp: function (val) {
-      if (val && this.showMixedOverlay) {
+      if (val && this.isPotentialMixedContent && !this.frameReady && this.mixedBlockedDetected) {
         this.tryAutoDowngradeToHttp()
+      }
+    },
+    showMixedNotice: function () {
+      if (this.isPotentialMixedContent && !this.frameReady && !this.mixedBlockedDetected && !this.mixedCheckTimer) {
+        this.startMixedProbe()
       }
     },
   },
@@ -240,15 +263,27 @@ export default {
         this.mixedCheckTimer = null
       }
     },
-    isRecentlyAttemptedDowngrade: function () {
+    normalizeOrigin: function (rawUrl) {
+      var s = String(rawUrl || '').trim().toLowerCase()
+      if (!s) return ''
+      var protoEnd = s.indexOf('://')
+      if (protoEnd < 0) return ''
+      var proto = s.slice(0, protoEnd)
+      var rest = s.slice(protoEnd + 3)
+      var slashIdx = rest.indexOf(String.fromCharCode(47))
+      var hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest
+      if (!hostPort) return ''
+      if (proto === 'http' && hostPort.slice(-3) === ':80') {
+        hostPort = hostPort.slice(0, hostPort.length - 3)
+      } else if (proto === 'https' && hostPort.slice(-4) === ':443') {
+        hostPort = hostPort.slice(0, hostPort.length - 4)
+      }
+      return proto + '://' + hostPort
+    },
+    hasAttemptedDowngradeInSession: function () {
       try {
         if (typeof window === 'undefined' || !window.sessionStorage) return false
-        var rawTs = window.sessionStorage.getItem('rw_http_downgrade_ts')
-        if (!rawTs) return false
-        var prev = Number(rawTs)
-        if (isNaN(prev) || prev <= 0) return false
-        var now = new Date().getTime()
-        return now - prev >= 0 && now - prev < 15000
+        return window.sessionStorage.getItem('rw_http_downgrade_tried') === '1'
       } catch (_e) {
         return false
       }
@@ -256,7 +291,7 @@ export default {
     markDowngradeAttempt: function () {
       try {
         if (typeof window !== 'undefined' && window.sessionStorage) {
-          window.sessionStorage.setItem('rw_http_downgrade_ts', String(new Date().getTime()))
+          window.sessionStorage.setItem('rw_http_downgrade_tried', '1')
         }
       } catch (_e) {
         // ignore storage quota or privacy restrictions
@@ -268,17 +303,19 @@ export default {
       this.frameReady = false
       this.mixedBlockedDetected = false
       this.downgradeLoopDetected = false
+      this.bannerDismissed = false
       if (!this.isPotentialMixedContent) return
+      if (!this.showMixedNotice && !this.autoDowngradeToHttp) return
 
       var ms = Number(this.mixedCheckTimeout)
       if (isNaN(ms) || ms < 500) {
-        ms = 3500
+        ms = 6000
       }
       this.mixedCheckTimer = setTimeout(function () {
         self.mixedCheckTimer = null
         if (self.frameReady || !self.isPotentialMixedContent) return
         self.mixedBlockedDetected = true
-        if (self.isRecentlyAttemptedDowngrade()) {
+        if (self.hasAttemptedDowngradeInSession()) {
           self.downgradeLoopDetected = true
           return
         }
@@ -290,14 +327,19 @@ export default {
     handleWindowMessage: function (e) {
       if (!e || !e.data || typeof e.data !== 'object') return
       if (e.data.type !== 'regwiki:ready') return
-      var frame = this.$refs.frameRef
-      if (frame && frame.contentWindow && e.source && e.source !== frame.contentWindow) {
+      // 使用纯字符串 origin 校验（避免低代码/微前端 Proxy 沙箱中 e.source !== frame.contentWindow 误判）
+      var expectedOrigin = this.normalizeOrigin(this.effectiveSrcBase)
+      var actualOrigin = this.normalizeOrigin(e.origin)
+      if (expectedOrigin && actualOrigin && expectedOrigin !== actualOrigin) {
         return
       }
       this.frameReady = true
       this.mixedBlockedDetected = false
       this.downgradeLoopDetected = false
       this.clearMixedCheckTimer()
+    },
+    dismissMixedBanner: function () {
+      this.bannerDismissed = true
     },
     pingFrame: function () {
       var frame = this.$refs.frameRef
@@ -311,7 +353,7 @@ export default {
     tryAutoDowngradeToHttp: function () {
       var targetUrl = this.httpFallbackUrl
       if (!targetUrl) return
-      if (this.isRecentlyAttemptedDowngrade()) {
+      if (this.hasAttemptedDowngradeInSession()) {
         this.downgradeLoopDetected = true
         return
       }
@@ -432,7 +474,8 @@ export default {
 
 <style>
 .rw-iframe-host {
-  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   min-height: 460px;
   box-sizing: border-box;
@@ -440,82 +483,75 @@ export default {
   background: #f8fafc;
 }
 .rw-iframe-host .rw-iframe-el {
+  flex: 1 1 auto;
+  min-height: 0;
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
   background: transparent;
 }
-.rw-iframe-host .rw-mixed-notice {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 10;
+.rw-iframe-host .rw-mixed-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 24px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 13px;
+  line-height: 1.5;
   box-sizing: border-box;
-  background: #f8fafc;
 }
-.rw-iframe-host .rw-mixed-card {
-  max-width: 560px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 24px 28px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
-  color: #334155;
-  line-height: 1.7;
-  font-size: 13.5px;
-}
-.rw-iframe-host .rw-mixed-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 10px;
-}
-.rw-iframe-host .rw-mixed-desc {
-  margin-bottom: 12px;
-}
-.rw-iframe-host .rw-mixed-warn {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border-radius: 8px;
+.rw-iframe-host .rw-mixed-bar.is-warn {
   background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #b91c1c;
-  font-size: 12.5px;
+  border-bottom-color: #fecaca;
+  color: #991b1b;
 }
-.rw-iframe-host .rw-mixed-actions {
-  margin-bottom: 14px;
+.rw-iframe-host .rw-mixed-bar-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rw-iframe-host .rw-mixed-bar-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .rw-iframe-host .rw-mixed-btn {
   display: inline-block;
-  padding: 9px 18px;
+  padding: 5px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #2563eb;
   color: #ffffff;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .rw-iframe-host .rw-mixed-btn:hover {
   background: #1d4ed8;
 }
-.rw-iframe-host .rw-mixed-action-note {
-  margin-top: 6px;
-  font-size: 12px;
+.rw-iframe-host .rw-mixed-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: #64748b;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
 }
-.rw-iframe-host .rw-mixed-tip {
-  font-size: 12.5px;
-  color: #64748b;
-  background: #f8fafc;
-  border-radius: 8px;
-  padding: 10px 12px;
+.rw-iframe-host .rw-mixed-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
 }
 </style>

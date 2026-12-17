@@ -553,15 +553,16 @@ flowchart LR
 3. **在测试机手动导入信任**：将 `regwiki.crt` 拷至测试机，双击 → 安装证书 → 选择「当前用户」或「本地计算机」→ **放入「受信任的根证书颁发机构」**，完成后**彻底关闭并重启浏览器**（如具备域控权限，也可通过 GPO 统一下发）。
 4. **验证并注意局限**：将 `src-base` 改为 `https://10.x.x.x:18801` 即可在已导入证书的机器上联调；未导入该证书的其他员工电脑在 iframe 内仍会静默白屏，因此正式上线请务必切换为方案一或方案二。
 
-##### 方案四（证书审批期间的过渡止血 · 按浏览器实测精准切换）：升级嵌入壳，仅对打不开的浏览器提供页内 HTTP 切换
+##### 方案四（证书审批期间的过渡止血 · 默认静默尝试 1 次 HTTP · 绝不遮挡正常页面）：升级嵌入壳，仅对受限浏览器静默转换
 
-1. **按顺序同步前后端与壳组件**：
-   * **先更新 RegWiki 服务端 `frontend/dist/`**（页面加载后会自动向父页面发送 `regwiki:ready` 握手消息）；
-   * 再将业务系统中的嵌入组件更新为最新版 [RegWikiIframePage.vue](../integrations/vue2/RegWikiIframePage.vue)（纯 ES5、不弹新窗口）。
-2. **仅针对有问题的浏览器精准生效**：
-   * 组件**不再提前屏蔽 iframe**，而是先正常加载并等待 3.5 秒（`mixed-check-timeout` 可调）握手确认；
+1. **按顺序同步服务端与壳组件**：
+   * **先更新 RegWiki 服务端 `backend/app/main.py` 与 `frontend/dist/`**（服务端对 `index.html` 返回 `Cache-Control: no-cache` 杜绝旧缓存；`index.html` 首包内联脚本无需等待 JS 打包即可毫秒级发出 `regwiki:ready` 握手）；
+   * 再将业务系统中的嵌入组件更新为最新版 [RegWikiIframePage.vue](../integrations/vue2/RegWikiIframePage.vue)（纯 ES5、不弹新窗口、兼容低代码/微前端 Proxy 沙箱）。
+2. **绝不误伤正常浏览器，默认静默无报错感**：
+   * 组件始终完整渲染下方 `<iframe>`，等待 `mixed-check-timeout`（默认 `6000ms`，兼容跨洲高延迟服务器）握手确认；
    * **能正常显示的 HTTPS 浏览器**：毫秒级收到 `regwiki:ready` → **零提示、零跳转、零感知**；
-   * **实际被拦截打不开的浏览器**：超时未收到握手后，仅对该用户浏览器在原嵌入区域内浮现提示卡并提供 **「切换至 HTTP 模式访问（当前页刷新）」** 按钮（默认 `allow-http-downgrade="true"`；若业务系统 HTTP 走非 80 端口可传 `http-origin="http://host:端口"`）；若希望受限浏览器自动降级，也可开启 `:auto-downgrade-to-http="true"`（内置 **15 秒防死循环熔断**，一旦被 HSTS 或 SSO 弹回 HTTPS 即自动停止跳转并提示原因）。
+   * **实际被拦截打不开的浏览器（出厂默认 `show-mixed-notice="false"` + `auto-downgrade-to-http="true"`）**：超时未收到握手后，在当前标签页静默尝试 1 次同窗口 `http://` 跳转（内置 `sessionStorage` **同标签页会话级 1 次锁**，若被 HSTS 或 SSO 弹回 HTTPS 则自动静默停止、绝不死循环，也绝不显示报错提示条；非 80 端口可传 `http-origin="http://host:端口"`）；
+   * 如需向用户显示顶部可关闭（`×`）轻量提示条与手动切换按钮，可按需开启 `:show-mixed-notice="true"`（如需关闭自动跳可设 `:auto-downgrade-to-http="false"`）。
 3. **跨协议切换注意事项**：由于浏览器将 `https://` 与 `http://` 视为不同源，切到 HTTP 后业务系统可能要求重新登录或重置当前未保存的标签页；因此本方案仅作为证书审批期间的过渡兜底，待方案一的内网 CA 证书签发到位后更新 `src-base`（或 `https-src-base`）为 `https://...` 即可彻底根治。
 
 #### 四、推荐落地顺序

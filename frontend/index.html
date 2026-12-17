@@ -4,6 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RegWiki — 企业法规标准 LLMWiki 后台</title>
+    <script>
+      (function () {
+        function sendReady() {
+          try {
+            var msg = { type: 'regwiki:ready', embed: true };
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage(msg, '*');
+            }
+            if (window.top && window.top !== window && window.top !== window.parent) {
+              window.top.postMessage(msg, '*');
+            }
+          } catch (_e) {}
+        }
+        if (window.parent && window.parent !== window) {
+          sendReady();
+          window.addEventListener('message', function (e) {
+            if (e && e.data && e.data.type === 'regwiki:ping') {
+              sendReady();
+            }
+          });
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

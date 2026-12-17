@@ -135,6 +135,11 @@ def _mount_prod_frontend(fastapi_app: FastAPI) -> None:
         fastapi_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
 
     dist_resolved = dist_dir.resolve()
+    no_cache_headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
 
     @fastapi_app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str):
@@ -143,8 +148,10 @@ def _mount_prod_frontend(fastapi_app: FastAPI) -> None:
         if full_path:
             candidate = (dist_resolved / full_path.lstrip("/")).resolve()
             if dist_resolved in candidate.parents and candidate.is_file():
+                if candidate.name == "index.html":
+                    return FileResponse(str(candidate), headers=no_cache_headers)
                 return FileResponse(str(candidate))
-        return FileResponse(str(index_html))
+        return FileResponse(str(index_html), headers=no_cache_headers)
 
 
 _mount_prod_frontend(app)

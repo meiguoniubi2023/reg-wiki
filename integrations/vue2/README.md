@@ -31,11 +31,11 @@
   :bottom-offset="8"
 />
 
-<!-- 情况 4：RegWiki 暂未配证书且业务系统支持 HTTP/HTTPS 双入口（按浏览器实测探测，仅对打不开的浏览器提供同页切换 HTTP，不影响能正常显示的 HTTPS 浏览器） -->
+<!-- 情况 4：RegWiki 暂未配证书且业务系统支持 HTTP/HTTPS 双入口（默认静默不弹提示，仅对实际打不开的浏览器在当前标签页静默尝试切 1 次 HTTP；不影响能正常显示的 HTTPS 浏览器） -->
 <RegWikiIframePage
   src-base="http://10.x.x.x:18801"
-  :allow-http-downgrade="true"
-  :auto-downgrade-to-http="false"
+  :show-mixed-notice="false"
+  :auto-downgrade-to-http="true"
   http-origin=""
 />
 ```
@@ -61,8 +61,8 @@ location /regwiki/ {
     proxy_read_timeout 180s;
 }
 ```
-3. **方式 C（证书审批期间的过渡兜底 · 仅影响实际打不开的浏览器）**：
-   - `RegWikiIframePage.vue` 始终先正常加载 `<iframe>`，并监听 RegWiki 发出的 `regwiki:ready` 跨源握手；**能正常显示的 HTTPS 浏览器零感知、零跳转**；
-   - 仅当某个用户的浏览器被混合内容拦截、超过 `mixed-check-timeout`（默认 `3500` ms）仍未完成握手时，才在页内浮现提示卡与 **「切换至 HTTP 模式访问（当前页刷新）」** 按钮（默认 `allow-http-downgrade="true"`，若业务系统 HTTP 使用非 80 端口可传 `http-origin="http://host:端口"`）；
-   - 如需对受限浏览器自动跳 HTTP，可传 `:auto-downgrade-to-http="true"`（内置 15 秒 `sessionStorage` 防死循环熔断，若被 HSTS 或 SSO 弹回 HTTPS 会自动停止跳转并提示原因）；
-   - **部署顺序提醒**：启用方式 C 时，须**先更新 RegWiki 服务端的 `frontend/dist/`**（发送 `regwiki:ready` 握手），再更新业务系统的 `RegWikiIframePage.vue`。
+3. **方式 C（证书审批期间的过渡兜底 · 默认静默尝试 1 次 HTTP，绝不误伤正常浏览器）**：
+   - `RegWikiIframePage.vue` 始终完整展示下方 `<iframe>`（绝不用全屏遮罩盖住页面），并监听 RegWiki `index.html` 首包毫秒级发出的 `regwiki:ready` 跨源握手（纯字符串 `origin` 校验，兼容低代码 / 微前端 Proxy 沙箱）；**能正常显示的 HTTPS 浏览器零感知、零跳转**；
+   - **默认静默自动尝试 1 次**（`show-mixed-notice="false"` + `auto-downgrade-to-http="true"`）：仅当超过 `mixed-check-timeout`（默认 `6000` ms，兼容跨洲网络）仍未收到握手时，在当前标签页静默执行 1 次同窗口 `http://` 跳转（内置 `sessionStorage` 同标签页会话级 1 次锁，若被 HSTS 或 SSO 弹回 HTTPS 自动静默停止、绝不死循环，也绝不弹出报错感提示条；非 80 端口可传 `http-origin="http://host:端口"`）；
+   - 如需改为向用户展示顶部可关闭提示条（`×`）与手动切换按钮，可按需传入 `:show-mixed-notice="true"`（若希望完全关闭自动跳转则传 `:auto-downgrade-to-http="false"`）；
+   - **部署顺序提醒**：务必**先更新 RegWiki 服务端的 `backend/app/main.py`（禁用 `index.html` 缓存）与 `frontend/dist/`（含 `index.html` 首包握手）**，再同步业务系统的 `RegWikiIframePage.vue`。
