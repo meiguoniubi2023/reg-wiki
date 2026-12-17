@@ -164,6 +164,67 @@ function Resolve-ProbeHost {
     return $h
 }
 
+function Read-BackendSslConfig {
+    param(
+        [string]$EnvPath,
+        [string]$BackendDir
+    )
+    $envMap = Read-BackendEnv -EnvPath $EnvPath
+    $rawCert = Get-ConfigValue -EnvMap $envMap -Name "SSL_CERTFILE" -Default ""
+    $rawKey  = Get-ConfigValue -EnvMap $envMap -Name "SSL_KEYFILE" -Default ""
+    if ([string]::IsNullOrWhiteSpace($rawCert) -and [string]::IsNullOrWhiteSpace($rawKey)) {
+        return @{ Enabled = $false; Scheme = "http"; CertFile = ""; KeyFile = ""; Warning = "" }
+    }
+    if ([string]::IsNullOrWhiteSpace($rawCert) -or [string]::IsNullOrWhiteSpace($rawKey)) {
+        return @{
+            Enabled  = $false
+            Scheme   = "http"
+            CertFile = ""
+            KeyFile  = ""
+            Warning  = (T "SSL_CERTFILE 与 SSL_KEYFILE 必须同时填写，已自动回退 HTTP 启动。" "Both SSL_CERTFILE and SSL_KEYFILE must be set; falling back to HTTP.")
+        }
+    }
+    $certPath = if ([System.IO.Path]::IsPathRooted($rawCert)) { $rawCert } else { Join-Path $BackendDir $rawCert }
+    $keyPath  = if ([System.IO.Path]::IsPathRooted($rawKey))  { $rawKey  } else { Join-Path $BackendDir $rawKey  }
+    if (-not (Test-Path -LiteralPath $certPath) -or -not (Test-Path -LiteralPath $keyPath)) {
+        return @{
+            Enabled  = $false
+            Scheme   = "http"
+            CertFile = ""
+            KeyFile  = ""
+            Warning  = (T "未找到配置的 SSL 证书/私钥文件（$certPath / $keyPath），已自动回退 HTTP 启动。" "Configured SSL cert/key file not found ($certPath / $keyPath); falling back to HTTP.")
+        }
+    }
+    return @{
+        Enabled  = $true
+        Scheme   = "https"
+        CertFile = (Resolve-Path -LiteralPath $certPath).Path
+        KeyFile  = (Resolve-Path -LiteralPath $keyPath).Path
+        Warning  = ""
+    }
+}
+
+function Test-RegWikiEndpointReady {
+    param(
+        [string]$Url,
+        [int]$TimeoutMs = 1500
+    )
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Timeout = $TimeoutMs
+        $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
+        if ($Url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $req.ServerCertificateValidationCallback = { param($s, $c, $ch, $e) return $true }
+        }
+        $resp = $req.GetResponse()
+        $code = [int]$resp.StatusCode
+        $resp.Close()
+        return ($code -eq 200)
+    } catch {
+        return $false
+    }
+}
+
 function Get-DpapiConfiguredKeys {
     param([string]$RootDir)
     $map = @{}

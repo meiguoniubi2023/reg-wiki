@@ -1,4 +1,4 @@
-import { http } from './http'
+import { http, resolveApiUrl } from './http'
 import type { RawDetail, RawItem, RawSearchMatch, VersionDetectionItem } from '../types/domain'
 
 export const rawApi = {
@@ -33,5 +33,5 @@ export const rawApi = {
     return http.post('/ingest', fd).then((r) => r.data)
   },
   rawDownloadUrl: (externalPath: string) =>
-    `/api/raw-download?path=${encodeURIComponent(externalPath)}`,
+    resolveApiUrl(`/raw-download?path=${encodeURIComponent(externalPath)}`),
 }

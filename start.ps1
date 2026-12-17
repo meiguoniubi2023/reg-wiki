@@ -128,6 +128,9 @@ function Test-AnyUrlReady {
             $req.Method = "GET"
             $req.Timeout = 1500
             $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
+            if ($u.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+                $req.ServerCertificateValidationCallback = { param($s, $c, $ch, $e) return $true }
+            }
             $resp = $req.GetResponse()
             $statusCode = [int]$resp.StatusCode
             $resp.Close()
@@ -250,7 +253,27 @@ if ($AppMode -eq "prod") {
         }
     }
 
-    Write-Host (T "[启动服务] 单端口生产服务 http://${BindHost}:${BackendPort} ..." "[Start] Single-port prod server http://${BindHost}:${BackendPort} ...") -ForegroundColor Green
+    $RawSslCert = Get-ConfigValue -EnvMap $EnvMap -Name "SSL_CERTFILE" -Default ""
+    $RawSslKey  = Get-ConfigValue -EnvMap $EnvMap -Name "SSL_KEYFILE" -Default ""
+    $SslEnabled = $false
+    $SslCertPath = ""
+    $SslKeyPath  = ""
+    $Scheme = "http"
+    if (-not [string]::IsNullOrWhiteSpace($RawSslCert) -and -not [string]::IsNullOrWhiteSpace($RawSslKey)) {
+        $candCert = if ([System.IO.Path]::IsPathRooted($RawSslCert)) { $RawSslCert } else { Join-Path $BackendDir $RawSslCert }
+        $candKey  = if ([System.IO.Path]::IsPathRooted($RawSslKey))  { $RawSslKey  } else { Join-Path $BackendDir $RawSslKey  }
+        if ((Test-Path -LiteralPath $candCert) -and (Test-Path -LiteralPath $candKey)) {
+            $SslEnabled = $true
+            $SslCertPath = (Resolve-Path -LiteralPath $candCert).Path
+            $SslKeyPath  = (Resolve-Path -LiteralPath $candKey).Path
+            $Scheme = "https"
+        } else {
+            Write-Host (T "[警告] 未找到配置的 SSL 证书或私钥文件，已自动回退 HTTP 启动。" "[Warn] Configured SSL cert/key not found; falling back to HTTP.") -ForegroundColor Yellow
+        }
+    }
+    $SslArgLine = if ($SslEnabled) { " --ssl-certfile '$SslCertPath' --ssl-keyfile '$SslKeyPath'" } else { "" }
+
+    Write-Host (T "[启动服务] 单端口生产服务 ${Scheme}://${BindHost}:${BackendPort} ..." "[Start] Single-port prod server ${Scheme}://${BindHost}:${BackendPort} ...") -ForegroundColor Green
     $serverScript = @"
 `$Host.UI.RawUI.WindowTitle = 'RegWiki Server :$BackendPort'
 `$env:PYTHONUTF8 = '1'
@@ -259,7 +282,7 @@ if ($AppMode -eq "prod") {
 `$env:BIND_HOST = '$BindHost'
 `$env:BACKEND_PORT = '$BackendPort'
 Set-Location '$BackendDir'
-& '$BackendPython' -m uvicorn app.main:app --host $BindHost --port $BackendPort --no-use-colors
+& '$BackendPython' -m uvicorn app.main:app --host $BindHost --port $BackendPort --no-use-colors$SslArgLine
 `$code = `$LASTEXITCODE
 if (`$null -ne `$code -and `$code -ne 0) {
     Write-Host ''
@@ -274,17 +297,17 @@ if (`$null -ne `$code -and `$code -ne 0) {
     Set-Content -Path (Join-Path $RunDir "backend.pid") -Value $serverProc.Id -Encoding ASCII
 
     Write-Host (T "[健康检查] 正在等待单端口服务就绪..." "[Health] Waiting for server to become ready...") -ForegroundColor DarkCyan
-    $srvReady = Wait-ServiceReady -Urls @("http://${ProbeHost}:${BackendPort}/api/status") -Port $BackendPort -TimeoutSeconds 25
+    $srvReady = Wait-ServiceReady -Urls @("${Scheme}://${ProbeHost}:${BackendPort}/api/status") -Port $BackendPort -TimeoutSeconds 25
 
     Write-Host ""
     if ($srvReady) {
         Write-Host (T "RegWiki 生产服务已就绪！（单窗口单端口，前后端合一）" "RegWiki server is ready! (Single port)") -ForegroundColor Green
-        Write-Host ((T "  本机访问：" "  Local URL : ") + "http://${ProbeHost}:${BackendPort}") -ForegroundColor Cyan
+        Write-Host ((T "  本机访问：" "  Local URL : ") + "${Scheme}://${ProbeHost}:${BackendPort}") -ForegroundColor Cyan
         if ($LanHost) {
-            Write-Host ((T "  内网共享：" "  LAN URL   : ") + "http://${LanHost}:${BackendPort}") -ForegroundColor Green
+            Write-Host ((T "  内网共享：" "  LAN URL   : ") + "${Scheme}://${LanHost}:${BackendPort}") -ForegroundColor Green
             Write-Host (T "  防火墙提示：如其他电脑无法访问，请在管理员 PowerShell 放行 TCP $BackendPort 端口" "  Firewall  : Ensure inbound TCP $BackendPort is allowed in Windows Firewall") -ForegroundColor DarkGray
         }
-        Write-Host ((T "  接口文档：" "  API Docs  : ") + "http://${ProbeHost}:${BackendPort}/docs") -ForegroundColor DarkCyan
+        Write-Host ((T "  接口文档：" "  API Docs  : ") + "${Scheme}://${ProbeHost}:${BackendPort}/docs") -ForegroundColor DarkCyan
         Write-Host (T "  停止服务：双击 stop.bat（会自动关闭服务窗口）" "  Stop      : Run stop.bat") -ForegroundColor DarkGray
         Start-Sleep -Milliseconds 2200
     } else {

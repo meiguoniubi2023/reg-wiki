@@ -80,28 +80,29 @@ if (-not $flagConsumed) {
     exit 1
 }
 
-Write-Host (T "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活 http://${ProbeHost}:${BackendPort}（最长 30 秒）..." "[3/3] New uvicorn started (PID: $oldChildPid -> $newChildPid); probing http://${ProbeHost}:${BackendPort} (up to 30s)...") -ForegroundColor Cyan
+$SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
+$Scheme = $SslCfg.Scheme
+if ($SslCfg.Warning) {
+    Write-Host "[WARN] $($SslCfg.Warning)" -ForegroundColor Yellow
+}
+
+Write-Host (T "[3/3] 守护进程已拉起新 uvicorn (PID: $oldChildPid -> $newChildPid)，正在探活 ${Scheme}://${ProbeHost}:${BackendPort}（最长 30 秒）..." "[3/3] New uvicorn started (PID: $oldChildPid -> $newChildPid); probing ${Scheme}://${ProbeHost}:${BackendPort} (up to 30s)...") -ForegroundColor Cyan
 
 $ready = $false
 for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
-    try {
-        $req = [System.Net.HttpWebRequest]::Create("http://${ProbeHost}:${BackendPort}/api/status")
-        $req.Timeout = 1500
-        $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
-        $resp = $req.GetResponse()
-        $code = [int]$resp.StatusCode
-        $resp.Close()
-        if ($code -eq 200) { $ready = $true; break }
-    } catch {}
+    if (Test-RegWikiEndpointReady -Url "${Scheme}://${ProbeHost}:${BackendPort}/api/status") {
+        $ready = $true
+        break
+    }
 }
 
 Write-Host ""
 if ($ready) {
     Write-Host (T "RegWiki 后台服务热重启成功！新版本代码与配置已生效。" "RegWiki background service hot-restarted successfully!") -ForegroundColor Green
     Write-Host ((T "  进程切换：" "  PID Switch: ") + "PID $oldChildPid -> PID $newChildPid") -ForegroundColor DarkCyan
-    Write-Host ((T "  访问地址：" "  Bind URL  : ") + "http://${ProbeHost}:${BackendPort} (BIND_HOST=$BindHost)") -ForegroundColor Cyan
+    Write-Host ((T "  访问地址：" "  Bind URL  : ") + "${Scheme}://${ProbeHost}:${BackendPort} (BIND_HOST=$BindHost)") -ForegroundColor Cyan
 } else {
-    Write-Host (T "[警告] http://${ProbeHost}:${BackendPort} 在 30 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" "[Warn] http://${ProbeHost}:${BackendPort} did not return HTTP 200 within 30s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
+    Write-Host (T "[警告] ${Scheme}://${ProbeHost}:${BackendPort} 在 30 秒内未返回 200，请检查日志目录：$(Join-Path $RootDir 'logs')" "[Warn] ${Scheme}://${ProbeHost}:${BackendPort} did not return HTTP 200 within 30s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
     exit 1
 }

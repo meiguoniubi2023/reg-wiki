@@ -7,6 +7,7 @@ const backendProxyTarget = process.env.BACKEND_PROXY_TARGET || `http://127.0.0.1
 const bindHost = process.env.BIND_HOST || '0.0.0.0'
 
 export default defineConfig({
+  base: './',
   plugins: [vue()],
   server: {
     host: bindHost,
@@ -15,6 +16,7 @@ export default defineConfig({
       '/api': {
         target: backendProxyTarget,
         changeOrigin: true,
+        secure: false,
       },
     },
   },

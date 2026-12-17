@@ -338,6 +338,9 @@ flowchart LR
    BIND_HOST=0.0.0.0      # 0.0.0.0=允许局域网同事访问 | 127.0.0.1=仅限本机
    BACKEND_PORT=18801     # 默认 18801（避开 8000 等热门端口）；如被占用可改为 18800 / 28800 等任意空闲端口
    PUBLIC_HOST=           # 留空自动探测本机局域网 IP；多网卡环境可手动指定如 192.168.10.25
+   # 可选：为 RegWiki 直接启用 HTTPS（须使用公司内网 CA 签发的受信任 PEM 证书，用于嵌入 HTTPS 业务系统；留空保持 HTTP）
+   # SSL_CERTFILE=certs/regwiki.crt
+   # SSL_KEYFILE=certs/regwiki.key
    ```
 
 ### 4.2 日常一键启停（桌面试跑模式）

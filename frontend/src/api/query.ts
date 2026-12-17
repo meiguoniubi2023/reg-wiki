@@ -1,4 +1,4 @@
-import { http } from './http'
+import { http, resolveApiUrl } from './http'
 import type { QueryFeedbackPayload } from '../types/domain'
 
 export interface StreamQueryCallbacks {
@@ -54,7 +54,7 @@ export const queryApi = {
     if (u) {
       reqHeaders['X-RegWiki-User'] = encodeURIComponent(u.slice(0, 64))
     }
-    const resp = await fetch('/api/query/stream', {
+    const resp = await fetch(resolveApiUrl('/query/stream'), {
       method: 'POST',
       headers: reqHeaders,
       body: JSON.stringify({ question, include_repealed, bilingual }),

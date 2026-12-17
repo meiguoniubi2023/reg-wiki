@@ -22,12 +22,18 @@ if (-not $IsAdmin) {
     exit 0
 }
 
-$BackendEnvPath = Join-Path $RootDir "backend\.env"
+$BackendDir = Join-Path $RootDir "backend"
+$BackendEnvPath = Join-Path $BackendDir ".env"
 $RunnerScript = Join-Path $OpsDir "service_runner.ps1"
 $TaskName = "RegWiki-Server"
 $BackendPort = Read-BackendPort -EnvPath $BackendEnvPath -DefaultPort 18801
 $BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
 $ProbeHost = Resolve-ProbeHost -BindHost $BindHost
+$SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
+$Scheme = $SslCfg.Scheme
+if ($SslCfg.Warning) {
+    Write-Host "[WARN] $($SslCfg.Warning)" -ForegroundColor Yellow
+}
 
 function Sync-SecretEnvToMachine {
     param(
@@ -116,20 +122,15 @@ if (-not (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContin
 }
 
 Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-Write-Host (T "[3/3] 正在启动后台服务并等待 http://${ProbeHost}:${BackendPort} 就绪（最长 30 秒）..." "[3/3] Starting background service and waiting for http://${ProbeHost}:${BackendPort} (up to 30s)...") -ForegroundColor Cyan
+Write-Host (T "[3/3] 正在启动后台服务并等待 ${Scheme}://${ProbeHost}:${BackendPort} 就绪（最长 30 秒）..." "[3/3] Starting background service and waiting for ${Scheme}://${ProbeHost}:${BackendPort} (up to 30s)...") -ForegroundColor Cyan
 
 $ready = $false
 for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
-    try {
-        $req = [System.Net.HttpWebRequest]::Create("http://${ProbeHost}:${BackendPort}/api/status")
-        $req.Timeout = 1500
-        $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
-        $resp = $req.GetResponse()
-        $code = [int]$resp.StatusCode
-        $resp.Close()
-        if ($code -eq 200) { $ready = $true; break }
-    } catch {}
+    if (Test-RegWikiEndpointReady -Url "${Scheme}://${ProbeHost}:${BackendPort}/api/status") {
+        $ready = $true
+        break
+    }
 }
 
 $LanIp = if ($BindHost -notin @("0.0.0.0", "::", "*", "127.0.0.1", "localhost")) {
@@ -145,12 +146,12 @@ Write-Host ""
 if ($ready) {
     Write-Host (T "RegWiki 后台常驻服务已部署并运行正常！（无黑框、开机自启、崩溃 5 秒自愈）" "RegWiki background service is installed and running! (Auto-start & 5s self-healing)") -ForegroundColor Green
     Write-Host ((T "  运行身份：" "  Identity : ") + "NT AUTHORITY\SYSTEM") -ForegroundColor Yellow
-    Write-Host ((T "  监听地址：" "  Bind URL : ") + "http://${ProbeHost}:${BackendPort} (BIND_HOST=$BindHost)") -ForegroundColor Cyan
+    Write-Host ((T "  监听地址：" "  Bind URL : ") + "${Scheme}://${ProbeHost}:${BackendPort} (BIND_HOST=$BindHost)") -ForegroundColor Cyan
     if ($LanIp -and $LanIp -ne $ProbeHost) {
-        Write-Host ((T "  内网共享：" "  LAN URL  : ") + "http://${LanIp}:$BackendPort") -ForegroundColor Green
+        Write-Host ((T "  内网共享：" "  LAN URL  : ") + "${Scheme}://${LanIp}:$BackendPort") -ForegroundColor Green
     }
     Write-Host ((T "  运行日志：" "  Logs Dir : ") + (Join-Path $RootDir "logs")) -ForegroundColor Gray
     Write-Host ((T "  管理控制台：" "  Console  : ") + "ops\manage.bat") -ForegroundColor DarkGray
 } else {
-    Write-Host (T "[警告] 后台任务已注册，但 http://${ProbeHost}:${BackendPort} 在 30 秒内未响应，请查看日志目录：$(Join-Path $RootDir 'logs')" "[Warn] Task registered, but http://${ProbeHost}:${BackendPort} did not respond within 30s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
+    Write-Host (T "[警告] 后台任务已注册，但 ${Scheme}://${ProbeHost}:${BackendPort} 在 30 秒内未响应，请查看日志目录：$(Join-Path $RootDir 'logs')" "[Warn] Task registered, but ${Scheme}://${ProbeHost}:${BackendPort} did not respond within 30s. Check logs: $(Join-Path $RootDir 'logs')") -ForegroundColor Red
 }

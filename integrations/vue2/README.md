@@ -17,14 +17,35 @@
 将 [RegWikiIframePage.vue](./RegWikiIframePage.vue) 导入页面并传入 RegWiki 主站访问地址（如未传 `:user-label` 将自动读取 `getUserInfoSync().userCN`）：
 
 ```html
-<!-- 情况 1：HTTPS 业务系统（Nginx 同源代理 /regwiki -> RegWiki prod 单端口服务，默认 height="auto" 自动贴合可视高度） -->
+<!-- 情况 1：业务系统同时支持 HTTP / HTTPS，且无权改业务系统网关（推荐：RegWiki 配公司内网 CA 证书启用 HTTPS） -->
+<RegWikiIframePage src-base="https://10.x.x.x:18801" />
+
+<!-- 情况 2：HTTPS 业务系统有网关反代权限（Nginx 同源代理 /regwiki/ -> RegWiki prod 单端口服务，前端已支持相对路径 ./assets 与 ./api） -->
 <RegWikiIframePage src-base="/regwiki" />
 
-<!-- 情况 2：HTTP 内网直连（可按需传 user-label、bottom-offset 或手动固定 height；若宿主底部有 36px 版权栏可传 :bottom-offset="44"） -->
-<RegWikiIframePage src-base="http://192.168.0.108:18801" :user-label="currentUser.name" :bottom-offset="8" />
+<!-- 情况 3：证书切换过渡期（HTTP 宿主走 src-base，HTTPS 宿主自动切至 https-src-base） -->
+<RegWikiIframePage
+  src-base="http://10.x.x.x:18801"
+  https-src-base="https://10.x.x.x:18801"
+  :user-label="currentUser.name"
+  :bottom-offset="8"
+/>
+
+<!-- 情况 4：RegWiki 暂未配证书且业务系统支持 HTTP/HTTPS 双入口（按浏览器实测探测，仅对打不开的浏览器提供同页切换 HTTP，不影响能正常显示的 HTTPS 浏览器） -->
+<RegWikiIframePage
+  src-base="http://10.x.x.x:18801"
+  :allow-http-downgrade="true"
+  :auto-downgrade-to-http="false"
+  http-origin=""
+/>
 ```
 
-### 2. HTTPS 业务系统 Nginx 透传配置（代理 RegWiki `prod` 单端口站点）
+### 2. 业务系统 HTTPS 访问的接入方式
+
+> **注意**：部分现代浏览器会拦截 `https://` 页面内嵌明文 `http://IP:端口` iframe（Active Mixed Content）。若保持全程在嵌入页内显示（不弹新窗口），请按需选择：
+
+1. **方式 A（无需改业务系统网关，根治推荐）**：向公司 IT 申请一张由**公司内网根 CA 签发**的 PEM 服务器证书（SAN 写 RegWiki 服务器 IP 即可，无需域名；**切勿用自签名证书**），在 `backend/.env` 中配置 `SSL_CERTFILE` 与 `SSL_KEYFILE` 后热重启 RegWiki 服务，组件 `src-base` 统一改为 `https://<IP>:18801`（HTTP 与 HTTPS 业务系统页面均可直接原地内嵌）。
+2. **方式 B（有业务系统 Nginx/网关权限，长期最优）**：加 1 条同源反代即可（RegWiki 前端已采用 `./assets` 与 `./api` 相对路径，绝不污染业务系统自己的 `/api/`）：
 ```nginx
 location /regwiki/ {
     proxy_pass http://192.168.0.108:18801/;
@@ -40,4 +61,8 @@ location /regwiki/ {
     proxy_read_timeout 180s;
 }
 ```
-> 注：若 RegWiki 部署在子路径 `/regwiki/` 下，需同步确保 `/api/` 也能正确转发至 RegWiki 后端（或直接给 RegWiki 分配独立内网域名如 `https://regwiki.company.local/` 并填入 `src-base="https://regwiki.company.local"`）。
+3. **方式 C（证书审批期间的过渡兜底 · 仅影响实际打不开的浏览器）**：
+   - `RegWikiIframePage.vue` 始终先正常加载 `<iframe>`，并监听 RegWiki 发出的 `regwiki:ready` 跨源握手；**能正常显示的 HTTPS 浏览器零感知、零跳转**；
+   - 仅当某个用户的浏览器被混合内容拦截、超过 `mixed-check-timeout`（默认 `3500` ms）仍未完成握手时，才在页内浮现提示卡与 **「切换至 HTTP 模式访问（当前页刷新）」** 按钮（默认 `allow-http-downgrade="true"`，若业务系统 HTTP 使用非 80 端口可传 `http-origin="http://host:端口"`）；
+   - 如需对受限浏览器自动跳 HTTP，可传 `:auto-downgrade-to-http="true"`（内置 15 秒 `sessionStorage` 防死循环熔断，若被 HSTS 或 SSO 弹回 HTTPS 会自动停止跳转并提示原因）；
+   - **部署顺序提醒**：启用方式 C 时，须**先更新 RegWiki 服务端的 `frontend/dist/`**（发送 `regwiki:ready` 握手），再更新业务系统的 `RegWikiIframePage.vue`。

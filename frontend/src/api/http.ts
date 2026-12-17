@@ -47,8 +47,17 @@ export function onAdminUnauthorized(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler
 }
 
+/**
+ * Build a sub-path-safe API URL relative to the current page base (`./api/...`).
+ * Works transparently for both root hosting (`http(s)://ip:18801/`) and reverse-proxy sub-paths (`https://host/regwiki/`).
+ */
+export function resolveApiUrl(path: string): string {
+  const suffix = String(path || '').replace(/^\/+/, '')
+  return suffix ? `./api/${suffix}` : './api'
+}
+
 export const http = axios.create({
-  baseURL: '/api',
+  baseURL: './api',
   timeout: 180000,
 })
 

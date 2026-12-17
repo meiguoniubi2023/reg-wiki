@@ -328,12 +328,25 @@ function jumpToQueryInAdmin(q: string) {
   adminTab.value = 'query'
 }
 
+function notifyEmbedReady() {
+  if (!isEmbedMode.value || typeof window === 'undefined') return
+  if (window.parent && window.parent !== window) {
+    try {
+      window.parent.postMessage({ type: 'regwiki:ready', embed: true }, '*')
+    } catch {
+      // ignore cross-origin postMessage restrictions
+    }
+  }
+}
+
 function handleEmbedMessage(e: MessageEvent) {
   if (!isEmbedMode.value || !e || !e.data || typeof e.data !== 'object') return
   const data = e.data as Record<string, unknown>
   if (data.type === 'regwiki:set-user' && typeof data.userLabel === 'string') {
     embedUserLabel.value = data.userLabel.trim().slice(0, 64)
     setCurrentUserLabel(embedUserLabel.value)
+  } else if (data.type === 'regwiki:ping') {
+    notifyEmbedReady()
   }
 }
 
@@ -347,6 +360,7 @@ onMounted(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.add('is-embed-doc')
     }
+    notifyEmbedReady()
   }
   onAdminUnauthorized(() => {
     if (appMode.value === 'admin') {
