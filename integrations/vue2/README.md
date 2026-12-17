@@ -6,8 +6,8 @@
 - **纯 ES5 低代码安全**：0 外部 `import`、0 ES6 语法、0 正则字面量、0 `>>>` 深度选择器，直接兼容老旧 Vue 2 与低代码平台编译；
 - **视口高度严格幂等自适应 + 双栏防穿透滚动（彻底告别多层滚动条与缩水循环）**：
   - 壳组件默认 `height="auto"`（配合 `bottomOffset=8`），在挂载、`activated`（兼容 `<keep-alive>`）、窗口缩放与 iframe 加载时按**严格幂等公式**（`window.innerHeight - naturalTop - 静态 paddingBottom - bottomOffset`，保底 `460px`，绝不监听父容器动态高度）精确贴合宿主剩余可视高度，既杜绝撑出业务系统外层第二条滚动条，也彻底免疫 `height: auto` 宿主容器的缩水循环；若宿主页面最底部另有固定版权栏，传 `:bottom-offset="版权栏高度 + 8"` 即可精准贴合；
-  - 主站识别 `?embed=1` 后去掉冗余顶栏（避免与宿主左上角标题重复）：默认搜索首页居中展示、右下角悬浮「试用说明 / 管理后台」；搜索结果态切换为极简单行固定搜索栏（左上角 `← 返回主页`）+ 左右双栏独立平滑滚动（整页 0 滚动条、`overscroll-behavior: contain` 阻断穿透带滚外层、点击右侧目录左栏精准定位），并同步保留右下角悬浮「← 返回搜索主页」（底部预留 `84px` 留白零遮挡）；「复制结论」内置 `navigator.clipboard` + 隐藏 `<textarea>` `execCommand('copy')` 双通道，兼容 HTTP 内网与受限 iframe。
-- **自动识别中文登录人 + 全链路审计**：未显式传入 `:user-label` 时，自动调用 `this.$service.base.getUserInfoSync().userCN` 获取当前业务系统登录人，并通过 `/?embed=1&user=xxx` 及 `postMessage` 透传至 RegWiki；所有前台搜索、`👍/👎` 纠错及后台操作均自动附带 `X-RegWiki-Source: vue2_embed` 与 `X-RegWiki-User` 写入审计日志。
+  - 主站识别 `?embed=1` 后去掉冗余顶栏（避免与宿主左上角标题重复）：默认搜索首页居中展示、右下角悬浮「试用说明 / 管理后台 ↗」；点击嵌入页中的「管理后台 ↗」会**先在当前页弹出管理员口令验证框**（普通员工误点不会弹出新标签页），口令验证通过后由后端签发 **60 秒单次有效换票码（服务端绑定当前操作人，URL 绝不携带任何用户信息）** 并自动在浏览器新标签页以全屏独立模式打开后台，换票完成后自动将地址栏清空为无参根路径（如 `/` 或 `/regwiki/`，后台态与操作人安全存于该页签 `sessionStorage`，刷新保持在后台）；若浏览器拦截自动弹窗，弹窗内会自动提供一键「打开全屏管理后台 ↗」按钮；搜索结果态切换为极简单行固定搜索栏（左上角 `← 返回主页`）+ 左右双栏独立平滑滚动（整页 0 滚动条、`overscroll-behavior: contain` 阻断穿透带滚外层、点击右侧目录左栏精准定位），并同步保留右下角悬浮「← 返回搜索主页」（底部预留 `84px` 留白零遮挡）；「复制结论」内置 `navigator.clipboard` + 隐藏 `<textarea>` `execCommand('copy')` 双通道，兼容 HTTP 内网与受限 iframe。
+- **自动识别登录人（纯内存 `postMessage`，URL 零敏感信息）+ 全链路审计**：未显式传入 `:user-label` 时，自动调用 `this.$service.base.getUserInfoSync().userCN` 获取当前业务系统登录人，iframe 地址仅使用纯 `/?embed=1`（不再在 URL 中拼接明文 `user=` 参数，避免暴露在地址栏、F12 与网关日志中），改由 `postMessage`（`regwiki:ready` / `regwiki:set-user`）在内存中同步至 RegWiki；所有前台搜索、`👍/👎` 纠错及后台操作均自动附带 `X-RegWiki-Source: vue2_embed` 与 `X-RegWiki-User` 写入审计日志。
 
 ---
 

@@ -134,6 +134,11 @@ class ConfigRollbackRequest(BaseModel):
 
 class AdminLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, description="管理员口令")
+    issue_handoff: bool = Field(False, description="是否签发一次性跨页签换票码（用于嵌入页验证后独立打开后台）")
+
+
+class AdminHandoffExchangeRequest(BaseModel):
+    code: str = Field(..., min_length=8, max_length=128, description="一次性独立后台换票码")
 
 
 class WritebackDraftRequest(BaseModel):

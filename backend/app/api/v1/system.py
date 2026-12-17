@@ -6,9 +6,13 @@ from fastapi import APIRouter, Depends, Header, Request
 
 from app.clients.ark_client import embedding_client, llm_client
 from app.core.auth import (
+    ADMIN_HANDOFF_TTL_SECONDS,
     ADMIN_TOKEN_TTL_SECONDS,
+    consume_admin_handoff_code,
     get_configured_admin_password,
     is_admin_auth_enabled,
+    is_admin_handoff_consumed,
+    issue_admin_handoff_code,
     issue_admin_token,
     require_admin,
     verify_admin_password,
@@ -17,6 +21,7 @@ from app.core.auth import (
 from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
 from app.schemas.api import (
+    AdminHandoffExchangeRequest,
     AdminLoginRequest,
     ChangelogEntryCreateRequest,
     ChangelogEntryUpdateRequest,
@@ -94,7 +99,14 @@ def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
             status="ok",
             detail="进入管理后台（未开启口令锁）",
         )
-        return {"ok": True, "auth_enabled": False, "token": "", "expires_in": 0}
+        return {
+            "ok": True,
+            "auth_enabled": False,
+            "token": "",
+            "expires_in": 0,
+            "handoff_code": "",
+            "handoff_expires_in": 0,
+        }
     if not verify_admin_password(req.password):
         record_admin_audit(
             settings.vault_path,
@@ -104,6 +116,23 @@ def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
             detail="管理员口令校验失败",
         )
         raise UnauthorizedError("管理员口令不正确，请重新输入")
+    if req.issue_handoff:
+        handoff_code = issue_admin_handoff_code(user_label=ctx.get("user_label", ""))
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="ok",
+            detail="管理员登录成功（签发独立页签一次性凭证）",
+        )
+        return {
+            "ok": True,
+            "auth_enabled": True,
+            "token": "",
+            "expires_in": 0,
+            "handoff_code": handoff_code,
+            "handoff_expires_in": ADMIN_HANDOFF_TTL_SECONDS,
+        }
     token = issue_admin_token(get_configured_admin_password())
     record_admin_audit(
         settings.vault_path,
@@ -117,7 +146,45 @@ def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
         "auth_enabled": True,
         "token": token,
         "expires_in": ADMIN_TOKEN_TTL_SECONDS,
+        "handoff_code": "",
+        "handoff_expires_in": 0,
     }
+
+
+@router.post("/auth/handoff/exchange")
+def api_auth_handoff_exchange(req: AdminHandoffExchangeRequest, request: Request) -> Dict[str, Any]:
+    ctx = extract_request_audit_context(request, default_source="admin")
+    ok, handoff_user_label = consume_admin_handoff_code(req.code)
+    if not is_admin_auth_enabled():
+        return {
+            "ok": True,
+            "auth_enabled": False,
+            "token": "",
+            "expires_in": 0,
+            "user_label": handoff_user_label,
+        }
+    if not ok:
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="failed",
+            detail="独立后台一次性凭证无效或已过期",
+        )
+        raise UnauthorizedError("独立后台登录凭证已失效或已被使用，请重新验证管理员口令")
+    token = issue_admin_token(get_configured_admin_password())
+    return {
+        "ok": True,
+        "auth_enabled": True,
+        "token": token,
+        "expires_in": ADMIN_TOKEN_TTL_SECONDS,
+        "user_label": handoff_user_label,
+    }
+
+
+@router.post("/auth/handoff/status")
+def api_auth_handoff_status(req: AdminHandoffExchangeRequest) -> Dict[str, Any]:
+    return {"consumed": is_admin_handoff_consumed(req.code)}
 
 
 @router.post("/auth/logout")

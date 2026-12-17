@@ -16,11 +16,16 @@ body,
   color: #303133;
 }
 
-/* Slim, unobtrusive scrollbar when embedded inside host business system iframe */
+/* Lock document viewport in embed mode so Element Plus overlays/portals appended to <body> never trigger an outer iframe scrollbar */
+html.is-embed-doc,
+html.is-embed-doc body,
+html.is-embed-doc #app {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 html.is-embed-doc {
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
-  overscroll-behavior: none;
 }
 html.is-embed-doc::-webkit-scrollbar,
 html.is-embed-doc body::-webkit-scrollbar {

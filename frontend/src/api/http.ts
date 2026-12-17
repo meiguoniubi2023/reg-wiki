@@ -85,7 +85,7 @@ http.interceptors.response.use(
     if (detail && typeof detail === 'string') {
       error.message = detail
     }
-    if (status === 401 && !url.includes('/auth/login')) {
+    if (status === 401 && !url.includes('/auth/login') && !url.includes('/auth/handoff/exchange')) {
       clearAdminToken()
       if (unauthorizedHandler) {
         unauthorizedHandler()

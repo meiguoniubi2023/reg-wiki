@@ -20,6 +20,9 @@ export interface AdminLoginResult {
   auth_enabled: boolean
   token: string
   expires_in: number
+  handoff_code?: string
+  handoff_expires_in?: number
+  user_label?: string
 }
 
 export const systemApi = {
@@ -30,8 +33,14 @@ export const systemApi = {
         params: recordEnter ? { record_enter: true } : undefined,
       })
       .then((r) => r.data),
-  adminLogin: (password: string) =>
-    http.post<AdminLoginResult>('/auth/login', { password }).then((r) => r.data),
+  adminLogin: (password: string, issueHandoff = false) =>
+    http
+      .post<AdminLoginResult>('/auth/login', { password, issue_handoff: issueHandoff })
+      .then((r) => r.data),
+  exchangeAdminHandoff: (code: string) =>
+    http.post<AdminLoginResult>('/auth/handoff/exchange', { code }).then((r) => r.data),
+  getAdminHandoffStatus: (code: string) =>
+    http.post<{ consumed: boolean }>('/auth/handoff/status', { code }).then((r) => r.data),
   adminLogout: () => http.post('/auth/logout').then((r) => r.data),
   getConfig: () => http.get<AdminConfigInfo>('/config').then((r) => r.data),
   initVault: (forceSchema = false) =>

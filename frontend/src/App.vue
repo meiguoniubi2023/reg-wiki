@@ -8,6 +8,7 @@
         ref="portalSearchRef"
         :embed-mode="isEmbedMode"
         :user-label="embedUserLabel"
+        :suppress-auto-welcome="suppressAutoWelcome"
         :raw-count="status?.raw_count ?? 0"
         :changelog-refresh-key="changelogRefreshKey"
         :recommended-queries="status?.recommended_queries"
@@ -93,7 +94,7 @@
             :type="status?.llm_configured ? 'success' : 'danger'"
             effect="plain"
             style="cursor: pointer;"
-            @click="adminTab = 'settings'"
+            @click="onSelectAdminTab('settings')"
           >
             {{ status?.llm_configured ? '● 智能引擎就绪' : '● 智能引擎待配置' }}
           </el-tag>
@@ -133,7 +134,7 @@
         <AuditView
           v-else-if="adminTab === 'audit'"
           @jump-query="jumpToQueryInAdmin"
-          @jump-pipeline="adminTab = 'pipeline'"
+          @jump-pipeline="onSelectAdminTab('pipeline')"
           @refresh-status="loadStatus"
         />
         <SettingsView
@@ -148,36 +149,67 @@
   <!-- 管理员口令验证弹窗（仅服务端配置 ADMIN_PASSWORD 时启用；普通员工首页智搜免登录） -->
   <el-dialog
     v-model="authDialogVisible"
-    title="管理员口令验证"
-    width="380px"
+    :title="handoffReadyUrl ? '验证通过 · 打开独立管理后台' : '管理员口令验证'"
+    width="390px"
+    append-to-body
+    :lock-scroll="!isEmbedMode"
     :close-on-click-modal="false"
     @opened="focusPasswordInput"
+    @closed="resetAuthDialogState"
   >
-    <p style="margin: 0 0 12px; font-size: 13px; color: #606266; line-height: 1.6;">
-      当前知识库已启用管理后台保护。普通检索与溯源免登录，进入后台维护需验证管理员口令。
-    </p>
-    <el-input
-      ref="passwordInputRef"
-      v-model="adminPasswordInput"
-      type="password"
-      show-password
-      placeholder="请输入管理员口令"
-      @keyup.enter="submitAdminLogin"
-    />
-    <p v-if="authError" style="margin: 8px 0 0; font-size: 12px; color: #f56c6c;">
-      {{ authError }}
-    </p>
+    <template v-if="handoffReadyUrl">
+      <p style="margin: 0 0 12px; font-size: 13px; color: #303133; line-height: 1.65;">
+        {{ handoffReadyNotice }}
+      </p>
+      <p style="margin: 0; font-size: 12px; color: #909399; line-height: 1.55;">
+        提示：新标签页将全屏展示管理后台，当前业务系统搜索页保持不变。
+      </p>
+    </template>
+    <template v-else>
+      <p style="margin: 0 0 12px; font-size: 13px; color: #606266; line-height: 1.6;">
+        {{
+          isEmbedMode
+            ? '当前知识库已启用管理后台保护。普通检索与溯源免登录，验证管理员口令后将在新标签页独立全屏打开管理后台。'
+            : '当前知识库已启用管理后台保护。普通检索与溯源免登录，进入后台维护需验证管理员口令。'
+        }}
+      </p>
+      <el-input
+        ref="passwordInputRef"
+        v-model="adminPasswordInput"
+        type="password"
+        show-password
+        placeholder="请输入管理员口令"
+        @keyup.enter="submitAdminLogin"
+      />
+      <p v-if="authError" style="margin: 8px 0 0; font-size: 12px; color: #f56c6c;">
+        {{ authError }}
+      </p>
+    </template>
     <template #footer>
-      <el-button @click="authDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="authSubmitting" @click="submitAdminLogin">
-        验证并进入
-      </el-button>
+      <template v-if="handoffReadyUrl">
+        <el-button @click="authDialogVisible = false">关闭</el-button>
+        <a
+          class="handoff-open-link"
+          :href="handoffReadyUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click="onManualHandoffClick"
+        >
+          打开全屏管理后台 ↗
+        </a>
+      </template>
+      <template v-else>
+        <el-button @click="authDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="authSubmitting" @click="submitAdminLogin">
+          {{ isEmbedMode ? '验证并新窗口打开' : '验证并进入' }}
+        </el-button>
+      </template>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ChatDotRound,
@@ -204,15 +236,187 @@ import QueryView from './views/QueryView.vue'
 import AuditView from './views/AuditView.vue'
 import SettingsView from './views/SettingsView.vue'
 
+const VALID_ADMIN_TABS = new Set(['pipeline', 'raw', 'wiki', 'query', 'audit', 'settings'])
+const ADMIN_SESSION_ACTIVE_KEY = 'regwiki_admin_active'
+const ADMIN_SESSION_TAB_KEY = 'regwiki_admin_tab'
+const ADMIN_SESSION_USER_KEY = 'regwiki_session_user'
+
+function readSessionStorage(key: string): string {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage.getItem(key) || '' : ''
+  } catch {
+    return ''
+  }
+}
+
+function writeSessionStorage(key: string, value: string) {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return
+    if (value) {
+      window.sessionStorage.setItem(key, value)
+    } else {
+      window.sessionStorage.removeItem(key)
+    }
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+function saveStandaloneAdminSession(tab: string) {
+  if (isEmbedMode.value) return
+  writeSessionStorage(ADMIN_SESSION_ACTIVE_KEY, '1')
+  writeSessionStorage(ADMIN_SESSION_TAB_KEY, VALID_ADMIN_TABS.has(tab) ? tab : 'pipeline')
+}
+
+function clearStandaloneAdminSession() {
+  writeSessionStorage(ADMIN_SESSION_ACTIVE_KEY, '')
+  writeSessionStorage(ADMIN_SESSION_TAB_KEY, '')
+}
+
+function applyUserLabel(raw: string, persistToSession = false) {
+  const clean = String(raw || '').trim().slice(0, 64)
+  embedUserLabel.value = clean
+  setCurrentUserLabel(clean)
+  if (persistToSession && !isEmbedMode.value) {
+    writeSessionStorage(ADMIN_SESSION_USER_KEY, clean)
+  }
+}
+
 const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams()
 const isEmbedMode = ref(urlParams.get('embed') === '1' || urlParams.get('embed') === 'true')
-const embedUserLabel = ref((urlParams.get('user') || urlParams.get('userLabel') || '').trim().slice(0, 64))
+const urlUserLabel = (urlParams.get('user') || urlParams.get('userLabel') || '').trim().slice(0, 64)
+const restoredSessionUser = !isEmbedMode.value ? readSessionStorage(ADMIN_SESSION_USER_KEY).trim().slice(0, 64) : ''
+const embedUserLabel = ref(urlUserLabel || restoredSessionUser)
+const requestedMode = (urlParams.get('mode') || '').trim().toLowerCase()
+const requestedAdminFlag = (urlParams.get('admin') || '').trim().toLowerCase()
+const initialHandoffCode = !isEmbedMode.value ? (urlParams.get('handoff') || '').trim() : ''
+const restoredAdminActive = !isEmbedMode.value && readSessionStorage(ADMIN_SESSION_ACTIVE_KEY) === '1'
+const shouldAutoEnterAdmin =
+  !isEmbedMode.value &&
+  (Boolean(initialHandoffCode) ||
+    requestedMode === 'admin' ||
+    requestedAdminFlag === '1' ||
+    requestedAdminFlag === 'true' ||
+    restoredAdminActive)
+const requestedTabRaw = (urlParams.get('tab') || '').trim().toLowerCase()
+const restoredTabRaw = !isEmbedMode.value ? readSessionStorage(ADMIN_SESSION_TAB_KEY).trim().toLowerCase() : ''
+const initialAdminTab = VALID_ADMIN_TABS.has(requestedTabRaw)
+  ? requestedTabRaw
+  : VALID_ADMIN_TABS.has(restoredTabRaw)
+    ? restoredTabRaw
+    : 'pipeline'
+const suppressAutoWelcome = ref(shouldAutoEnterAdmin)
 setCurrentUserLabel(embedUserLabel.value)
+if (urlUserLabel && !isEmbedMode.value) {
+  writeSessionStorage(ADMIN_SESSION_USER_KEY, urlUserLabel)
+}
 if (isEmbedMode.value) {
   setCurrentSource('vue2_embed')
 }
 
+function buildStandaloneAdminUrl(tab = 'pipeline', handoffCode = ''): string {
+  const cleanHandoff = String(handoffCode || '').trim()
+  if (typeof window === 'undefined') {
+    const params = new URLSearchParams({ mode: 'admin' })
+    if (tab && tab !== 'pipeline' && VALID_ADMIN_TABS.has(tab)) {
+      params.set('tab', tab)
+    }
+    if (cleanHandoff) {
+      params.set('handoff', cleanHandoff)
+    }
+    return `?${params.toString()}`
+  }
+  const url = new URL(window.location.href)
+  url.searchParams.delete('embed')
+  url.searchParams.delete('admin')
+  url.searchParams.delete('user')
+  url.searchParams.delete('userLabel')
+  url.searchParams.set('mode', 'admin')
+  if (tab && tab !== 'pipeline' && VALID_ADMIN_TABS.has(tab)) {
+    url.searchParams.set('tab', tab)
+  } else {
+    url.searchParams.delete('tab')
+  }
+  if (cleanHandoff) {
+    url.searchParams.set('handoff', cleanHandoff)
+  } else {
+    url.searchParams.delete('handoff')
+  }
+  url.hash = ''
+  return url.toString()
+}
+
+function clearSensitiveUrlParams(keepEmbed = false) {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return
+  try {
+    const url = new URL(window.location.href)
+    const keysToDelete = keepEmbed
+      ? ['user', 'userLabel']
+      : ['mode', 'admin', 'tab', 'handoff', 'user', 'userLabel']
+    let changed = false
+    for (const k of keysToDelete) {
+      if (url.searchParams.has(k)) {
+        url.searchParams.delete(k)
+        changed = true
+      }
+    }
+    if (!changed) return
+    window.history.replaceState(null, '', url.toString())
+  } catch {
+    // ignore history API errors in restricted contexts
+  }
+}
+
+async function waitForHandoffConsumed(code: string): Promise<boolean> {
+  const cleanCode = String(code || '').trim()
+  if (!cleanCode) return false
+  const delays = [250, 450, 750]
+  for (const ms of delays) {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+    try {
+      const st = await api.getAdminHandoffStatus(cleanCode)
+      if (st?.consumed) {
+        return true
+      }
+    } catch {
+      // ignore transient network check errors
+    }
+  }
+  return false
+}
+
+async function openStandaloneWindow(url: string, handoffCode = ''): Promise<boolean> {
+  if (typeof window === 'undefined') return false
+  try {
+    const win = window.open(url, '_blank')
+    if (win) {
+      try {
+        win.opener = null
+      } catch {
+        // ignore cross-origin restrictions
+      }
+      return true
+    }
+    // In cross-origin iframes Chromium enforces implicit noopener and returns null
+    // even when the new tab opened successfully. Verify via backend single-use handoff consumption.
+    if (handoffCode && (await waitForHandoffConsumed(handoffCode))) {
+      return true
+    }
+  } catch {
+    // fall through to manual link fallback
+  }
+  return false
+}
+
 const appMode = ref<'portal' | 'admin'>('portal')
+watch(
+  appMode,
+  (mode) => {
+    if (typeof document === 'undefined') return
+    document.title = mode === 'admin' ? '法规库管理后台 — RegWiki' : '企业法规智能搜索 — RegWiki'
+  },
+  { immediate: true }
+)
 const adminTab = ref('pipeline')
 const adminAuthEnabled = ref(false)
 const authDialogVisible = ref(false)
@@ -220,6 +424,8 @@ const adminPasswordInput = ref('')
 const authError = ref('')
 const authSubmitting = ref(false)
 const pendingAdminTab = ref('pipeline')
+const handoffReadyUrl = ref('')
+const handoffReadyNotice = ref('')
 const passwordInputRef = ref<{ focus?: () => void } | null>(null)
 
 const { status, refreshStatus: loadStatus } = useVaultStatus()
@@ -242,26 +448,87 @@ const adminHeaderTitle = computed(() => {
 })
 
 function focusPasswordInput() {
+  if (handoffReadyUrl.value) return
   nextTick(() => {
     passwordInputRef.value?.focus?.()
   })
 }
 
+function resetAuthDialogState() {
+  handoffReadyUrl.value = ''
+  handoffReadyNotice.value = ''
+  adminPasswordInput.value = ''
+  authError.value = ''
+}
+
+function onManualHandoffClick() {
+  authDialogVisible.value = false
+}
+
 async function enterAdmin(tab = 'pipeline') {
   try {
-    const auth = await api.getAuthStatus(true)
+    const auth = await api.getAuthStatus(!isEmbedMode.value)
     adminAuthEnabled.value = auth.auth_enabled
+    if (isEmbedMode.value) {
+      pendingAdminTab.value = tab
+      handoffReadyUrl.value = ''
+      handoffReadyNotice.value = ''
+      if (!auth.auth_enabled) {
+        const targetUrl = buildStandaloneAdminUrl(tab)
+        if (await openStandaloneWindow(targetUrl)) {
+          ElMessage.success('已在新标签页打开管理后台')
+        } else {
+          handoffReadyUrl.value = targetUrl
+          handoffReadyNotice.value = '如新标签页未自动弹出，请点击下方按钮在新标签页打开全屏管理后台。'
+          authDialogVisible.value = true
+        }
+        return
+      }
+      adminPasswordInput.value = ''
+      authError.value = ''
+      authDialogVisible.value = true
+      return
+    }
     if (!auth.auth_enabled || auth.authenticated) {
       adminTab.value = tab
       appMode.value = 'admin'
+      saveStandaloneAdminSession(tab)
+      clearSensitiveUrlParams(false)
       return
     }
     pendingAdminTab.value = tab
+    handoffReadyUrl.value = ''
+    handoffReadyNotice.value = ''
     adminPasswordInput.value = ''
     authError.value = ''
     authDialogVisible.value = true
   } catch (e: any) {
     ElMessage.error(e?.message || '检查管理员状态失败')
+  }
+}
+
+async function exchangeHandoffAndEnterAdmin(code: string, tab = 'pipeline') {
+  clearSensitiveUrlParams(false)
+  try {
+    const res = await api.exchangeAdminHandoff(code)
+    adminAuthEnabled.value = res.auth_enabled
+    if (res.token) {
+      setAdminToken(res.token)
+    }
+    if (res.user_label) {
+      applyUserLabel(res.user_label, true)
+    }
+    adminTab.value = tab
+    appMode.value = 'admin'
+    saveStandaloneAdminSession(tab)
+  } catch (e: any) {
+    clearStandaloneAdminSession()
+    pendingAdminTab.value = tab
+    handoffReadyUrl.value = ''
+    handoffReadyNotice.value = ''
+    adminPasswordInput.value = ''
+    authError.value = e?.message || '独立后台登录凭证已失效，请重新验证管理员口令'
+    authDialogVisible.value = true
   }
 }
 
@@ -273,15 +540,30 @@ async function submitAdminLogin() {
   authSubmitting.value = true
   authError.value = ''
   try {
-    const res = await api.adminLogin(adminPasswordInput.value)
+    const res = await api.adminLogin(adminPasswordInput.value, isEmbedMode.value)
     adminAuthEnabled.value = res.auth_enabled
+    adminPasswordInput.value = ''
+    if (isEmbedMode.value) {
+      const code = res.handoff_code || ''
+      const targetUrl = buildStandaloneAdminUrl(pendingAdminTab.value, code)
+      if (await openStandaloneWindow(targetUrl, code)) {
+        authDialogVisible.value = false
+        ElMessage.success('管理员验证通过，已在新标签页打开管理后台')
+      } else {
+        handoffReadyUrl.value = targetUrl
+        handoffReadyNotice.value =
+          '管理员口令验证通过！如新标签页未自动弹出，请点击下方按钮打开全屏管理后台（60 秒内单次有效）。'
+      }
+      return
+    }
     if (res.token) {
       setAdminToken(res.token)
     }
     authDialogVisible.value = false
-    adminPasswordInput.value = ''
     adminTab.value = pendingAdminTab.value
     appMode.value = 'admin'
+    saveStandaloneAdminSession(pendingAdminTab.value)
+    clearSensitiveUrlParams(false)
     ElMessage.success('管理员验证通过')
   } catch (e: any) {
     authError.value = e?.message || '口令验证失败'
@@ -297,12 +579,16 @@ async function handleAdminLogout() {
     // ignore
   }
   clearAdminToken()
+  clearStandaloneAdminSession()
+  clearSensitiveUrlParams(false)
   appMode.value = 'portal'
   ElMessage.info('已退出管理后台')
   loadStatus()
 }
 
 function backToPortal() {
+  clearStandaloneAdminSession()
+  clearSensitiveUrlParams(false)
   appMode.value = 'portal'
   changelogRefreshKey.value += 1
   loadStatus()
@@ -311,21 +597,25 @@ function backToPortal() {
 function onSelectAdminTab(index: string) {
   queryJumpQuestion.value = ''
   adminTab.value = index
+  saveStandaloneAdminSession(index)
 }
 
 function jumpToWikiInAdmin(path: string) {
   wikiJumpPath.value = path
   adminTab.value = 'wiki'
+  saveStandaloneAdminSession('wiki')
 }
 
 function jumpToRawInAdmin(path: string) {
   rawJumpPath.value = path
   adminTab.value = 'raw'
+  saveStandaloneAdminSession('raw')
 }
 
 function jumpToQueryInAdmin(q: string) {
   queryJumpQuestion.value = q
   adminTab.value = 'query'
+  saveStandaloneAdminSession('query')
 }
 
 function notifyEmbedReady() {
@@ -364,14 +654,25 @@ onMounted(() => {
     document.addEventListener('click', handleSmartTableClick)
   }
   if (isEmbedMode.value && typeof window !== 'undefined') {
+    clearSensitiveUrlParams(true)
     window.addEventListener('message', handleEmbedMessage)
     if (typeof document !== 'undefined') {
       document.documentElement.classList.add('is-embed-doc')
     }
     notifyEmbedReady()
+  } else {
+    clearSensitiveUrlParams(false)
+    if (shouldAutoEnterAdmin) {
+      if (initialHandoffCode) {
+        void exchangeHandoffAndEnterAdmin(initialHandoffCode, initialAdminTab)
+      } else {
+        void enterAdmin(initialAdminTab)
+      }
+    }
   }
   onAdminUnauthorized(() => {
     if (appMode.value === 'admin') {
+      clearStandaloneAdminSession()
       pendingAdminTab.value = adminTab.value
       appMode.value = 'portal'
       adminPasswordInput.value = ''
@@ -408,6 +709,11 @@ onUnmounted(() => {
 .portal-shell.is-embed-shell {
   height: 100%;
   min-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+  overscroll-behavior: contain;
 }
 .portal-main {
   flex: 1;
@@ -583,5 +889,23 @@ onUnmounted(() => {
     padding: 5px 9px;
     font-size: 12px;
   }
+}
+.handoff-open-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 15px;
+  margin-left: 12px;
+  border-radius: 4px;
+  background: #409eff;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 0.16s ease;
+}
+.handoff-open-link:hover {
+  background: #66b1ff;
 }
 </style>

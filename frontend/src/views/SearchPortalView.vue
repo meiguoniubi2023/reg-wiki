@@ -556,7 +556,7 @@
         <button
           type="button"
           class="dock-btn dock-admin-btn"
-          title="进入法规知识库管理后台"
+          :title="embedMode ? '验证口令后在新标签页独立打开管理后台' : '进入法规知识库管理后台'"
           @click="emit('open-admin')"
         >
           {{ pt.admin_btn }} ↗
@@ -620,6 +620,7 @@ const props = withDefaults(
   defineProps<{
     embedMode?: boolean
     userLabel?: string
+    suppressAutoWelcome?: boolean
     rawCount?: number
     changelogRefreshKey?: number
     recommendedQueries?: RecommendedQueryItem[]
@@ -630,6 +631,7 @@ const props = withDefaults(
   {
     embedMode: false,
     userLabel: '',
+    suppressAutoWelcome: false,
     rawCount: 0,
     changelogRefreshKey: 0,
     recommendedQueries: undefined,
@@ -761,7 +763,7 @@ function shouldAutoShowWelcomeNotice(n: WelcomeNoticeConfig): boolean {
 watch(
   () => props.welcomeNotice,
   (notice) => {
-    if (!notice) return
+    if (!notice || props.suppressAutoWelcome) return
     const sig = `${notice.enabled}|${notice.frequency}|${notice.updated_at || ''}`
     if (sig === lastEvaluatedNoticeSig) return
     lastEvaluatedNoticeSig = sig
@@ -1758,6 +1760,9 @@ defineExpose({ resetToHome })
   border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.2;
+  box-sizing: border-box;
+  text-decoration: none;
   cursor: pointer;
   backdrop-filter: blur(10px);
   transition: all 0.16s ease;

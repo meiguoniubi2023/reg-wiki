@@ -4,6 +4,7 @@
     width="min(520px, 92vw)"
     align-center
     append-to-body
+    :lock-scroll="false"
     :show-close="true"
     :close-on-click-modal="true"
     class="portal-welcome-dialog"

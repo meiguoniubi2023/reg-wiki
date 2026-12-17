@@ -161,12 +161,8 @@ export default {
       while (base.length > 0 && base.charAt(base.length - 1) === String.fromCharCode(47)) {
         base = base.slice(0, base.length - 1)
       }
-      var query = '?embed=1'
-      var u = this.resolveUserLabel()
-      if (u) {
-        query = query + '&user=' + encodeURIComponent(u)
-      }
-      return base + String.fromCharCode(47) + query
+      // 不再在 iframe URL 中拼接明文 user 参数（避免出现在开发者工具与网关日志中），改由 postMessage 在内存中传递
+      return base + String.fromCharCode(47) + '?embed=1'
     },
     effectiveHeight: function () {
       if (this.height && this.height !== 'auto') {
@@ -234,6 +230,7 @@ export default {
   },
   activated: function () {
     this.updateFrameHeight()
+    this.syncUserToFrame()
     if (this.isPotentialMixedContent && !this.frameReady) {
       this.pingFrame()
       if (!this.mixedBlockedDetected && !this.mixedCheckTimer) {
@@ -337,6 +334,7 @@ export default {
       this.mixedBlockedDetected = false
       this.downgradeLoopDetected = false
       this.clearMixedCheckTimer()
+      this.syncUserToFrame()
     },
     dismissMixedBanner: function () {
       this.bannerDismissed = true
