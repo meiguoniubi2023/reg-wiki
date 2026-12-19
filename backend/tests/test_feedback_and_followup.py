@@ -198,7 +198,13 @@ def test_admin_enter_login_and_logout_audit_records_chinese_user_label(
         r_out = client.post("/api/auth/logout", headers=auth_headers)
         assert r_out.status_code == 200
 
-        r_ev = client.get("/api/audit/events?days=7&event_type=admin_action", headers=auth_headers)
+        # After logout, the revoked token must no longer be accepted (R13)
+        assert client.get("/api/audit/events?days=7&event_type=admin_action", headers=auth_headers).status_code == 401
+
+        from app.core.auth import issue_admin_token
+
+        fresh_headers = {**embed_headers, "X-Admin-Token": issue_admin_token("AuditPass#2026")}
+        r_ev = client.get("/api/audit/events?days=7&event_type=admin_action", headers=fresh_headers)
         assert r_ev.status_code == 200
         items = r_ev.json()["items"]
         assert len(items) == 4

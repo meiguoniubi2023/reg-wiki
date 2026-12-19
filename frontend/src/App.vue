@@ -620,7 +620,8 @@ function jumpToQueryInAdmin(q: string) {
 
 function notifyEmbedReady() {
   if (!isEmbedMode.value || typeof window === 'undefined') return
-  const msg = { type: 'regwiki:ready', embed: true }
+  ;(window as unknown as Record<string, unknown>).__regwikiAppMounted = true
+  const msg = { type: 'regwiki:ready', embed: true, appMounted: true }
   if (window.parent && window.parent !== window) {
     try {
       window.parent.postMessage(msg, '*')

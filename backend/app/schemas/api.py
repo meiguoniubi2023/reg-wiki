@@ -141,6 +141,10 @@ class AdminHandoffExchangeRequest(BaseModel):
     code: str = Field(..., min_length=8, max_length=128, description="一次性独立后台换票码")
 
 
+class RawDownloadTicketRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=500, description="待下载原件相对路径")
+
+
 class WritebackDraftRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     answer_md: str = Field(..., min_length=1)

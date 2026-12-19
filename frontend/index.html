@@ -6,9 +6,8 @@
     <title>企业法规智能搜索 — RegWiki</title>
     <script>
       (function () {
-        function sendReady() {
+        function postToHost(msg) {
           try {
-            var msg = { type: 'regwiki:ready', embed: true };
             if (window.parent && window.parent !== window) {
               window.parent.postMessage(msg, '*');
             }
@@ -17,11 +16,14 @@
             }
           } catch (_e) {}
         }
+        function sendHtmlLoaded() {
+          postToHost({ type: 'regwiki:html-loaded', embed: true });
+        }
         if (window.parent && window.parent !== window) {
-          sendReady();
+          sendHtmlLoaded();
           window.addEventListener('message', function (e) {
-            if (e && e.data && e.data.type === 'regwiki:ping') {
-              sendReady();
+            if (e && e.data && e.data.type === 'regwiki:ping' && !window.__regwikiAppMounted) {
+              sendHtmlLoaded();
             }
           });
         }

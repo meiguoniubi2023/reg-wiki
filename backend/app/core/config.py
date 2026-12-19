@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     query_min_vector_sim: float = 0.32
     query_refusal_message: str = ""
     query_custom_rules: str = ""
+    query_graph_legacy_scoring: bool = False  # 兼容旧版图扩散叠加算法（默认 False：防枢纽页挤出直接命中页）
 
     @property
     def env_file_path(self) -> Path:

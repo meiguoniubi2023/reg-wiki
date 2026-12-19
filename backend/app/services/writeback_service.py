@@ -30,7 +30,7 @@ from app.services.compile_audit_service import (
     finalize_compile_snapshot,
     normalize_title_key,
 )
-from app.services.indexer_service import build_index, refresh_lightweight_index
+from app.services.indexer_service import refresh_lightweight_index, upsert_single_page_vector
 from app.services.linter_service import run_structural_lint
 from app.services.query_service import _normalize_answer_wikilinks, clear_query_cache
 
@@ -460,8 +460,8 @@ async def commit_query_writeback(
     vector_synced = False
     if sync_vectors and embedding_client.is_configured():
         try:
-            await build_index(vault_root, include_vectors=True)
-            vector_synced = True
+            vec_res = await upsert_single_page_vector(vault_root, target_rel)
+            vector_synced = bool(vec_res.get("synced"))
         except Exception:
             vector_synced = False
 

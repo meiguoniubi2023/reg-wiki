@@ -106,7 +106,7 @@
                 {{ showRawIndexMd ? '返回分页总览' : '查看原始 index.md' }}
               </el-button>
               <template v-if="!editMode">
-                <el-button size="small" @click="editMode = true">在线编辑</el-button>
+                <el-button size="small" @click="enterEditMode">在线编辑</el-button>
                 <el-button
                   v-if="canDeleteCurrent"
                   size="small"
@@ -118,7 +118,7 @@
                 </el-button>
               </template>
               <template v-else>
-                <el-button size="small" @click="editMode = false">取消</el-button>
+                <el-button size="small" @click="cancelEditMode">取消</el-button>
                 <el-button size="small" type="primary" :loading="saving" @click="handleSave">
                   保存并刷新索引
                 </el-button>
@@ -346,6 +346,7 @@ const currentPath = ref('wiki/index.md')
 const currentTitle = ref('wiki/index.md')
 const currentMeta = ref<Record<string, any>>({})
 const currentBody = ref('')
+const savedFileContent = ref('')
 const rawEditorContent = ref('')
 const editMode = ref(false)
 const showRawIndexMd = ref(false)
@@ -523,6 +524,7 @@ async function openFile(path: string) {
     currentPath.value = data.path
     currentMeta.value = data.meta || {}
     currentBody.value = data.body || ''
+    savedFileContent.value = data.content || ''
     rawEditorContent.value = data.content || ''
     currentTitle.value = data.meta?.title || data.path
     editMode.value = false
@@ -539,8 +541,37 @@ async function openFile(path: string) {
   }
 }
 
-function onNodeClick(data: WikiTreeNode) {
-  if (data.isFile) {
+function enterEditMode() {
+  rawEditorContent.value = savedFileContent.value
+  editMode.value = true
+}
+
+function cancelEditMode() {
+  rawEditorContent.value = savedFileContent.value
+  editMode.value = false
+}
+
+async function confirmLeaveDirtyEditor(): Promise<boolean> {
+  if (!editMode.value || rawEditorContent.value === savedFileContent.value) {
+    return true
+  }
+  try {
+    await ElMessageBox.confirm(
+      '当前页面有未保存的编辑内容，切换页面将放弃修改，是否继续？',
+      '放弃未保存修改',
+      { type: 'warning', confirmButtonText: '放弃并切换', cancelButtonText: '继续编辑' }
+    )
+    rawEditorContent.value = savedFileContent.value
+    editMode.value = false
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function onNodeClick(data: WikiTreeNode) {
+  if (data.isFile && data.path !== currentPath.value) {
+    if (!(await confirmLeaveDirtyEditor())) return
     openFile(data.path)
   }
 }

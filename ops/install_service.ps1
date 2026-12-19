@@ -30,6 +30,10 @@ $BackendPort = Read-BackendPort -EnvPath $BackendEnvPath -DefaultPort 18801
 $BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
 $ProbeHost = Resolve-ProbeHost -BindHost $BindHost
 $SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
+if (-not $SslCfg.Valid) {
+    Write-Host "[ERROR] $($SslCfg.Error)" -ForegroundColor Red
+    exit 1
+}
 $Scheme = $SslCfg.Scheme
 if ($SslCfg.Warning) {
     Write-Host "[WARN] $($SslCfg.Warning)" -ForegroundColor Yellow

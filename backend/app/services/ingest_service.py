@@ -546,6 +546,8 @@ def _prepare_and_extract_sync(vault_root: Path, filename: str, content: bytes) -
         raise BadRequestError(
             f"暂不支持的文件格式：{ext}（支持：{', '.join(sorted(SUPPORTED_EXTENSIONS))}）"
         )
+    if not content or len(content) == 0:
+        raise BadRequestError(f"文件内容为空（0 字节），已拒绝入库：{filename}")
 
     file_hash = _sha256_bytes(content)
     raw_dir = vault_root / "raw"
@@ -588,7 +590,10 @@ def _prepare_and_extract_sync(vault_root: Path, filename: str, content: bytes) -
         elif ext == ".pptx":
             extracted = _extract_pptx(stored_binary_path)
         else:
-            extracted = {"body": content.decode("utf-8", errors="replace").strip(), "extra_meta": {}}
+            decoded = content.decode("utf-8", errors="replace").strip()
+            if not decoded:
+                raise BadRequestError(f"文本文件不包含有效正文内容（空白文件），已拒绝入库：{filename}")
+            extracted = {"body": decoded, "extra_meta": {}}
     except Exception:
         if stored_binary_path.exists():
             try:

@@ -400,6 +400,14 @@ def save_vault_file(vault_root: Path, rel_path: str, content: str) -> Dict[str, 
     if not (is_schema or is_standard_wiki):
         raise ForbiddenPathError("仅允许编辑 AI 整理规范 (SCHEMA.md) 或五类标准目录下的法规百科页面。")
 
+    if is_standard_wiki:
+        parsed_meta, parsed_body = parse_frontmatter(content)
+        title_val = str((parsed_meta or {}).get("title") or "").strip() if isinstance(parsed_meta, dict) else ""
+        if not title_val:
+            raise BadRequestError("法规百科页面必须保留有效的 YAML 头部元数据（至少包含非空 title 字段），已阻止保存以防止元数据与来源丢失。")
+        if not str(parsed_body or "").strip():
+            raise BadRequestError("法规百科正文内容不能为空，已阻止保存。")
+
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
 

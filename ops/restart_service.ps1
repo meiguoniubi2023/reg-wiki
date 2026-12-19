@@ -50,6 +50,13 @@ $oldChildPid = Read-PidFile -Path $ChildPidFile
 $BackendPort = Read-BackendPort -EnvPath $BackendEnvPath
 $BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
 $ProbeHost = Resolve-ProbeHost -BindHost $BindHost
+$SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
+if (-not $SslCfg.Valid) {
+    Write-Host "[ERROR] $($SslCfg.Error)" -ForegroundColor Red
+    Write-Host (T "  热重启已中止，原正在运行的后台服务实例保持不变。" "  Hot-restart aborted; existing running service instance was kept untouched.") -ForegroundColor Yellow
+    exit 1
+}
+$Scheme = $SslCfg.Scheme
 
 Write-Host (T "[1/3] 检测到守护进程存活 (SupervisorPID=$supPid, 当前 uvicorn PID=$oldChildPid)" "[1/3] Supervisor alive (SupervisorPID=$supPid, current uvicorn PID=$oldChildPid)") -ForegroundColor Gray
 try {
@@ -80,8 +87,6 @@ if (-not $flagConsumed) {
     exit 1
 }
 
-$SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
-$Scheme = $SslCfg.Scheme
 if ($SslCfg.Warning) {
     Write-Host "[WARN] $($SslCfg.Warning)" -ForegroundColor Yellow
 }

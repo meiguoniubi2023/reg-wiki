@@ -226,21 +226,30 @@ $ReadmeContent = @"
 3. 配置环境变量（在 PowerShell 执行，不写明文进配置文件）：
    - 模型密钥（如需 AI 编译与智能问答）：
      [Environment]::SetEnvironmentVariable("ARK_API_KEY", "替换成你的真实Key", "Machine")
-   - 管理后台口令锁（强烈推荐多人内网开启；前台员工智搜免登录，进后台需验证口令）：
+   - 管理后台口令锁（生产模式 APP_MODE=prod 必须配置，未设口令将自动禁用管理写入；前台员工智搜免登录，进后台需验证口令）：
      [Environment]::SetEnvironmentVariable("ADMIN_PASSWORD", "替换成管理员口令", "Machine")
 4. 双击根目录 start.bat 启动，停止双击 stop.bat。
 
 【推荐：注册为多人高可用后台常驻服务（无黑框 + 开机自启 + 崩溃自动拉起 + 每日备份）】
 直接双击 ops\manage.bat（会自动弹出 Windows 管理员授权框，并自动绕过脚本执行策略，无需手动敲命令）：
-  [1] 安装 / 重装开机静默自启服务（自动放行防火墙端口，日志写入 logs\ 并滚动切分）
-  [2] 卸载开机自启服务（保留数据） / [3] 卸载服务并同步清理防火墙规则
-  [4] 安装每日凌晨 02:00 自动压缩备份 vault\（保留 14 天）
-  [5] 卸载每日自动备份任务 / [6] 立即手动备份一次 vault\
+  [1] 配置加密凭据与显式代理（DPAPI 加密保存 ARK_API_KEY / ADMIN_PASSWORD / 代理账密 + 清理明文环境变量 + 代理实测）
+  [2] 安装 / 重装后台开机自启服务（SYSTEM 静默常驻模式，自动放行防火墙端口，日志写入 logs\ 并滚动切分）
+  [3] 热重启后台服务（加载新版本代码或 .env 配置）
+  [4] 卸载后台常驻服务（可选同步清理防火墙规则，保留知识库数据）
+  [5] 知识库备份管理（子菜单：[1] 立即手动备份一次 vault\ / [2] 开关每日凌晨 02:00 自动压缩备份）
 
+⚠️ 首次生产上线前请务必先执行 [1] 设置管理员口令（APP_MODE=prod 未设口令时将自动禁用管理写入保护安全）。
 （如需自定义备份目录如其他盘/NAS，也可在 PowerShell 执行：
   powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\install_backup_task.ps1 -BackupDir "E:\RegWikiBackups"）
 "@
-[System.IO.File]::WriteAllText((Join-Path $OutDir "离线部署说明.txt"), $ReadmeContent, [System.Text.UTF8Encoding]::new($true))
+$ReadmeOutPath = Join-Path $OutDir "离线部署说明.txt"
+[System.IO.File]::WriteAllText($ReadmeOutPath, $ReadmeContent, [System.Text.UTF8Encoding]::new($true))
+
+# 校验离线部署说明菜单编号与 ops\manage.ps1 严格一致，防止日后漂移导致误卸载
+$ManageText = Get-Content -Raw -Encoding UTF8 (Join-Path $OutDir "ops\manage.ps1")
+if (($ReadmeContent -notmatch '\[4\]\s*卸载') -or ($ManageText -notmatch '\[4\].*卸载') -or ($ReadmeContent -notmatch '\[5\]\s*知识库备份管理') -or ($ManageText -notmatch '\[5\].*备份管理')) {
+    throw "打包校验失败：离线部署说明.txt 与 ops\manage.ps1 的菜单编号不一致！"
+}
 
 # 5. 隔离自检：用便携包自带 python.exe 验证全模块导入与离线 OCR 引擎就绪
 Write-Host "[5/6] 正在执行绿色运行时独立自检（验证零宿主机 Python 依赖）..." -ForegroundColor Cyan

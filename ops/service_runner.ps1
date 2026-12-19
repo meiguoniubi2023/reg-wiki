@@ -72,6 +72,11 @@ while ($true) {
     $BindHost = Read-BackendBindHost -EnvPath $BackendEnvPath -DefaultHost "0.0.0.0"
     $BackendPort = [string](Read-BackendPort -EnvPath $BackendEnvPath -DefaultPort 18801)
     $SslCfg = Read-BackendSslConfig -EnvPath $BackendEnvPath -BackendDir $BackendDir
+    if (-not $SslCfg.Valid) {
+        Write-SupervisorLog "[ERROR] $($SslCfg.Error) 15 秒后重试校验..."
+        Start-Sleep -Seconds 15
+        continue
+    }
     if ($SslCfg.Warning) {
         Write-SupervisorLog "[WARN] $($SslCfg.Warning)"
     }

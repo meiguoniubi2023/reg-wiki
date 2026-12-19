@@ -32,6 +32,10 @@ export const rawApi = {
     }
     return http.post('/ingest', fd).then((r) => r.data)
   },
+  createRawDownloadTicket: (path: string) =>
+    http.post<{ ticket: string; expires_in: number }>('/raw-download/ticket', { path }).then((r) => r.data),
+  rawDownloadTicketUrl: (ticket: string) =>
+    resolveApiUrl(`/raw-download?ticket=${encodeURIComponent(ticket)}`),
   rawDownloadUrl: (externalPath: string) =>
     resolveApiUrl(`/raw-download?path=${encodeURIComponent(externalPath)}`),
 }

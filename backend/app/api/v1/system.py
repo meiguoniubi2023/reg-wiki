@@ -12,9 +12,11 @@ from app.core.auth import (
     get_configured_admin_password,
     is_admin_auth_enabled,
     is_admin_handoff_consumed,
+    is_prod_password_missing,
     issue_admin_handoff_code,
     issue_admin_token,
     require_admin,
+    revoke_admin_token,
     verify_admin_password,
     verify_admin_token,
 )
@@ -72,7 +74,8 @@ def api_auth_status(
     x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
 ) -> Dict[str, Any]:
     enabled = is_admin_auth_enabled()
-    authenticated = (not enabled) or verify_admin_token(x_admin_token)
+    pwd_missing = is_prod_password_missing()
+    authenticated = (not enabled) or ((not pwd_missing) and verify_admin_token(x_admin_token))
     if record_enter and authenticated:
         ctx = extract_request_audit_context(request, default_source="admin")
         record_admin_audit(
@@ -82,15 +85,27 @@ def api_auth_status(
             status="ok",
             detail="免密进入管理后台（未开启口令锁）" if not enabled else "凭有效会话进入管理后台",
         )
-    return {
+    payload: Dict[str, Any] = {
         "auth_enabled": enabled,
         "authenticated": authenticated,
     }
+    if pwd_missing:
+        payload["password_unconfigured"] = True
+    return payload
 
 
 @router.post("/auth/login")
 def api_auth_login(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
     ctx = extract_request_audit_context(request, default_source="admin")
+    if is_prod_password_missing():
+        record_admin_audit(
+            settings.vault_path,
+            ctx,
+            action="admin_login",
+            status="failed",
+            detail="生产模式未配置管理员口令，拒绝登录",
+        )
+        raise UnauthorizedError("生产模式未配置管理员口令，请先在服务器运行 ops\\manage.bat [1] 设置管理员口令")
     if not is_admin_auth_enabled():
         record_admin_audit(
             settings.vault_path,
@@ -188,16 +203,20 @@ def api_auth_handoff_status(req: AdminHandoffExchangeRequest) -> Dict[str, Any]:
 
 
 @router.post("/auth/logout")
-def api_auth_logout(request: Request) -> Dict[str, Any]:
+def api_auth_logout(
+    request: Request,
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    revoked = revoke_admin_token(x_admin_token)
     ctx = extract_request_audit_context(request, default_source="admin")
     record_admin_audit(
         settings.vault_path,
         ctx,
         action="admin_logout",
         status="ok",
-        detail="管理员退出管理后台",
+        detail="管理员退出管理后台（会话令牌已注销）" if revoked else "管理员退出管理后台",
     )
-    return {"ok": True}
+    return {"ok": True, "revoked": revoked}
 
 
 @router.post("/init", dependencies=[Depends(require_admin)])

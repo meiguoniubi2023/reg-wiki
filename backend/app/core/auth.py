@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
+from pathlib import Path
 import secrets
 import threading
 import time
@@ -10,15 +12,21 @@ from typing import Dict, Optional, Tuple
 
 from fastapi import Header
 
+from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
 
 ADMIN_TOKEN_TTL_SECONDS = 24 * 3600
 ADMIN_HANDOFF_TTL_SECONDS = 60
 ADMIN_HANDOFF_MAX_PENDING = 64
+ADMIN_REVOKED_MAX_ENTRIES = 512
 
 _handoff_lock = threading.Lock()
 _handoff_store: Dict[str, Tuple[float, str, str]] = {}
 _handoff_consumed: Dict[str, float] = {}
+
+_revoked_lock = threading.Lock()
+_revoked_cache_key: Tuple[str, int] = ("", -1)
+_revoked_tokens: Dict[str, float] = {}
 
 
 def get_configured_admin_password() -> str:
@@ -32,8 +40,111 @@ def get_configured_admin_password() -> str:
     return (get_secret("admin_password") or os.environ.get("ADMIN_PASSWORD") or "").strip()
 
 
+def is_prod_mode() -> bool:
+    return (settings.app_mode or "").strip().lower() == "prod"
+
+
+def is_prod_password_missing() -> bool:
+    return is_prod_mode() and not bool(get_configured_admin_password())
+
+
 def is_admin_auth_enabled() -> bool:
-    return bool(get_configured_admin_password())
+    return bool(get_configured_admin_password()) or is_prod_mode()
+
+
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(f"regwiki-revoked-v1:{token.strip()}".encode("utf-8")).hexdigest()
+
+
+def _revoked_store_path() -> Path:
+    return settings.vault_path / ".index" / "revoked_tokens.json"
+
+
+def _sync_revoked_cache_locked(now: float) -> None:
+    global _revoked_cache_key, _revoked_tokens
+    store_file = _revoked_store_path()
+    try:
+        st = store_file.stat() if store_file.exists() else None
+        key = (str(store_file), st.st_mtime_ns if st else -1)
+        if key != _revoked_cache_key:
+            loaded: Dict[str, float] = {}
+            if st is not None:
+                raw_data = json.loads(store_file.read_text(encoding="utf-8"))
+                if isinstance(raw_data, dict):
+                    for k, v in raw_data.items():
+                        try:
+                            exp_val = float(v)
+                            if exp_val >= now:
+                                loaded[str(k)] = exp_val
+                        except (TypeError, ValueError):
+                            continue
+            _revoked_tokens = loaded
+            _revoked_cache_key = key
+    except Exception:
+        pass
+    expired = [k for k, exp_val in _revoked_tokens.items() if exp_val < now]
+    for k in expired:
+        _revoked_tokens.pop(k, None)
+
+
+def _persist_revoked_locked() -> None:
+    global _revoked_cache_key
+    store_file = _revoked_store_path()
+    try:
+        store_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = store_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(_revoked_tokens, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(store_file)
+        st = store_file.stat()
+        _revoked_cache_key = (str(store_file), st.st_mtime_ns)
+    except Exception:
+        pass
+
+
+def revoke_admin_token(token: Optional[str]) -> bool:
+    """Revoke a specific admin session token on logout without affecting other active admin sessions."""
+    raw = (token or "").strip()
+    if not raw:
+        return False
+    parts = raw.split(".")
+    if len(parts) != 3 or not parts[0].isdigit():
+        return False
+    exp_ts = float(int(parts[0]))
+    now = time.time()
+    if exp_ts < now:
+        return False
+    digest = _token_digest(raw)
+    with _revoked_lock:
+        _sync_revoked_cache_locked(now)
+        while len(_revoked_tokens) >= ADMIN_REVOKED_MAX_ENTRIES:
+            oldest = min(_revoked_tokens.items(), key=lambda kv: kv[1])[0]
+            _revoked_tokens.pop(oldest, None)
+        _revoked_tokens[digest] = exp_ts
+        _persist_revoked_locked()
+    return True
+
+
+def is_admin_token_revoked(token: Optional[str]) -> bool:
+    raw = (token or "").strip()
+    if not raw:
+        return False
+    now = time.time()
+    digest = _token_digest(raw)
+    with _revoked_lock:
+        _sync_revoked_cache_locked(now)
+        exp_val = _revoked_tokens.get(digest)
+        return bool(exp_val is not None and exp_val >= now)
+
+
+def clear_revoked_admin_tokens() -> None:
+    global _revoked_cache_key, _revoked_tokens
+    with _revoked_lock:
+        _revoked_tokens.clear()
+        _revoked_cache_key = ("", -1)
+        try:
+            _revoked_store_path().unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _signing_key(password: str) -> bytes:
@@ -135,14 +246,14 @@ def issue_admin_token(password: str, ttl_seconds: int = ADMIN_TOKEN_TTL_SECONDS)
 def verify_admin_password(candidate: str) -> bool:
     expected = get_configured_admin_password()
     if not expected:
-        return True
+        return not is_prod_mode()
     return hmac.compare_digest(candidate.strip().encode("utf-8"), expected.encode("utf-8"))
 
 
 def verify_admin_token(token: Optional[str]) -> bool:
     expected = get_configured_admin_password()
     if not expected:
-        return True
+        return not is_prod_mode()
     if not token:
         return False
     parts = token.strip().split(".")
@@ -155,11 +266,15 @@ def verify_admin_token(token: Optional[str]) -> bool:
         return False
     payload = f"{exp_s}.{nonce}"
     expected_sig = hmac.new(_signing_key(expected), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, expected_sig)
+    if not hmac.compare_digest(sig, expected_sig):
+        return False
+    return not is_admin_token_revoked(token)
 
 
 def require_admin(x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token")) -> None:
     """FastAPI dependency protecting admin write & sensitive config endpoints."""
+    if is_prod_password_missing():
+        raise UnauthorizedError("生产模式未配置管理员口令，已禁用后台写入与敏感配置，请先运行 ops\\manage.bat [1] 设置管理员口令")
     if not is_admin_auth_enabled():
         return
     if not verify_admin_token(x_admin_token):

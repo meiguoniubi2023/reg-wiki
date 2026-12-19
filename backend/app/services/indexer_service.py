@@ -574,6 +574,104 @@ async def build_index(vault_root: Path, include_vectors: bool = True) -> Dict[st
     }
 
 
+async def upsert_single_page_vector(vault_root: Path, rel_path: str) -> Dict[str, Any]:
+    """
+    Incrementally compute and upsert the embedding vector for ONLY the specified single wiki page.
+    Leaves any other pending/un-synced pages untouched so single-page writeback never triggers
+    unexpected bulk embedding calls across the rest of the vault.
+    """
+    norm_rel = rel_path.replace("\\", "/").lstrip("/")
+    if not embedding_client.is_configured():
+        return {"synced": False, "computed": 0, "reason": "embedding_not_configured"}
+
+    pages = list_wiki_pages(vault_root)
+    target_page = next((p for p in pages if p["path"] == norm_rel), None)
+    if not target_page:
+        return {"synced": False, "computed": 0, "reason": "page_not_found"}
+
+    idx_dir = vault_root / ".index"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+    vec_file = idx_dir / "vectors.npz"
+    vec_meta_file = idx_dir / "vectors_meta.json"
+    cur_model = _current_embedding_model()
+
+    existing_paths: List[str] = []
+    existing_hashes: Dict[str, str] = {}
+    existing_mat: Optional[np.ndarray] = None
+
+    if vec_file.exists() and vec_meta_file.exists():
+        try:
+            old_meta = json.loads(vec_meta_file.read_text(encoding="utf-8"))
+            stored_model = str(old_meta.get("embedding_model") or "").strip()
+            if stored_model and cur_model and stored_model != cur_model:
+                return {"synced": False, "computed": 0, "reason": "embedding_model_mismatch"}
+            loaded_paths = list(old_meta.get("paths") or [])
+            loaded_hashes = dict(old_meta.get("path_hashes") or {})
+            loaded_mat = np.load(vec_file)["embeddings"]
+            if loaded_mat.ndim == 2 and loaded_mat.shape[0] == len(loaded_paths):
+                existing_paths = loaded_paths
+                existing_hashes = loaded_hashes
+                existing_mat = loaded_mat
+        except Exception:
+            existing_paths = []
+            existing_hashes = {}
+            existing_mat = None
+
+    embed_input = (
+        f"标题：{target_page['title']}\n"
+        f"别名：{'、'.join(target_page['aliases'])}\n"
+        f"分类：{target_page['category']}\n\n"
+        f"{target_page['body'][:3500]}"
+    )
+    vec = await embedding_client.embed_text(embed_input)
+    if not vec:
+        return {"synced": False, "computed": 0, "reason": "empty_embedding"}
+
+    arr = np.array(vec, dtype=np.float32)
+    norm = float(np.linalg.norm(arr))
+    if norm > 0:
+        arr = arr / norm
+
+    cur_hash = compute_page_embed_hash(target_page)
+    if existing_mat is not None and existing_mat.shape[0] > 0:
+        if int(existing_mat.shape[1]) != int(arr.shape[0]):
+            return {"synced": False, "computed": 0, "reason": "dimension_mismatch"}
+        if norm_rel in existing_paths:
+            idx = existing_paths.index(norm_rel)
+            new_mat = existing_mat.copy()
+            new_mat[idx] = arr
+            new_paths = existing_paths
+        else:
+            new_mat = np.vstack([existing_mat, arr.reshape(1, -1)])
+            new_paths = existing_paths + [norm_rel]
+    else:
+        new_mat = arr.reshape(1, -1)
+        new_paths = [norm_rel]
+
+    existing_hashes[norm_rel] = cur_hash
+    # Filter hashes strictly to paths stored in matrix
+    new_hashes = {p: existing_hashes[p] for p in new_paths if p in existing_hashes}
+
+    np.savez_compressed(vec_file, embeddings=new_mat)
+    vec_meta_payload: Dict[str, Any] = {
+        "built_at": now_timestamp(),
+        "paths": new_paths,
+        "path_hashes": new_hashes,
+    }
+    if cur_model:
+        vec_meta_payload["embedding_model"] = cur_model
+    vec_meta_tmp = idx_dir / "vectors_meta.json.tmp"
+    vec_meta_tmp.write_text(json.dumps(vec_meta_payload, ensure_ascii=False), encoding="utf-8")
+    vec_meta_tmp.replace(vec_meta_file)
+    invalidate_index_cache(vault_root)
+    return {
+        "synced": True,
+        "computed": 1,
+        "reused": max(0, len(new_paths) - 1),
+        "vector_count": len(new_paths),
+    }
+
+
 def load_graph(vault_root: Path) -> Dict[str, Any]:
     bundle = _get_or_reload_index_bundle(vault_root)
     return bundle.get("graph_data") or {"nodes": {}, "edges": [], "outbound": {}, "inbound": {}}
@@ -670,25 +768,59 @@ def _hybrid_search_fuse_sync(
         scores[path] += 1.5 / (rrf_k + rank)
         diag[path]["index_routed"] = True
 
-    seeds = sorted(scores.items(), key=lambda x: -x[1])[:4]
-    for seed_path, seed_score in seeds:
-        neighbors_1 = set(outbound.get(seed_path, [])) | set(inbound.get(seed_path, []))
-        for n1 in neighbors_1:
-            if n1 == seed_path:
-                continue
-            scores[n1] += seed_score * 0.6
-            if diag[n1]["graph_hop"] == 0:
-                diag[n1]["graph_hop"] = 1
-            neighbors_2 = set(outbound.get(n1, [])) | set(inbound.get(n1, []))
-            for n2 in neighbors_2:
-                if n2 in (seed_path, n1):
+    direct_scores = dict(scores)
+    seeds = sorted(direct_scores.items(), key=lambda x: -x[1])[:4]
+    if getattr(settings, "query_graph_legacy_scoring", False):
+        for seed_path, seed_score in seeds:
+            neighbors_1 = set(outbound.get(seed_path, [])) | set(inbound.get(seed_path, []))
+            for n1 in neighbors_1:
+                if n1 == seed_path:
                     continue
-                scores[n2] += seed_score * 0.3
+                scores[n1] += seed_score * 0.6
+                if diag[n1]["graph_hop"] == 0:
+                    diag[n1]["graph_hop"] = 1
+                neighbors_2 = set(outbound.get(n1, [])) | set(inbound.get(n1, []))
+                for n2 in neighbors_2:
+                    if n2 in (seed_path, n1):
+                        continue
+                    scores[n2] += seed_score * 0.3
+                    if diag[n2]["graph_hop"] == 0:
+                        diag[n2]["graph_hop"] = 2
+    else:
+        # Bounded, path-deduplicated graph expansion:
+        # 1) Each neighbor is scored at most once per seed (never compounded across duplicate 2-hop paths).
+        # 2) Per-node graph bonus is capped relative to the strongest direct hit so dense legacy hub pages
+        #    can never crowd out a newly published / directly matched top-ranked page.
+        max_direct = max(direct_scores.values()) if direct_scores else 0.0
+        graph_cap = max_direct * 0.35
+        graph_bonus: Dict[str, float] = defaultdict(float)
+        for seed_path, seed_score in seeds:
+            n1_set = (set(outbound.get(seed_path, [])) | set(inbound.get(seed_path, []))) - {seed_path}
+            n2_set: Set[str] = set()
+            for n1 in n1_set:
+                graph_bonus[n1] += seed_score * 0.25
+                if diag[n1]["graph_hop"] == 0:
+                    diag[n1]["graph_hop"] = 1
+                n2_set.update(outbound.get(n1, []))
+                n2_set.update(inbound.get(n1, []))
+            n2_set.discard(seed_path)
+            n2_set -= n1_set
+            for n2 in n2_set:
+                graph_bonus[n2] += seed_score * 0.10
                 if diag[n2]["graph_hop"] == 0:
                     diag[n2]["graph_hop"] = 2
+        for path, bonus in graph_bonus.items():
+            d_sc = direct_scores.get(path, 0.0)
+            capped_bonus = min(bonus, graph_cap)
+            if max_direct > 0.0 and d_sc < max_direct:
+                # Graph expansion boosts related neighbors into the candidate set,
+                # but never lets a lower-direct hub leapfrog the strongest direct hit.
+                scores[path] = min(d_sc + capped_bonus, max_direct * 0.95)
+            else:
+                scores[path] = d_sc + capped_bonus
 
     results: List[Dict[str, Any]] = []
-    for path, sc in sorted(scores.items(), key=lambda x: -x[1]):
+    for path, sc in sorted(scores.items(), key=lambda x: (-x[1], -direct_scores.get(x[0], 0.0))):
         node = nodes.get(path)
         if not node:
             continue

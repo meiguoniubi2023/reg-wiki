@@ -259,16 +259,21 @@ if ($AppMode -eq "prod") {
     $SslCertPath = ""
     $SslKeyPath  = ""
     $Scheme = "http"
-    if (-not [string]::IsNullOrWhiteSpace($RawSslCert) -and -not [string]::IsNullOrWhiteSpace($RawSslKey)) {
+    if (-not [string]::IsNullOrWhiteSpace($RawSslCert) -or -not [string]::IsNullOrWhiteSpace($RawSslKey)) {
+        if ([string]::IsNullOrWhiteSpace($RawSslCert) -or [string]::IsNullOrWhiteSpace($RawSslKey)) {
+            Write-Host (T "[错误] SSL_CERTFILE 与 SSL_KEYFILE 必须同时配置，拒绝静默降级为 HTTP。请检查 backend/.env。" "[Error] Both SSL_CERTFILE and SSL_KEYFILE must be set; refusing silent HTTP fallback.") -ForegroundColor Red
+            exit 1
+        }
         $candCert = if ([System.IO.Path]::IsPathRooted($RawSslCert)) { $RawSslCert } else { Join-Path $BackendDir $RawSslCert }
         $candKey  = if ([System.IO.Path]::IsPathRooted($RawSslKey))  { $RawSslKey  } else { Join-Path $BackendDir $RawSslKey  }
-        if ((Test-Path -LiteralPath $candCert) -and (Test-Path -LiteralPath $candKey)) {
+        if ((Test-Path -LiteralPath $candCert -PathType Leaf) -and (Test-Path -LiteralPath $candKey -PathType Leaf)) {
             $SslEnabled = $true
             $SslCertPath = (Resolve-Path -LiteralPath $candCert).Path
             $SslKeyPath  = (Resolve-Path -LiteralPath $candKey).Path
             $Scheme = "https"
         } else {
-            Write-Host (T "[警告] 未找到配置的 SSL 证书或私钥文件，已自动回退 HTTP 启动。" "[Warn] Configured SSL cert/key not found; falling back to HTTP.") -ForegroundColor Yellow
+            Write-Host (T "[错误] 未找到配置的 SSL 证书或私钥文件（$candCert / $candKey），拒绝静默降级为 HTTP。请修复路径或清空两项以明确使用 HTTP。" "[Error] Configured SSL cert/key not found ($candCert / $candKey); refusing silent HTTP fallback.") -ForegroundColor Red
+            exit 1
         }
     }
     $SslArgLine = if ($SslEnabled) { " --ssl-certfile '$SslCertPath' --ssl-keyfile '$SslKeyPath'" } else { "" }

@@ -1,9 +1,33 @@
 <template>
   <div class="rw-iframe-host" :style="hostStyle">
-    <div v-if="showMixedBanner" class="rw-mixed-bar" :class="{ 'is-warn': downgradeLoopDetected }">
+    <div v-if="showAppLoadFailedBanner" class="rw-mixed-bar is-warn">
+      <div class="rw-mixed-bar-text">
+        <span>知识库页面脚本未能正常加载（可能因网络抖动或静态资源被拦截），请点击右侧重新加载。</span>
+      </div>
+      <div class="rw-mixed-bar-actions">
+        <button type="button" class="rw-mixed-btn" @click="reloadIframe">
+          重新加载
+        </button>
+        <button
+          type="button"
+          class="rw-mixed-close"
+          title="关闭提示条"
+          @click="dismissAppLoadBanner"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+    <div v-else-if="showMixedBanner" class="rw-mixed-bar" :class="{ 'is-warn': downgradeLoopDetected || hasNonStandardPortBlock || !canSwitchToHttp }">
       <div class="rw-mixed-bar-text">
         <span v-if="downgradeLoopDetected">
           已尝试切换至 HTTP，但浏览器或网关自动跳回了 HTTPS（可能启用了 HSTS），请联系管理员为知识库配置 HTTPS 证书。
+        </span>
+        <span v-else-if="hasNonStandardPortBlock">
+          当前业务系统使用自定义 HTTPS 端口且浏览器拦截了明文 HTTP 嵌入页；请联系管理员配置 http-origin 或为知识库启用 HTTPS。
+        </span>
+        <span v-else-if="!canSwitchToHttp">
+          当前页面因 HTTPS 浏览器安全限制无法加载明文 HTTP 嵌入页，已禁止切换至 HTTP；请联系管理员为知识库配置 HTTPS 证书或同源反向代理。
         </span>
         <span v-else>
           若下方页面空白或无法加载（HTTPS 浏览器安全限制），可点击右侧切换至 HTTP 模式访问（当前页刷新，不弹新窗口）。
@@ -29,6 +53,7 @@
       </div>
     </div>
     <iframe
+      :key="iframeReloadKey"
       ref="frameRef"
       class="rw-iframe-el"
       :src="iframeSrc"
@@ -85,10 +110,10 @@ export default {
       type: Boolean,
       default: true,
     },
-    // 当检测到当前浏览器拦截混合内容（超时未握手）时，是否自动在当前页静默切换至 HTTP（默认 true，内置同标签页会话级仅尝试 1 次防死循环锁）
+    // 当检测到当前浏览器拦截混合内容（超时未握手）时，是否自动在当前页静默切换至 HTTP（默认 false：安全默认，绝不擅自把 HTTPS 业务系统整页降级；若双协议过渡期需自动跳转可显式传 true，内置同标签页会话级仅尝试 1 次防死循环锁）
     autoDowngradeToHttp: {
       type: Boolean,
-      default: true,
+      default: false,
     },
     // 可选：显式指定业务系统的 HTTP 源（如 'http://10.x.x.x:8080'）；留空则自动将当前地址的 https:// 替换为 http://
     httpOrigin: {
@@ -101,11 +126,17 @@ export default {
       computedHeight: 'calc(100vh - 110px)',
       resizeTimer: null,
       initTimers: [],
+      htmlLoaded: false,
       frameReady: false,
+      appLoadFailed: false,
+      appLoadBannerDismissed: false,
       mixedBlockedDetected: false,
       downgradeLoopDetected: false,
       bannerDismissed: false,
       mixedCheckTimer: null,
+      appLoadTimer: null,
+      iframeReloadKey: 0,
+      lastSyncedUser: '',
     }
   },
   computed: {
@@ -124,13 +155,27 @@ export default {
       var lower = this.effectiveSrcBase.toLowerCase()
       return lower.indexOf('http://') === 0
     },
+    hasNonStandardHttpsPort: function () {
+      if (!this.isHostHttps || typeof window === 'undefined' || !window.location) return false
+      var port = String(window.location.port || '').trim()
+      return Boolean(port && port !== '443')
+    },
+    hasNonStandardPortBlock: function () {
+      return Boolean(this.hasNonStandardHttpsPort && !String(this.httpOrigin || '').trim())
+    },
+    showAppLoadFailedBanner: function () {
+      return Boolean(this.appLoadFailed && !this.frameReady && !this.appLoadBannerDismissed)
+    },
     showMixedBanner: function () {
+      if (!this.isPotentialMixedContent || this.htmlLoaded || this.frameReady || !this.mixedBlockedDetected || this.bannerDismissed) {
+        return false
+      }
       return Boolean(
-        this.showMixedNotice &&
-          this.isPotentialMixedContent &&
-          !this.frameReady &&
-          this.mixedBlockedDetected &&
-          !this.bannerDismissed
+        this.showMixedNotice ||
+          this.downgradeLoopDetected ||
+          this.hasNonStandardPortBlock ||
+          !this.allowHttpDowngrade ||
+          !this.autoDowngradeToHttp
       )
     },
     httpFallbackUrl: function () {
@@ -146,6 +191,10 @@ export default {
           (window.location.search || '') +
           (window.location.hash || '')
         )
+      }
+      // 非标准 HTTPS 端口（如 :8443）在未显式提供 httpOrigin 时禁止盲目替换为 http://host:8443，避免整页跳入错误页
+      if (this.hasNonStandardHttpsPort) {
+        return ''
       }
       var href = String(window.location.href || '')
       if (href.toLowerCase().indexOf('https://') === 0) {
@@ -183,7 +232,7 @@ export default {
   },
   watch: {
     userLabel: function () {
-      this.syncUserToFrame()
+      this.syncUserToFrame(true)
     },
     height: function () {
       this.updateFrameHeight()
@@ -195,12 +244,25 @@ export default {
       this.startMixedProbe()
     },
     autoDowngradeToHttp: function (val) {
-      if (val && this.isPotentialMixedContent && !this.frameReady && this.mixedBlockedDetected) {
+      if (
+        val &&
+        this.allowHttpDowngrade &&
+        this.isPotentialMixedContent &&
+        !this.htmlLoaded &&
+        !this.frameReady &&
+        this.mixedBlockedDetected
+      ) {
         this.tryAutoDowngradeToHttp()
       }
     },
     showMixedNotice: function () {
-      if (this.isPotentialMixedContent && !this.frameReady && !this.mixedBlockedDetected && !this.mixedCheckTimer) {
+      if (
+        this.isPotentialMixedContent &&
+        !this.htmlLoaded &&
+        !this.frameReady &&
+        !this.mixedBlockedDetected &&
+        !this.mixedCheckTimer
+      ) {
         this.startMixedProbe()
       }
     },
@@ -230,8 +292,8 @@ export default {
   },
   activated: function () {
     this.updateFrameHeight()
-    this.syncUserToFrame()
-    if (this.isPotentialMixedContent && !this.frameReady) {
+    this.syncUserToFrame(false)
+    if (this.isPotentialMixedContent && !this.htmlLoaded && !this.frameReady) {
       this.pingFrame()
       if (!this.mixedBlockedDetected && !this.mixedCheckTimer) {
         this.startMixedProbe()
@@ -248,6 +310,7 @@ export default {
       this.resizeTimer = null
     }
     this.clearMixedCheckTimer()
+    this.clearAppLoadTimer()
     for (var i = 0; i < this.initTimers.length; i++) {
       clearTimeout(this.initTimers[i])
     }
@@ -259,6 +322,34 @@ export default {
         clearTimeout(this.mixedCheckTimer)
         this.mixedCheckTimer = null
       }
+    },
+    clearAppLoadTimer: function () {
+      if (this.appLoadTimer) {
+        clearTimeout(this.appLoadTimer)
+        this.appLoadTimer = null
+      }
+    },
+    startAppLoadTimer: function () {
+      var self = this
+      this.clearAppLoadTimer()
+      if (this.frameReady) return
+      this.appLoadTimer = setTimeout(function () {
+        self.appLoadTimer = null
+        if (!self.frameReady) {
+          self.appLoadFailed = true
+        }
+      }, 10000)
+    },
+    dismissAppLoadBanner: function () {
+      this.appLoadBannerDismissed = true
+    },
+    reloadIframe: function () {
+      this.appLoadFailed = false
+      this.appLoadBannerDismissed = false
+      this.htmlLoaded = false
+      this.frameReady = false
+      this.iframeReloadKey = this.iframeReloadKey + 1
+      this.startMixedProbe()
     },
     normalizeOrigin: function (rawUrl) {
       var s = String(rawUrl || '').trim().toLowerCase()
@@ -297,12 +388,15 @@ export default {
     startMixedProbe: function () {
       var self = this
       this.clearMixedCheckTimer()
+      this.clearAppLoadTimer()
+      this.htmlLoaded = false
       this.frameReady = false
+      this.appLoadFailed = false
+      this.appLoadBannerDismissed = false
       this.mixedBlockedDetected = false
       this.downgradeLoopDetected = false
       this.bannerDismissed = false
       if (!this.isPotentialMixedContent) return
-      if (!this.showMixedNotice && !this.autoDowngradeToHttp) return
 
       var ms = Number(this.mixedCheckTimeout)
       if (isNaN(ms) || ms < 500) {
@@ -310,13 +404,13 @@ export default {
       }
       this.mixedCheckTimer = setTimeout(function () {
         self.mixedCheckTimer = null
-        if (self.frameReady || !self.isPotentialMixedContent) return
+        if (self.htmlLoaded || self.frameReady || !self.isPotentialMixedContent) return
         self.mixedBlockedDetected = true
         if (self.hasAttemptedDowngradeInSession()) {
           self.downgradeLoopDetected = true
           return
         }
-        if (self.autoDowngradeToHttp) {
+        if (self.allowHttpDowngrade && self.autoDowngradeToHttp) {
           self.tryAutoDowngradeToHttp()
         }
       }, ms)
@@ -324,7 +418,7 @@ export default {
     handleWindowMessage: function (e) {
       if (!e || !e.data || typeof e.data !== 'object') return
       var msgType = e.data.type
-      if (msgType !== 'regwiki:ready' && msgType !== 'regwiki:copy') return
+      if (msgType !== 'regwiki:ready' && msgType !== 'regwiki:html-loaded' && msgType !== 'regwiki:copy') return
       // 使用纯字符串 origin 校验（避免低代码/微前端 Proxy 沙箱中 e.source !== frame.contentWindow 误判）
       var expectedOrigin = this.normalizeOrigin(this.effectiveSrcBase)
       var actualOrigin = this.normalizeOrigin(e.origin)
@@ -335,11 +429,25 @@ export default {
         this.handleHostCopyRequest(e)
         return
       }
+      if (msgType === 'regwiki:html-loaded') {
+        // HTML 首包已到达：说明浏览器未拦截混合内容，立刻取消整页 HTTP 降级；继续等待 Vue 应用真正挂载
+        this.htmlLoaded = true
+        this.mixedBlockedDetected = false
+        this.downgradeLoopDetected = false
+        this.clearMixedCheckTimer()
+        if (!this.frameReady) {
+          this.startAppLoadTimer()
+        }
+        return
+      }
+      this.htmlLoaded = true
       this.frameReady = true
+      this.appLoadFailed = false
       this.mixedBlockedDetected = false
       this.downgradeLoopDetected = false
       this.clearMixedCheckTimer()
-      this.syncUserToFrame()
+      this.clearAppLoadTimer()
+      this.syncUserToFrame(false)
     },
     handleHostCopyRequest: function (e) {
       var text = typeof e.data.text === 'string' ? e.data.text : ''
@@ -410,6 +518,7 @@ export default {
       }
     },
     tryAutoDowngradeToHttp: function () {
+      if (!this.allowHttpDowngrade) return
       var targetUrl = this.httpFallbackUrl
       if (!targetUrl) return
       if (this.hasAttemptedDowngradeInSession()) {
@@ -507,14 +616,18 @@ export default {
     },
     onFrameLoad: function () {
       this.updateFrameHeight()
-      this.syncUserToFrame()
+      this.syncUserToFrame(false)
       this.pingFrame()
+      if (!this.frameReady) {
+        this.startAppLoadTimer()
+      }
     },
-    syncUserToFrame: function () {
+    syncUserToFrame: function (forceEmpty) {
       var frame = this.$refs.frameRef
       if (!frame || !frame.contentWindow || !frame.contentWindow.postMessage) return
       var u = this.resolveUserLabel()
-      if (!u) return
+      // 若用户从已登录态切换/退出为空值，必须显式发送空字符串清空子页上下文（防止审计串记上一位用户）
+      if (!u && !forceEmpty && !this.lastSyncedUser) return
       try {
         frame.contentWindow.postMessage(
           {
@@ -523,6 +636,7 @@ export default {
           },
           '*'
         )
+        this.lastSyncedUser = u
       } catch (_e) {
         // ignore cross-origin postMessage restrictions
       }

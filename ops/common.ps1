@@ -173,34 +173,43 @@ function Read-BackendSslConfig {
     $rawCert = Get-ConfigValue -EnvMap $envMap -Name "SSL_CERTFILE" -Default ""
     $rawKey  = Get-ConfigValue -EnvMap $envMap -Name "SSL_KEYFILE" -Default ""
     if ([string]::IsNullOrWhiteSpace($rawCert) -and [string]::IsNullOrWhiteSpace($rawKey)) {
-        return @{ Enabled = $false; Scheme = "http"; CertFile = ""; KeyFile = ""; Warning = "" }
+        return @{ Enabled = $false; Requested = $false; Valid = $true; Scheme = "http"; CertFile = ""; KeyFile = ""; Warning = ""; Error = "" }
     }
     if ([string]::IsNullOrWhiteSpace($rawCert) -or [string]::IsNullOrWhiteSpace($rawKey)) {
         return @{
-            Enabled  = $false
-            Scheme   = "http"
-            CertFile = ""
-            KeyFile  = ""
-            Warning  = (T "SSL_CERTFILE 与 SSL_KEYFILE 必须同时填写，已自动回退 HTTP 启动。" "Both SSL_CERTFILE and SSL_KEYFILE must be set; falling back to HTTP.")
+            Enabled   = $false
+            Requested = $true
+            Valid     = $false
+            Scheme    = "https"
+            CertFile  = ""
+            KeyFile   = ""
+            Warning   = ""
+            Error     = (T "已配置部分 HTTPS 项但缺少配对项（SSL_CERTFILE 与 SSL_KEYFILE 必须同时填写），拒绝静默降级为 HTTP。" "Partial HTTPS config detected (both SSL_CERTFILE and SSL_KEYFILE are required); refusing silent HTTP fallback.")
         }
     }
     $certPath = if ([System.IO.Path]::IsPathRooted($rawCert)) { $rawCert } else { Join-Path $BackendDir $rawCert }
     $keyPath  = if ([System.IO.Path]::IsPathRooted($rawKey))  { $rawKey  } else { Join-Path $BackendDir $rawKey  }
-    if (-not (Test-Path -LiteralPath $certPath) -or -not (Test-Path -LiteralPath $keyPath)) {
+    if (-not (Test-Path -LiteralPath $certPath -PathType Leaf) -or -not (Test-Path -LiteralPath $keyPath -PathType Leaf)) {
         return @{
-            Enabled  = $false
-            Scheme   = "http"
-            CertFile = ""
-            KeyFile  = ""
-            Warning  = (T "未找到配置的 SSL 证书/私钥文件（$certPath / $keyPath），已自动回退 HTTP 启动。" "Configured SSL cert/key file not found ($certPath / $keyPath); falling back to HTTP.")
+            Enabled   = $false
+            Requested = $true
+            Valid     = $false
+            Scheme    = "https"
+            CertFile  = ""
+            KeyFile   = ""
+            Warning   = ""
+            Error     = (T "未找到配置的 SSL 证书或私钥文件（$certPath / $keyPath），拒绝静默降级为 HTTP，请检查证书路径与权限。" "Configured SSL cert/key file not found ($certPath / $keyPath); refusing silent HTTP fallback.")
         }
     }
     return @{
-        Enabled  = $true
-        Scheme   = "https"
-        CertFile = (Resolve-Path -LiteralPath $certPath).Path
-        KeyFile  = (Resolve-Path -LiteralPath $keyPath).Path
-        Warning  = ""
+        Enabled   = $true
+        Requested = $true
+        Valid     = $true
+        Scheme    = "https"
+        CertFile  = (Resolve-Path -LiteralPath $certPath).Path
+        KeyFile   = (Resolve-Path -LiteralPath $keyPath).Path
+        Warning   = ""
+        Error     = ""
     }
 }
 

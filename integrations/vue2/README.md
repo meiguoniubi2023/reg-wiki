@@ -31,10 +31,9 @@
   :bottom-offset="8"
 />
 
-<!-- 情况 4：RegWiki 暂未配证书且业务系统支持 HTTP/HTTPS 双入口（默认静默不弹提示，仅对实际打不开的浏览器在当前标签页静默尝试切 1 次 HTTP；不影响能正常显示的 HTTPS 浏览器） -->
+<!-- 情况 4：RegWiki 暂未配证书且业务系统支持 HTTP/HTTPS 双入口（组件默认安全不自动降级，被拦截时在顶部给出引导条；若双协议过渡期希望不支持的浏览器在当前页静默自动跳 1 次 HTTP，显式传 :auto-downgrade-to-http="true" 即可；不影响能正常显示的 HTTPS 浏览器） -->
 <RegWikiIframePage
   src-base="http://10.x.x.x:18801"
-  :show-mixed-notice="false"
   :auto-downgrade-to-http="true"
   http-origin=""
 />
@@ -61,8 +60,8 @@ location /regwiki/ {
     proxy_read_timeout 180s;
 }
 ```
-3. **方式 C（证书审批期间的过渡兜底 · 默认静默尝试 1 次 HTTP，绝不误伤正常浏览器）**：
-   - `RegWikiIframePage.vue` 始终完整展示下方 `<iframe>`（绝不用全屏遮罩盖住页面），并监听 RegWiki `index.html` 首包毫秒级发出的 `regwiki:ready` 跨源握手（纯字符串 `origin` 校验，兼容低代码 / 微前端 Proxy 沙箱）；**能正常显示的 HTTPS 浏览器零感知、零跳转**；
-   - **默认静默自动尝试 1 次**（`show-mixed-notice="false"` + `auto-downgrade-to-http="true"`）：仅当超过 `mixed-check-timeout`（默认 `6000` ms，兼容跨洲网络）仍未收到握手时，在当前标签页静默执行 1 次同窗口 `http://` 跳转（内置 `sessionStorage` 同标签页会话级 1 次锁，若被 HSTS 或 SSO 弹回 HTTPS 自动静默停止、绝不死循环，也绝不弹出报错感提示条；非 80 端口可传 `http-origin="http://host:端口"`）；
-   - 如需改为向用户展示顶部可关闭提示条（`×`）与手动切换按钮，可按需传入 `:show-mixed-notice="true"`（若希望完全关闭自动跳转则传 `:auto-downgrade-to-http="false"`）；
+3. **方式 C（证书审批期间的过渡兜底 · 默认安全不擅自降级，按需显式开启自动切 HTTP，绝不误伤正常浏览器）**：
+   - `RegWikiIframePage.vue` 始终完整展示下方 `<iframe>`（绝不用全屏遮罩盖住页面），并监听 RegWiki `index.html` 首包毫秒级发出的 `regwiki:html-loaded` / `regwiki:ready` 跨源握手（纯字符串 `origin` 校验，兼容低代码 / 微前端 Proxy 沙箱）；**能正常显示的 HTTPS 浏览器零感知、零跳转、零提示条**；
+   - **默认安全策略**（`auto-downgrade-to-http="false"`）：当超过 `mixed-check-timeout`（默认 `6000` ms）仍未收到首包握手时，不擅自整页降级宿主 HTTPS，而是在顶部展示可关闭（`×`）的明确引导条；若 `allow-http-downgrade="true"`（默认），提供手动「切换至 HTTP 访问」按钮；若传入 `:allow-http-downgrade="false"`，隐藏按钮并明确提示联系管理员配置 HTTPS 或同源反向代理；
+   - **双协议过渡期自动切 HTTP**：若你的业务系统同时支持标准域名 HTTP/HTTPS 且希望不支持混合内容的浏览器自动在当前页静默切 1 次 HTTP，显式传入 `:auto-downgrade-to-http="true"` 即可（内置 `sessionStorage` 同标签页会话级 1 次锁，若被 HSTS 或 SSO 弹回 HTTPS 自动停止并提示，绝不死循环；非标准端口如 `:8443` 必须同时传 `http-origin="http://host:端口"` 才允许降级）；
    - **部署顺序提醒**：务必**先更新 RegWiki 服务端的 `backend/app/main.py`（禁用 `index.html` 缓存）与 `frontend/dist/`（含 `index.html` 首包握手）**，再同步业务系统的 `RegWikiIframePage.vue`。

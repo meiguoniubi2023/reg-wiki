@@ -12,6 +12,7 @@ def _isolate_admin_password_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     """Isolate host OS env secrets, local .env proxy & local DPAPI vault so developer config never interferes with tests."""
     monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
     monkeypatch.setenv("REGWIKI_SECRETS_FILE", str(tmp_path / "_no_vault.dpapi"))
+    monkeypatch.setattr(settings, "app_mode", "dev")
     monkeypatch.setattr(settings, "outbound_proxy_url", "")
     clear_secret_vault_cache()
     yield

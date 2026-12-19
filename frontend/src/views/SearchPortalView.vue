@@ -501,13 +501,14 @@
             v-html="renderWikiMarkdown(activePill.tableMarkdown || '')"
           />
           <div v-if="activePill.externalPath" class="drawer-actions">
-            <a
-              :href="api.rawDownloadUrl(activePill.externalPath)"
-              download
-              style="text-decoration: none;"
+            <el-button
+              type="primary"
+              size="small"
+              :loading="downloadingPath === activePill.externalPath"
+              @click="downloadRawWithAudit(activePill.externalPath)"
             >
-              <el-button type="primary" size="small">下载原始文件</el-button>
-            </a>
+              下载原始文件
+            </el-button>
           </div>
         </template>
 
@@ -521,12 +522,16 @@
               class="drawer-src-row"
             >
               <span>📄 {{ s.original_filename }}</span>
-              <a
+              <el-button
                 v-if="s.external_path"
-                :href="api.rawDownloadUrl(s.external_path)"
-                download
-                style="color: #2563eb; text-decoration: none; font-size: 12px;"
-              >下载原件</a>
+                link
+                type="primary"
+                size="small"
+                :loading="downloadingPath === s.external_path"
+                @click="downloadRawWithAudit(s.external_path)"
+              >
+                下载原件
+              </el-button>
             </div>
           </div>
 
@@ -784,6 +789,7 @@ const proseRef = ref<HTMLElement | null>(null)
 const proseEnRef = ref<HTMLElement | null>(null)
 const drawerInnerRef = ref<HTMLElement | null>(null)
 const drawerWide = ref(false)
+const downloadingPath = ref('')
 const question = ref('')
 const activeQuery = ref('')
 const inputFocused = ref(false)
@@ -1520,6 +1526,33 @@ async function resolveAndOpenWikilink(e: MouseEvent, pushToStack: boolean) {
 
 function handleProseClick(e: MouseEvent) {
   resolveAndOpenWikilink(e, false)
+}
+
+async function downloadRawWithAudit(externalPath: string) {
+  if (!externalPath) return
+  downloadingPath.value = externalPath
+  let url = ''
+  try {
+    const res = await api.createRawDownloadTicket(externalPath)
+    if (res?.ticket) {
+      url = api.rawDownloadTicketUrl(res.ticket)
+    }
+  } catch {
+    url = ''
+  } finally {
+    downloadingPath.value = ''
+  }
+  if (!url) {
+    ElMessage.error('下载凭证申请失败，请稍后重试')
+    return
+  }
+  const a = document.createElement('a')
+  a.href = url
+  a.setAttribute('download', '')
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
 }
 
 function handleDrawerProseClick(e: MouseEvent) {
