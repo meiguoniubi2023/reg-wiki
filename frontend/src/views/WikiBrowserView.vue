@@ -701,8 +701,11 @@ onUnmounted(() => {
 }
 .status-pills {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
+}
+.status-pills :deep(.el-tag) {
+  padding: 0 6px;
 }
 .pane-scroll {
   flex: 1;
@@ -823,6 +826,18 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+.meta-bar :deep(.el-tag) {
+  font-weight: 500;
+}
+.meta-bar :deep(.el-tag--info) {
+  color: #475569;
+  border-color: #cbd5e1;
+}
+.meta-bar :deep(.el-tag--plain) {
+  background: #ffffff;
+  color: #334155;
+  border-color: #cbd5e1;
 }
 .meta-subrow { width: 100%; font-size: 12px; color: #606266; margin-top: 4px; }
 

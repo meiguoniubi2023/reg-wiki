@@ -323,11 +323,16 @@ export default {
     },
     handleWindowMessage: function (e) {
       if (!e || !e.data || typeof e.data !== 'object') return
-      if (e.data.type !== 'regwiki:ready') return
+      var msgType = e.data.type
+      if (msgType !== 'regwiki:ready' && msgType !== 'regwiki:copy') return
       // 使用纯字符串 origin 校验（避免低代码/微前端 Proxy 沙箱中 e.source !== frame.contentWindow 误判）
       var expectedOrigin = this.normalizeOrigin(this.effectiveSrcBase)
       var actualOrigin = this.normalizeOrigin(e.origin)
       if (expectedOrigin && actualOrigin && expectedOrigin !== actualOrigin) {
+        return
+      }
+      if (msgType === 'regwiki:copy') {
+        this.handleHostCopyRequest(e)
         return
       }
       this.frameReady = true
@@ -335,6 +340,62 @@ export default {
       this.downgradeLoopDetected = false
       this.clearMixedCheckTimer()
       this.syncUserToFrame()
+    },
+    handleHostCopyRequest: function (e) {
+      var text = typeof e.data.text === 'string' ? e.data.text : ''
+      var reqId = e.data.requestId
+      var replyTarget = e.source || (this.$refs.frameRef && this.$refs.frameRef.contentWindow)
+      var reply = function (ok) {
+        if (!replyTarget || !replyTarget.postMessage) return
+        try {
+          replyTarget.postMessage({ type: 'regwiki:copy-result', requestId: reqId, ok: Boolean(ok) }, '*')
+        } catch (_err) {
+          // ignore postMessage errors
+        }
+      }
+      if (!text) {
+        reply(false)
+        return
+      }
+      var syncCopy = function (str) {
+        if (typeof document === 'undefined' || !document.body) return false
+        var ta = document.createElement('textarea')
+        ta.value = str
+        ta.style.position = 'fixed'
+        ta.style.top = '0'
+        ta.style.left = '0'
+        ta.style.width = '1px'
+        ta.style.height = '1px'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        var ok = false
+        try {
+          ta.focus()
+          ta.select()
+          ta.setSelectionRange(0, str.length)
+          ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+        } catch (_err) {
+          ok = false
+        }
+        document.body.removeChild(ta)
+        return ok
+      }
+      if (syncCopy(text)) {
+        reply(true)
+        return
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          function () {
+            reply(true)
+          },
+          function () {
+            reply(false)
+          }
+        )
+        return
+      }
+      reply(false)
     },
     dismissMixedBanner: function () {
       this.bannerDismissed = true

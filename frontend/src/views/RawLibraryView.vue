@@ -15,7 +15,7 @@
             v-model="globalSearch"
             size="small"
             clearable
-            placeholder="全文精确搜原件（查条款号 / Excel 明细）"
+            placeholder="搜条款号 / 原文关键词"
             style="margin-bottom: 6px;"
             @keyup.enter="runGlobalSearch"
             @clear="clearGlobalSearch"
@@ -138,8 +138,9 @@
                 <span class="card-title">{{ detail.meta.original_filename || detail.meta.title }}</span>
                 <el-tag size="small" type="info">只读原件</el-tag>
               </div>
-              <div style="font-size: 12px; color: #909399; margin-top: 2px;">
-                上传时间：{{ formatLocalDateTime(detail.meta.ingested_at) }} · 校验指纹：{{ (detail.meta.sha256 || '').slice(0, 10) }}
+              <div style="font-size: 12px; color: #909399; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 2px 10px;">
+                <span style="white-space: nowrap;">上传时间：{{ formatLocalDateTime(detail.meta.ingested_at) }}</span>
+                <span style="white-space: nowrap;">校验指纹：{{ (detail.meta.sha256 || '').slice(0, 10) }}</span>
               </div>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 0;">
@@ -155,7 +156,7 @@
               <a
                 v-if="detail.meta.external_path"
                 :href="api.rawDownloadUrl(detail.meta.external_path)"
-                target="_blank"
+                download
                 style="text-decoration: none;"
               >
                 <el-button size="small" type="success" plain>下载原件</el-button>
@@ -628,7 +629,7 @@ onMounted(loadRawList)
   white-space: nowrap;
 }
 .raw-card-meta { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
-.raw-card-time { font-size: 11px; color: #909399; margin-top: 4px; }
+.raw-card-time { font-size: 11px; color: #909399; margin-top: 4px; white-space: nowrap; }
 .snippet-line {
   font-size: 12px;
   color: #606266;

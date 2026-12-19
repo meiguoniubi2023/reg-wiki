@@ -429,7 +429,7 @@
         row-key="req_id"
         style="width: 100%;"
       >
-        <el-table-column type="expand" width="38">
+        <el-table-column type="expand" width="36">
           <template #default="{ row }">
             <div class="expand-box">
               <div class="expand-row">
@@ -494,13 +494,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="时间" width="152">
+        <el-table-column label="时间" width="134">
           <template #default="{ row }">
             <span class="mono-cell">{{ formatTime(row.ts) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="类型" width="84">
+        <el-table-column label="类型" width="76">
           <template #default="{ row }">
             <el-tag size="small" :type="eventTypeTag(row.event_type)" effect="light">
               {{ eventTypeLabel(row.event_type) }}
@@ -508,7 +508,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="客户端 IP / 用户" min-width="176" width="190">
+        <el-table-column label="客户端 IP / 用户" min-width="136" width="148" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="ip-cell">
               <code class="ip-link" @click="quickFilterIp(row.client_ip)">{{ row.client_ip }}</code>
@@ -517,13 +517,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="入口" width="102">
+        <el-table-column label="入口" width="84">
           <template #default="{ row }">
             <span class="source-pill">{{ sourceLabel(row.source) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="搜索提问 / 操作内容" min-width="320">
+        <el-table-column label="搜索提问 / 操作内容" min-width="180">
           <template #default="{ row }">
             <div class="content-cell">
               <span v-if="row.event_type === 'query'">
@@ -551,7 +551,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="状态" width="96">
+        <el-table-column label="状态" width="78">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTag(row.status)" effect="plain">
               {{ statusLabel(row.status) }}
@@ -559,7 +559,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="命中 / 耗时" width="128" align="right">
+        <el-table-column label="命中 / 耗时" width="108" align="right">
           <template #default="{ row }">
             <span v-if="row.event_type === 'query'" class="mono-cell">
               {{ row.cited_count || 0 }}引/{{ row.raw_hit_count || 0 }}原 · {{ formatDuration(row.total_ms || 0) }}
@@ -1029,8 +1029,8 @@ onMounted(() => {
 }
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
 }
 .kpi-accent-rose {
   border-top-color: #e11d48;
@@ -1516,6 +1516,11 @@ onMounted(() => {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px 14px;
+  }
+}
+@media (max-width: 1140px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 @media (max-width: 1024px) {

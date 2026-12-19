@@ -503,10 +503,10 @@
           <div v-if="activePill.externalPath" class="drawer-actions">
             <a
               :href="api.rawDownloadUrl(activePill.externalPath)"
-              target="_blank"
+              download
               style="text-decoration: none;"
             >
-              <el-button type="primary" size="small">下载原始文件 ↗</el-button>
+              <el-button type="primary" size="small">下载原始文件</el-button>
             </a>
           </div>
         </template>
@@ -524,9 +524,9 @@
               <a
                 v-if="s.external_path"
                 :href="api.rawDownloadUrl(s.external_path)"
-                target="_blank"
+                download
                 style="color: #2563eb; text-decoration: none; font-size: 12px;"
-              >下载原件 ↗</a>
+              >下载原件</a>
             </div>
           </div>
 
@@ -1530,12 +1530,15 @@ function fallbackExecCommandCopy(text: string): boolean {
   if (typeof document === 'undefined' || !document.body) return false
   const ta = document.createElement('textarea')
   ta.value = text
-  ta.setAttribute('readonly', '')
+  ta.setAttribute('aria-hidden', 'true')
   ta.style.position = 'fixed'
-  ta.style.top = '-9999px'
-  ta.style.left = '-9999px'
+  ta.style.top = '0'
+  ta.style.left = '0'
+  ta.style.width = '1px'
+  ta.style.height = '1px'
+  ta.style.padding = '0'
+  ta.style.border = '0'
   ta.style.opacity = '0'
-  ta.style.pointerEvents = 'none'
   const prevActive = document.activeElement as HTMLElement | null
   document.body.appendChild(ta)
   let copied = false
@@ -1559,13 +1562,52 @@ function fallbackExecCommandCopy(text: string): boolean {
   return copied
 }
 
+function requestHostClipboardCopy(text: string): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.parent || window.parent === window) {
+    return Promise.resolve(false)
+  }
+  return new Promise((resolve) => {
+    const requestId = `rw_cp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      window.removeEventListener('message', onMsg)
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const onMsg = (e: MessageEvent) => {
+      if (!e || !e.data || typeof e.data !== 'object') return
+      const data = e.data as Record<string, unknown>
+      if (data.type === 'regwiki:copy-result' && data.requestId === requestId) {
+        finish(Boolean(data.ok))
+      }
+    }
+    const timer = window.setTimeout(() => finish(false), 450)
+    window.addEventListener('message', onMsg)
+    try {
+      window.parent.postMessage({ type: 'regwiki:copy', requestId, text }, '*')
+    } catch {
+      finish(false)
+    }
+  })
+}
+
 async function copyText(text: string, okMsg: string) {
   if (!text) return
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top
   const canUseAsyncClipboard =
     typeof window !== 'undefined' &&
     Boolean(window.isSecureContext) &&
     typeof navigator !== 'undefined' &&
     Boolean(navigator.clipboard?.writeText)
+
+  // Inside cross-origin iframes, awaiting a rejected navigator.clipboard.writeText breaks
+  // synchronous user activation before execCommand can run; prefer synchronous execCommand first.
+  if (isInIframe && fallbackExecCommandCopy(text)) {
+    ElMessage.success(okMsg)
+    return
+  }
 
   if (canUseAsyncClipboard) {
     try {
@@ -1573,15 +1615,21 @@ async function copyText(text: string, okMsg: string) {
       ElMessage.success(okMsg)
       return
     } catch {
-      // Fall through to synchronous execCommand fallback (e.g. restricted cross-origin iframe)
+      // Fall through to execCommand / host postMessage clipboard bridge
     }
   }
 
-  if (fallbackExecCommandCopy(text)) {
+  if (!isInIframe && fallbackExecCommandCopy(text)) {
     ElMessage.success(okMsg)
-  } else {
-    ElMessage.info('当前浏览器限制自动复制，请手动选中正文复制')
+    return
   }
+
+  if (isInIframe && (await requestHostClipboardCopy(text))) {
+    ElMessage.success(okMsg)
+    return
+  }
+
+  ElMessage.info('当前浏览器限制自动复制，请手动选中正文复制')
 }
 
 function formatTextForCopy(md: string): string {
@@ -2321,7 +2369,7 @@ defineExpose({ resetToHome })
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-bottom: 6px;
+  padding-bottom: 68px;
 }
 
 /* Embedded desktop split-pane workbench (Scheme A):

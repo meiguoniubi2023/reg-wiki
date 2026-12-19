@@ -32,7 +32,7 @@
       <el-card v-if="result" shadow="never" class="mb-16">
         <template #header>
           <div class="flex-between">
-            <span class="card-title">问答结果（点击正文蓝色引用标签可查看依据与原件）</span>
+            <span class="card-title">问答结果（点击蓝色引用可溯源）</span>
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <el-tag size="small" type="info">
                 参考上下文：{{ result.used_tokens }} / {{ result.token_budget }} 词元

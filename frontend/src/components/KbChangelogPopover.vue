@@ -7,7 +7,6 @@
     :show-after="120"
     :hide-after="240"
     popper-class="kb-changelog-popper"
-    @show="onPopoverShow"
   >
     <template #reference>
       <button
@@ -249,15 +248,17 @@ async function loadChangelog(force = false) {
   }
 }
 
-function onPopoverShow() {
-  loadChangelog(!data.value)
-}
+watch(popoverVisible, (vis) => {
+  if (vis) {
+    void loadChangelog(!data.value)
+  }
+})
 
 watch(
   () => [props.rawCount, props.refreshKey],
   () => {
     if (popoverVisible.value) {
-      loadChangelog(true)
+      void loadChangelog(true)
     } else {
       data.value = null
     }

@@ -79,9 +79,9 @@
       </div>
     </el-card>
 
-    <el-row :gutter="16">
-      <!-- Left: Step 2 Upload & Raw Sources Table -->
-      <el-col :xs="24" :lg="15">
+    <el-row :gutter="16" class="mb-16">
+      <!-- Left: Step 2 Upload -->
+      <el-col :xs="24" :lg="14">
         <el-card shadow="never" class="mb-16">
           <template #header>
             <div class="flex-between">
@@ -210,148 +210,10 @@
             </el-button>
           </div>
         </el-card>
-
-        <el-card ref="rawTableCardRef" shadow="never">
-          <template #header>
-            <div class="flex-between">
-              <span class="card-title">
-                已上传文件列表 ({{ filteredRawList.length }}<span v-if="filteredRawList.length !== rawList.length"> / 共 {{ rawList.length }}</span>)
-              </span>
-              <el-button size="small" @click="loadRaw">刷新列表</el-button>
-            </div>
-          </template>
-
-          <div class="table-filter-bar">
-            <el-input
-              v-model="rawSearchKeyword"
-              size="small"
-              clearable
-              placeholder="按文件名快速搜索..."
-              style="flex: 1; min-width: 160px;"
-            />
-            <el-select v-model="rawStatusFilter" size="small" style="width: 112px;">
-              <el-option label="全部状态" value="all" />
-              <el-option :label="`待生成 (${uncompiledCount})`" value="pending" />
-              <el-option label="已生成百科" value="compiled" />
-            </el-select>
-            <el-select v-model="rawTypeFilter" size="small" style="width: 108px;">
-              <el-option label="全部格式" value="all" />
-              <el-option label="Excel" value="xlsx" />
-              <el-option label="Word" value="docx" />
-              <el-option label="PDF" value="pdf" />
-              <el-option label="PPT" value="pptx" />
-              <el-option label="文本 / MD" value="text" />
-            </el-select>
-            <el-checkbox
-              v-if="supersededRawCount > 0 || showSuperseded"
-              v-model="showSuperseded"
-              size="small"
-              @change="loadRaw"
-            >
-              显示历史版本 ({{ supersededRawCount }})
-            </el-checkbox>
-          </div>
-
-          <el-table :data="pagedRawList" stripe size="small" empty-text="暂无符合条件的原始文件">
-            <el-table-column prop="title" label="文件名称" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span>{{ row.title }}</span>
-                <el-tag
-                  v-if="row.version_status === 'superseded'"
-                  size="small"
-                  type="info"
-                  effect="plain"
-                  style="margin-left: 6px;"
-                >历史版 v{{ row.version_no || 1 }}</el-tag>
-                <el-tag
-                  v-else-if="(row.version_no || 1) > 1"
-                  size="small"
-                  type="primary"
-                  effect="plain"
-                  style="margin-left: 6px;"
-                >v{{ row.version_no }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="file_type" label="格式" width="76">
-              <template #default="{ row }">
-                <el-tag size="small">{{ row.file_type }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="处理状态" width="96">
-              <template #default="{ row }">
-                <el-tag v-if="row.version_status === 'superseded'" type="info" size="small">
-                  已归档
-                </el-tag>
-                <el-tag v-else :type="row.compiled ? 'success' : 'warning'" size="small">
-                  {{ row.compiled ? '已生成百科' : '待生成' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="ingested_at" label="上传时间" width="150">
-              <template #default="{ row }">
-                {{ formatLocalMinute(row.ingested_at) }}
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="350" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="previewRaw(row.raw_path)">查看解析</el-button>
-                <a
-                  v-if="row.external_path"
-                  :href="api.rawDownloadUrl(row.external_path)"
-                  target="_blank"
-                  style="margin: 0 6px; color: #409eff; font-size: 12px; text-decoration: none;"
-                >下载原件</a>
-                <template v-if="row.version_status !== 'superseded'">
-                  <el-button
-                    type="primary"
-                    size="small"
-                    :loading="planningPath === row.raw_path || compilingPath === row.raw_path"
-                    @click="openPlanDialog(row)"
-                  >
-                    {{ row.compiled ? '规划重生成' : '生成百科' }}
-                  </el-button>
-                  <el-button
-                    link
-                    type="primary"
-                    size="small"
-                    :disabled="Boolean(planningPath || compilingPath)"
-                    style="margin-left: 4px;"
-                    title="跳过预览弹窗，按默认规则一键直出并生成审计报告"
-                    @click="handleCompileDirect(row.raw_path)"
-                  >
-                    一键直出
-                  </el-button>
-                </template>
-                <el-tag v-else size="small" type="info" style="margin: 0 4px;">历史留档</el-tag>
-                <el-button
-                  link
-                  type="danger"
-                  size="small"
-                  style="margin-left: 4px;"
-                  @click="handleDeleteRaw(row)"
-                >
-                  删除
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <div v-if="filteredRawList.length > pageSize" class="table-pager">
-            <el-pagination
-              v-model:current-page="currentPage"
-              v-model:page-size="pageSize"
-              :page-sizes="[15, 30, 50]"
-              :total="filteredRawList.length"
-              layout="total, sizes, prev, pager, next"
-              small
-              background
-            />
-          </div>
-        </el-card>
       </el-col>
 
-      <!-- Right: Latest Compile & Index Result Feed (Sticky so always visible) -->
-      <el-col :xs="24" :lg="9">
+      <!-- Right: Latest Compile & Index Result Feed -->
+      <el-col :xs="24" :lg="10">
         <div class="right-sticky-col">
         <el-card shadow="never" class="mb-16">
           <template #header>
@@ -432,7 +294,7 @@
               </div>
             </div>
           </div>
-          <el-empty v-else description="点击左侧「生成百科」后，此处将展示 AI 自动提炼生成的来源摘要、法规主体、合规概念与实操指南" :image-size="68" />
+          <el-empty v-else description="点击下方已上传文件列表中的「生成百科」后，此处将展示 AI 自动提炼生成的来源摘要、法规主体、合规概念与实操指南" :image-size="68" />
         </el-card>
 
         <el-card shadow="never">
@@ -476,6 +338,145 @@
         </div>
       </el-col>
     </el-row>
+
+    <!-- Full-Width Raw Sources Table: eliminates horizontal clipping at 1280px & 1440px -->
+    <el-card ref="rawTableCardRef" shadow="never" class="mb-16">
+      <template #header>
+        <div class="flex-between">
+          <span class="card-title">
+            已上传文件列表 ({{ filteredRawList.length }}<span v-if="filteredRawList.length !== rawList.length"> / 共 {{ rawList.length }}</span>)
+          </span>
+          <el-button size="small" @click="loadRaw">刷新列表</el-button>
+        </div>
+      </template>
+
+      <div class="table-filter-bar">
+        <el-input
+          v-model="rawSearchKeyword"
+          size="small"
+          clearable
+          placeholder="按文件名快速搜索..."
+          style="flex: 1; min-width: 180px; max-width: 360px;"
+        />
+        <el-select v-model="rawStatusFilter" size="small" style="width: 120px;">
+          <el-option label="全部状态" value="all" />
+          <el-option :label="`待生成 (${uncompiledCount})`" value="pending" />
+          <el-option label="已生成百科" value="compiled" />
+        </el-select>
+        <el-select v-model="rawTypeFilter" size="small" style="width: 116px;">
+          <el-option label="全部格式" value="all" />
+          <el-option label="Excel" value="xlsx" />
+          <el-option label="Word" value="docx" />
+          <el-option label="PDF" value="pdf" />
+          <el-option label="PPT" value="pptx" />
+          <el-option label="文本 / MD" value="text" />
+        </el-select>
+        <el-checkbox
+          v-if="supersededRawCount > 0 || showSuperseded"
+          v-model="showSuperseded"
+          size="small"
+          @change="loadRaw"
+        >
+          显示历史版本 ({{ supersededRawCount }})
+        </el-checkbox>
+      </div>
+
+      <el-table :data="pagedRawList" stripe size="small" style="width: 100%;" empty-text="暂无符合条件的原始文件">
+        <el-table-column prop="title" label="文件名称" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.title }}</span>
+            <el-tag
+              v-if="row.version_status === 'superseded'"
+              size="small"
+              type="info"
+              effect="plain"
+              style="margin-left: 6px;"
+            >历史版 v{{ row.version_no || 1 }}</el-tag>
+            <el-tag
+              v-else-if="(row.version_no || 1) > 1"
+              size="small"
+              type="primary"
+              effect="plain"
+              style="margin-left: 6px;"
+            >v{{ row.version_no }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="file_type" label="格式" width="72">
+          <template #default="{ row }">
+            <el-tag size="small">{{ row.file_type }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="处理状态" width="96">
+          <template #default="{ row }">
+            <el-tag v-if="row.version_status === 'superseded'" type="info" size="small">
+              已归档
+            </el-tag>
+            <el-tag v-else :type="row.compiled ? 'success' : 'warning'" size="small">
+              {{ row.compiled ? '已生成百科' : '待生成' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="ingested_at" label="上传时间" width="142">
+          <template #default="{ row }">
+            <span style="white-space: nowrap;">{{ formatLocalMinute(row.ingested_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="290">
+          <template #default="{ row }">
+            <div class="raw-op-actions">
+              <el-button link type="primary" size="small" @click="previewRaw(row.raw_path)">查看解析</el-button>
+              <a
+                v-if="row.external_path"
+                :href="api.rawDownloadUrl(row.external_path)"
+                download
+                class="raw-op-link"
+              >下载原件</a>
+              <template v-if="row.version_status !== 'superseded'">
+                <el-button
+                  type="primary"
+                  size="small"
+                  :loading="planningPath === row.raw_path || compilingPath === row.raw_path"
+                  @click="openPlanDialog(row)"
+                >
+                  {{ row.compiled ? '规划重生成' : '生成百科' }}
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="Boolean(planningPath || compilingPath)"
+                  title="跳过预览弹窗，按默认规则一键直出并生成审计报告"
+                  @click="handleCompileDirect(row.raw_path)"
+                >
+                  一键直出
+                </el-button>
+              </template>
+              <el-tag v-else size="small" type="info">历史留档</el-tag>
+              <el-button
+                link
+                type="danger"
+                size="small"
+                @click="handleDeleteRaw(row)"
+              >
+                删除
+              </el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div v-if="filteredRawList.length > pageSize" class="table-pager">
+        <el-pagination
+          v-model:current-page="currentPage"
+          v-model:page-size="pageSize"
+          :page-sizes="[15, 30, 50]"
+          :total="filteredRawList.length"
+          layout="total, sizes, prev, pager, next"
+          small
+          background
+        />
+      </div>
+    </el-card>
 
     <!-- Preview Raw Markdown Drawer -->
     <el-drawer
@@ -2036,6 +2037,29 @@ onMounted(loadRaw)
   font-size: 12px;
 }
 
+.raw-op-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.raw-op-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.raw-op-link {
+  color: #409eff;
+  font-size: 12px;
+  text-decoration: none;
+}
+.raw-op-link:hover {
+  text-decoration: underline;
+}
+:deep(.el-upload-list) {
+  margin-top: 10px;
+}
+:deep(.el-upload-dragger) {
+  padding: 20px 16px;
+}
 @media (max-width: 1280px) {
   .pipeline-track {
     grid-template-columns: repeat(2, minmax(0, 1fr));
