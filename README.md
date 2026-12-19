@@ -43,8 +43,8 @@ reg-wiki-Antigravity/
 即可在 `release/` 生成内置免安装 Python 3.11.9、全部依赖、离线 OCR 模型与前端静态包的绿色整包 **`release/RegWiki-Portable.zip`**（约 215 MB）：
 1. 把 `RegWiki-Portable.zip` 拷贝到新电脑解压到任意目录；
 2. 用记事本按需修改 `backend\.env` 中的 `BACKEND_PORT` / `PUBLIC_HOST`（默认 `APP_MODE=prod`、`BIND_HOST=0.0.0.0`、`BACKEND_PORT=18801`）；
-3. 双击 **`ops\manage.bat`**（自动弹 UAC 提权，在英文/非中文 Windows 上自动切换纯英文菜单防乱码），选 **`[1]`** 加密配置 `ARK_API_KEY`、`ADMIN_PASSWORD` 与可选显式代理（或配置系统级环境变量）；
-4. **日常试跑**：双击 `start.bat` 启动，双击 `stop.bat` 停止；**作为多人长期服务器（推荐）**：在 `ops\manage.bat` 选 **`[2]`** 一键安装开机静默自启服务（无黑框防冻结 + 崩溃 5 秒自愈 + 自动放行防火墙），选 **`[3]`** 热重启加载新代码/新 `.env`，选 **`[5]`** 管理每日凌晨 02:00 自动定时备份。
+3. 双击 **`ops\manage.bat`**（自动弹 UAC 提权，在英文/非中文 Windows 上自动切换纯英文菜单防乱码），选 **`[1]`** 加密配置 `ARK_API_KEY`、`ADMIN_PASSWORD`（**`APP_MODE=prod` 生产模式未设口令时将自动锁定禁用全部管理写入**）与可选显式代理（或配置系统级环境变量）；
+4. **日常试跑**：双击 `start.bat` 启动，双击 `stop.bat` 停止（原生支持 `SSL_CERTFILE`/`SSL_KEYFILE` HTTPS 探活）；**作为多人长期服务器（推荐）**：在 `ops\manage.bat` 选 **`[2]`** 一键安装开机静默自启服务（无黑框防冻结 + 崩溃 5 秒自愈 + 自动放行防火墙），选 **`[3]`** 热重启加载新代码/新 `.env`，选 **`[5]`** 管理每日凌晨 02:00 自动定时备份。
 
 ### 内网共享 / 迁移到另一台电脑（推荐单端口 `prod` 模式）
 当需要将系统迁移到另一台内网电脑（任意内网 IP 与端口）供其他同事访问时：

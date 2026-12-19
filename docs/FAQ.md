@@ -1,6 +1,6 @@
 # RegWiki 企业法规智能知识库 — 常见问题汇总（FAQ）
 
-> **适用版本**：v0.13.1+  
+> **适用版本**：v0.16.3  
 > **维护约定**：本文档用于持续沉淀日常使用、配置调优、知识编译与运维部署中的高频原理与实操问答；所有条目均基于当前真实代码核验后经确认入库，随系统演进持续追加。  
 > **配套文档**：[用户操作手册 (USER_MANUAL.md)](./USER_MANUAL.md) ｜ [系统设计说明 (DESIGN.md)](./DESIGN.md) ｜ [需求规格与变更日志 (REQUIREMENTS.md)](./REQUIREMENTS.md) ｜ [项目宣讲指南 (PRESENTATION.md)](./PRESENTATION.md)
 
@@ -21,6 +21,7 @@
 | **[Q9](#q9)** | 四、部署、集成与日常运维 | 公用 Windows 便携机多人远程登录时如何部署？如何保证其他人关不掉且调用模型始终使用指定域账号权限？ |
 | **[Q10](#q10)** | 二、员工搜索、双语对照与引用溯源 | 为什么之前搜索「进口商合规义务有哪些？」搜不到台账里「义务大类」写着进口商义务的条目？原因与解决方案是什么？ |
 | **[Q11](#q11)** | 四、部署、集成与日常运维 | 业务系统同时有 HTTP/HTTPS 入口，为什么 HTTPS 访问时部分浏览器打不开嵌入的 `http://IP:端口` 页面？如何不停留白屏且不开新窗口解决？ |
+| **[Q12](#q12)** | 四、部署、集成与日常运维 | 生产服务器如何彻底清空测试数据？如果想保留之前已上传的部分文件只清测试数据，该怎么安全操作？ |
 
 ---
 
@@ -315,10 +316,10 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    S1["1. 先备份\nops/manage.bat [6]\n备份 vault + 留存旧 app/dist"] --> S2["2. 彻底停服\n选 [2] 停后台服务 + stop.bat\n防止 5 秒自愈拉起或锁 DLL"]
+    S1["1. 先备份\nops/manage.bat [5]\n备份 vault + 留存旧 app/dist"] --> S2["2. 彻底停服\n停计划任务 RegWiki-Server + stop.bat\n防止 5 秒自愈拉起或锁 DLL"]
     S2 --> S3["3. 清旧拷新\n仅替换 backend/app 与 frontend/dist\n(不动 vault 与 .env)"]
     S3 --> S4["4. 核对 .env\n对照 .env.example\n按需补新键（通常免改）"]
-    S4 --> S5["5. 重新启服\nops/manage.bat [1] 或 start.bat\n等待 /api/status 200"]
+    S4 --> S5["5. 重新启服\nops/manage.bat [3] 热重启 / [2] 重装\n等待 /api/status 200"]
     S5 --> S6["6. 上线冒烟\nCtrl+F5 强刷 · 查资料数\n跑 1 次问答 · 验后台配置"]
 ```
 
@@ -371,13 +372,13 @@ sequenceDiagram
    * `ark_client.py` 使用全局 `httpx.AsyncClient` 连接池（`keepalive_expiry=60.0`），持续访问时复用已建隧道不会触发代理重认证，空闲超过 60 秒后新建隧道才会暴露认证过期；
    * `httpx` 原生仅支持 `Basic` 代理认证，不支持 Windows 域集成 NTLM / Kerberos (`Negotiate`) 握手；
    * **内置无人值守双保险（无需找 IT、零密码、零第三方工具）**：
-     1. **后台静默定时保活（[proxy_auth.py](file:///d:/AI/reg-wiki-Antigravity/backend/app/clients/proxy_auth.py) + [main.py](file:///d:/AI/reg-wiki-Antigravity/backend/app/main.py)）**：Windows 下默认每 **10 分钟**（可通过 `backend/.env` 的 `PROXY_KEEPALIVE_INTERVAL_MINUTES` 调整，填 `0` 关闭）调用系统原生 `winhttp.dll`（`WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW`）向模型域名发 1 次 0 Token `HEAD` 探测，自动使用当前域账号的 Kerberos/NTLM 内核票据持续续期公司代理白名单，**电脑锁屏/无人操作时也能 24h 保活**；
-     2. **遇 407 现场瞬时自愈（[ark_client.py](file:///d:/AI/reg-wiki-Antigravity/backend/app/clients/ark_client.py)）**：即便白名单在两次心跳间意外失效，一旦遇 `407 / ProxyError` 立即触发单飞去重 WinHTTP 续期 + 安全淘汰旧连接池 + 自动重试 2 次（流式严格限制仅在未吐首字前重试，绝不重复拼接正文）。
+     1. **后台静默定时保活（[proxy_auth.py](../backend/app/clients/proxy_auth.py) + [main.py](../backend/app/main.py)）**：Windows 下默认每 **10 分钟**（可通过 `backend/.env` 的 `PROXY_KEEPALIVE_INTERVAL_MINUTES` 调整，填 `0` 关闭）调用系统原生 `winhttp.dll`（`WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW`）向模型域名发 1 次 0 Token `HEAD` 探测，自动使用当前域账号的 Kerberos/NTLM 内核票据持续续期公司代理白名单，**电脑锁屏/无人操作时也能 24h 保活**；
+     2. **遇 407 现场瞬时自愈（[ark_client.py](../backend/app/clients/ark_client.py)）**：即便白名单在两次心跳间意外失效，一旦遇 `407 / ProxyError` 立即触发单飞去重 WinHTTP 续期 + 安全淘汰旧连接池 + 自动重试 2 次（流式严格限制仅在未吐首字前重试，绝不重复拼接正文）。
 
 #### 无人值守部署的 2 个必检前提 & 长期根治建议
 1. **⚠️ 无人值守生效前提（个人域电脑用 `start.bat` 启动时务必检查）**：
    * **关闭 Windows 自动睡眠/休眠**：电源设置中将「接通电源时进入睡眠」设为 **从不**（**可以正常关闭显示器与 `Win + L` 锁屏**，锁屏不影响后台进程和域票据；电脑一旦睡眠会整机断网）；
-   * **保持域账号运行上下文**：双击 `start.bat` 启动时进程自带你的域账号内核票据，WinHTTP 自动续期直接生效；若改用 `ops\manage.bat [1]` 以 `NT AUTHORITY\SYSTEM` 运行，多数公司代理不认可机器账号认证，此时更推荐找 IT 开白名单。
+   * **保持域账号运行上下文**：双击 `start.bat` 启动时进程自带你的域账号内核票据，WinHTTP 自动续期直接生效；若改用 `ops\manage.bat` 选 `[2]` 以 `NT AUTHORITY\SYSTEM` 运行，建议配合 `[1]` 配置显式出向代理凭据（DPAPI 加密托管）或找 IT 开固定 IP 白名单。
 2. **⭐ 有条件找 IT 时的生产首选**：申请将部署 RegWiki 的**本机固定 IP** 或**目标模型 API 域名**加入代理网关**免代理认证白名单**。
 3. **⭐ 替代方案（本地 NTLM 中继）**：若公司代理要求**每条连接独立做 NTLM 握手**（非 IP 白名单），可在本机运行开源单文件工具 `Px`（监听 `127.0.0.1:3128` 自动代理 NTLM），再配 `HTTPS_PROXY=http://127.0.0.1:3128`。
 4. **临时应急**：若现场仍遇 407（例如公司代理采用网页表单登录而非域自动认证），**必须在部署 RegWiki 后端的服务器本机上**打开 Edge 刷新外网认证页面（普通搜索员工在自己电脑刷新网页无效，因为出网请求是由服务端发起的）。
@@ -432,17 +433,16 @@ flowchart LR
 ### Q9：公用 Windows 便携机多人远程登录时如何部署？如何保证其他人关不掉且调用模型始终使用指定域账号权限？
 
 #### 一句话结论
-**不要用个人 RDP 桌面双击 `start.bat`，也不要用默认的 `NT AUTHORITY\SYSTEM` 模式**——应以管理员运行 `ops\manage.bat` 选择 **`[2] 指定域账号模式`**，将服务注册为 Windows 任务计划程序「不管用户是否登录都要运行（Session 0）」：
+**不要用个人 RDP 桌面双击 `start.bat`**——应以管理员运行 `ops\manage.bat` 先选 **`[1]` 配置 DPAPI 加密凭据与显式代理**，再选 **`[2]` 安装 `SYSTEM` 静默常驻服务**（Windows 任务计划程序 Session 0 运行）：
 * **完全脱离 RDP 桌面**：任何同事远程登录、切换、断开或注销都**看不到黑框、关不掉进程**，且开机自启、崩溃 5 秒自愈；
-* **始终以指定域账号过代理**：密码在安装时通过掩码输入并交由 **Windows 内核 LSA 加密托管（0 明文落盘）**；后端进程启动后自带该指定域账号的 Kerberos/NTLM 域票据，由 `proxy_auth.py` 内的 WinHTTP 每 10 分钟定时保活 + 遇 `407` 瞬时自动续期；
-* **自动解决 Session 0 找不到代理的坑**：安装脚本自动检测桌面系统代理并询问同步无密码 `HTTPS_PROXY` 地址至 `backend/.env`，守护进程 `ops/service_runner.ps1` 自动透传并在日志中打印 `RunAs` 实际身份。
+* **凭据加密托管、零明文不污染全局**：`ARK_API_KEY`、`ADMIN_PASSWORD` 与外网公共代理账号密码统一经 **Windows DPAPI 加密存入 `backend\.secrets\secrets.dpapi`**（ACL 仅 `SYSTEM` + `Administrators` 可读），仅 RegWiki 进程走 `OUTBOUND_PROXY_URL`，不影响公用机其他同事上网。
 
 #### 三种部署方式对比
 
-| 部署方式 | 其他同事 RDP 登录后能看到吗？ | 会不会意外被关掉？ | 指定域账号代理权限 |
+| 部署方式 | 其他同事 RDP 登录后能看到吗？ | 会不会意外被关掉？ | 代理与权限稳定性 |
 | :--- | :--- | :--- | :--- |
 | **双击 `start.bat`（交互桌面）** | 桌面看不到（Session 隔离），任务管理器管理员可见 | **风险高**：多人顶号/断开超时自动注销、合盖休眠、重启均会中断 | 易因会话注销或他人在本机刷新代理导致 `407` |
-| **`ops\manage.bat [1]`（`SYSTEM` 模式）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | **不具备用户域权限**（仅适合 IT 已开固定 IP/域名白名单的服务器） |
+| **仅跑 `ops\manage.bat [2]`（`SYSTEM` 无显式代理）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | 仅适合 IT 已开固定 IP/域名免认证白名单的服务器 |
 | **`ops\manage.bat`：`[1]` DPAPI 加密库与显式代理 + `[2]` SYSTEM 常驻服务（推荐）** | 完全看不到（Session 0） | 关不掉、开机自启、5 秒自愈 | **所有密钥与公共代理账密经 Windows DPAPI 加密存于 `backend\.secrets\secrets.dpapi`**（普通 RDP 用户不可见、不可读），且仅本程序走 `OUTBOUND_PROXY_URL` 不污染公用机全局代理 |
 
 #### 公用便携机标准部署与防坑清单（4 步）
@@ -553,19 +553,41 @@ flowchart LR
 3. **在测试机手动导入信任**：将 `regwiki.crt` 拷至测试机，双击 → 安装证书 → 选择「当前用户」或「本地计算机」→ **放入「受信任的根证书颁发机构」**，完成后**彻底关闭并重启浏览器**（如具备域控权限，也可通过 GPO 统一下发）。
 4. **验证并注意局限**：将 `src-base` 改为 `https://10.x.x.x:18801` 即可在已导入证书的机器上联调；未导入该证书的其他员工电脑在 iframe 内仍会静默白屏，因此正式上线请务必切换为方案一或方案二。
 
-##### 方案四（证书审批期间的过渡止血 · 默认静默尝试 1 次 HTTP · 绝不遮挡正常页面）：升级嵌入壳，仅对受限浏览器静默转换
+##### 方案四（证书审批期间的过渡止血 · 默认安全不擅自降级 · 按需开启自动切 HTTP）：升级嵌入壳，消除静默白屏
 
 1. **按顺序同步服务端与壳组件**：
-   * **先更新 RegWiki 服务端 `backend/app/main.py` 与 `frontend/dist/`**（服务端对 `index.html` 返回 `Cache-Control: no-cache` 杜绝旧缓存；`index.html` 首包内联脚本无需等待 JS 打包即可毫秒级发出 `regwiki:ready` 握手）；
+   * **先更新 RegWiki 服务端 `backend/app/main.py` 与 `frontend/dist/`**（服务端对 `index.html` 返回 `Cache-Control: no-cache` 杜绝旧缓存；`index.html` 首包内联脚本毫秒级发出 `regwiki:html-loaded` 握手，与 Vue 挂载超时解耦防止慢网误判为混合内容拦截）；
    * 再将业务系统中的嵌入组件更新为最新版 [RegWikiIframePage.vue](../integrations/vue2/RegWikiIframePage.vue)（纯 ES5、不弹新窗口、兼容低代码/微前端 Proxy 沙箱）。
-2. **绝不误伤正常浏览器，默认静默无报错感**：
+2. **安全默认基线 + 过渡期可选自动降级，绝不误伤正常浏览器**：
    * 组件始终完整渲染下方 `<iframe>`，等待 `mixed-check-timeout`（默认 `6000ms`，兼容跨洲高延迟服务器）握手确认；
-   * **能正常显示的 HTTPS 浏览器**：毫秒级收到 `regwiki:ready` → **零提示、零跳转、零感知**；
-   * **实际被拦截打不开的浏览器（出厂默认 `show-mixed-notice="false"` + `auto-downgrade-to-http="true"`）**：超时未收到握手后，在当前标签页静默尝试 1 次同窗口 `http://` 跳转（内置 `sessionStorage` **同标签页会话级 1 次锁**，若被 HSTS 或 SSO 弹回 HTTPS 则自动静默停止、绝不死循环，也绝不显示报错提示条；非 80 端口可传 `http-origin="http://host:端口"`）；
-   * 如需向用户显示顶部可关闭（`×`）轻量提示条与手动切换按钮，可按需开启 `:show-mixed-notice="true"`（如需关闭自动跳可设 `:auto-downgrade-to-http="false"`）。
-3. **跨协议切换注意事项**：由于浏览器将 `https://` 与 `http://` 视为不同源，切到 HTTP 后业务系统可能要求重新登录或重置当前未保存的标签页；因此本方案仅作为证书审批期间的过渡兜底，待方案一的内网 CA 证书签发到位后更新 `src-base`（或 `https-src-base`）为 `https://...` 即可彻底根治。
+   * **能正常显示的 HTTPS 浏览器**：毫秒级收到 `regwiki:html-loaded` → **零提示、零跳转、零感知**；
+   * **出厂安全默认（`auto-downgrade-to-http="false"`）**：超时未收到握手时**不擅自把 HTTPS 宿主整页降级为 HTTP**，而是弹出顶部可关闭（`×`）引导条——若 `allow-http-downgrade="true"`（默认），提供「切换至 HTTP 访问」手动按钮；若传入 `:allow-http-downgrade="false"`，自动隐藏按钮并提示联系管理员配置 HTTPS 或同源反代（绝不静默白屏，也不出现误导文案）；
+   * **双协议过渡期需自动切 HTTP**：如果业务系统支持标准域名 HTTP/HTTPS 双入口且希望被拦截的浏览器静默自动跳 1 次 HTTP，组件调用传 `:auto-downgrade-to-http="true"`（或直接复制为独立子页面时把文件内 `autoDowngradeToHttp.default` 改为 `true`）即可；内置 `sessionStorage` **同标签页会话级 1 次锁**（被 HSTS/SSO 弹回即止并提示，绝不死循环），且非标准 HTTPS 端口（如 `:8443`）未配 `http-origin` 时强制禁止降级。
+3. **跨协议切换注意事项**：由于浏览器将 `https://` 与 `http://` 视为不同源，切到 HTTP 后业务系统可能要求重新登录或重置当前未保存的标签页；因此本方案仅作为证书审批期间的过渡兜底，待方案一的内网 CA 证书签发到位或方案二反代上线后即可彻底根治。
 
 #### 四、推荐落地顺序
 1. **立即止血**：先同步最新版 `RegWikiIframePage.vue`（**方案四**），消除 HTTPS 下的静默白屏；
 2. **快速根治**：同步向公司 IT 申请内网 CA IP SAN 证书，按 **方案一** 开启 RegWiki 原生 HTTPS，彻底兼容业务系统 HTTP / HTTPS 双入口；
 3. **长期演进**：若后续获批业务系统网关配置权限，再按 **方案二** 切为 `/regwiki/` 同源反代。
+
+---
+
+<a id="q12"></a>
+### Q12：生产服务器如何彻底清空测试数据？如果想保留之前已上传的部分文件只清测试数据，该怎么安全操作？
+
+#### 一句话结论
+RegWiki 的所有业务数据 **100% 集中在 `vault\` 目录**（系统配置在 `backend\.env`，运行日志在 `logs\`）。清理前**先停服务**，严禁删除 `backend\`、`frontend\`、`runtime\`、`ops\` 与 `backend\.env`；**更不要手工去 `vault\raw\` 里直接删单个文件**（易导致 Wiki 死链与索引残影）。
+
+#### 场景一：彻底清空数据重新开始
+1. **全量重置**：停服后清空 `vault\` 内全部内容（保留空目录），可选清空 `logs\`，重启服务自动初始化。
+2. **清数据但保留后台门户配置**：停服后**仅保留 `vault\SCHEMA.md` 和 `vault\.index\portal_config.json`**（保留欢迎弹框、33 项多语言文案、推荐搜索与自定义编译规范），删除 `vault\` 内其余所有目录（`raw\`、`wiki\`、`.audit\`、`.snapshots\` 及 `.index\` 其余索引/统计文件），重启服务即自动生成干净空库。
+
+#### 场景二：保留部分已上传文件，只清理测试数据
+* **方式 A（保留文件多、仅删少量测试文档，推荐免重编）**：
+  1. 在管理后台「原始法规库」逐个删除测试文件，勾选 **「同时清理仅由该原件生成的独占 Wiki 页面」**；
+  2. 在「法规百科与质检」手工删掉残留的跨文档测试页后点一次 **「刷新搜索索引」**；
+  3. 若需将测试期搜索/纠错/统计/更新记录一并归零，停服后仅删除 `vault\.audit\`、`vault\.snapshots\`、`vault\wiki\log\`、`vault\.index\usage_daily.json`、`vault\.index\kb_changelog.json` 再重启即可。
+* **方式 B（测试文件多、只想留少数正式原件，最彻底干净）**：
+  1. 从 `vault\raw\files\` 拷出要保留的原始 PDF/DOCX/XLSX 文件暂存；
+  2. 按场景一清空 `vault\`（可保留 `SCHEMA.md` 与 `portal_config.json`）；
+  3. 重启服务后重新上传并编译这几份正式原件。

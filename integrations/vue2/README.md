@@ -39,6 +39,8 @@
 />
 ```
 
+> **若直接将 `RegWikiIframePage.vue` 复制到业务系统作为独立路由/子页面使用（无外层父组件传 props）**：直接修改复制到业务系统的那份文件中 `props.srcBase.default`（改为实际地址或 `/regwiki`）；若双协议过渡期需要自动切换 HTTP，将 `props.autoDowngradeToHttp.default` 临时改为 `true` 即可（后续切为反代或 HTTPS 时改回 `false`）。
+
 ### 2. 业务系统 HTTPS 访问的接入方式
 
 > **注意**：部分现代浏览器会拦截 `https://` 页面内嵌明文 `http://IP:端口` iframe（Active Mixed Content）。若保持全程在嵌入页内显示（不弹新窗口），请按需选择：
